@@ -71,12 +71,19 @@ curl.exe -f http://127.0.0.1:17842/healthz
 
 ```mermaid
 flowchart TD
-    AI["AI 에이전트"] -->|"/mcp"| MCP["Watch Tower MCP"]
-    Workflow["기존 AI Agent Cron · Workflow<br/>응답·미응답·기한 관리"] -->|"확정된 결과"| MCP
+    subgraph Agent["AI Agent"]
+        AI["AI Agent 클라이언트"]
+        Workflow["Cron · Workflow<br/>응답·미응답·기한 확정"]
+        Delivery["전달 대기 · 저장 확인"]
+        Workflow -->|"확정된 결과"| Delivery
+    end
+    Devices["기기 · 클라우드"]
+    subgraph WatchTower["Health Watch Tower"]
+    MCP["MCP"]
     MCP -->|"권한 검사"| Access["권한 · 동의 · 감사"]
     Access -->|"계획·기록 조회와 관리"| Timetable["Timetable<br/>계획·기록 검증과 연결"]
     Access -->|"검토 요청 등록"| Followup["후속 업무와 담당자 배정"]
-    Devices["기기 · 클라우드"] --> Collect["웨어러블 수집 · 정규화"]
+    Collect["웨어러블 수집 · 정규화"]
 
     subgraph DB["Watch Tower PostgreSQL · 배포당 1개"]
         PlanData[("Plan · 계획")]
@@ -95,7 +102,7 @@ flowchart TD
     Timetable -->|"버전과 삭제 여부 보관"| Revision
     Timetable -->|"같은 트랜잭션에서 변경 이벤트 기록"| StateEvent
     StateEvent -->|"상태 이벤트 적용 · 전달 재시도"| HSM["HSM · 개인 건강 상태 갱신"]
-    Followup -->|"배정된 검토 실행"| Workflow
+    Followup -->|"검토 요청 키 · 배정"| MCP
 
     Collect --> Wearable
     Wearable -->|"수면·운동 세션을 공통 기록에 반영"| Original
@@ -113,13 +120,21 @@ flowchart TD
     RuleData -.->|"당시 입력과 규칙 버전"| Replay["과거 판정 재현과 후보 규칙 시험"]
     RuleData -.->|"평가에서 생성한 상태 이벤트"| StateEvent
     RuleData -.->|"평가에서 생성한 검토 요청"| Followup
+    end
+    AI -->|"/mcp"| MCP
+    Delivery -->|"같은 키로 전달 · 재시도"| MCP
+    MCP -->|"저장된 기록 ID"| Delivery
+    Workflow <-->|"검토 요청 가져오기 · 실행 ID 연결"| MCP
+    Devices --> Collect
 ```
 
-실선은 구현된 Watch Tower 런타임의 조회·쓰기 경로입니다. Workflow 실행 상태는 OpenHuman 저장소에, 건강 기록·수정 이력·시계열 표본·집계·HSM 이벤트는 Watch Tower PostgreSQL 하나에 둡니다. 점선은 규칙 평가와 자동 후속 확인의 확장 경로입니다.
+Workflow 실행 상태와 결과 전달 상태는 AI Agent 저장소에 둡니다. 건강 기록·수정 이력·시계열 표본·집계·HSM 이벤트는 Health Watch Tower PostgreSQL 하나에 둡니다. 점선은 규칙 평가와 자동 후속 확인의 확장 경로입니다.
 
 **Timetable**은 날짜별 계획과 실제 기록을 함께 조회하고 관리하는 공통 MCP 모듈입니다. `get_personal_health_timeline`이 계획과 기록을 한 흐름으로 읽고, `timetable_write`가 계획 변경과 기록 입력·정정·삭제를 받습니다. 기록은 저장 전에 계획 ID와 버전을 확인해 연결하며, 각 기록 유형의 세부 검증·저장은 소유 모듈에 위임합니다.
 
-독립 실행과 OpenHuman 통합 Compose는 이 저장소의 같은 `watch-tower-api` 이미지와 서비스 마이그레이션을 사용합니다. 각 배포는 자체 PostgreSQL을 유지하며 DB를 서로 연결하지 않습니다. OpenHuman은 MCP로 Watch Tower에 접속하고 자체 Workflow 저장소를 계속 사용합니다.
+독립 실행과 통합 Compose는 같은 `watch-tower-api` 이미지와 마이그레이션을 사용합니다. 각 배포는 자체 PostgreSQL을 사용합니다. OpenHuman은 현재 연결된 AI Agent 구현체이며, 자체 Workflow 저장소를 사용하고 Health Watch Tower MCP로 통신합니다.
+
+AI Agent는 확정 결과를 전달 대기로 기록하고 `timetable_write`의 저장 응답을 받으면 기록 ID와 함께 저장 확인을 남깁니다. 응답이 끊기면 같은 식별자와 입력으로 재호출합니다. 복약은 복용 건 ID, 운동은 Workflow 실행 ID를 사용합니다. 담당자 검토는 Watch Tower가 발급한 요청 키를 AI Agent Workflow 시작 키로 재사용합니다.
 
 두 배포 모두 `get_personal_health_timeline`으로 계획과 운동·식사·복약·수면 기록을 함께 조회하고, `timetable_write`로 계획·기록 생성·정정·삭제를 처리합니다. 쓰기는 소유 모듈에서 검증하고 공통 원본 및 revision을 갱신합니다. HSM 저널·outbox가 변경을 반영하며 기록 정정·삭제 후 상태 재생을 지원합니다.
 

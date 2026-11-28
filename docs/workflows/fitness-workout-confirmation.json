@@ -2,12 +2,6 @@
   "name": "Fitness workout confirmation",
   "inputs": [
     {
-      "name": "watch_tower_mcp_server",
-      "type": "string",
-      "required": true,
-      "description": "The registered combined Health Watch Tower MCP server ID in OpenHuman."
-    },
-    {
       "name": "fitness_plan_id",
       "type": "string",
       "required": true,
@@ -33,7 +27,6 @@
           "tz": "Asia/Seoul"
         },
         "inputs": {
-          "watch_tower_mcp_server": "SET_TO_THE_REGISTERED_WATCH_TOWER_MCP_SERVER_ID",
           "fitness_plan_id": "SET_TO_THE_CURRENT_FITNESS_PLAN_ID",
           "fitness_plan_revision": 1
         }
@@ -71,20 +64,16 @@
     {
       "id": "fitness_record",
       "kind": "tool_call",
-      "name": "Record the confirmed workout through Timetable",
+      "name": "Queue the confirmed workout for Timetable",
       "config": {
-        "slug": "oh:mcp_call_tool",
+        "slug": "oh:avatar_hsm.workflow_deliver_outcome",
         "args": {
-          "server": "=inputs.watch_tower_mcp_server",
-          "tool": "timetable_write",
+          "operation": "record_confirmed_workout",
           "arguments": {
-            "operation": "record_confirmed_workout",
-            "arguments": {
-              "workflow_run_id": "=run.id",
-              "performed_at": "=nodes.confirm.item.json.subject.scheduled_at",
-              "timezone": "Asia/Seoul",
-              "sets": "=nodes.confirm.item.json.subject.sets"
-            }
+            "workflow_run_id": "=run.id",
+            "performed_at": "=nodes.confirm.item.json.subject.scheduled_at",
+            "timezone": "Asia/Seoul",
+            "sets": "=nodes.confirm.item.json.subject.sets"
           }
         }
       }
