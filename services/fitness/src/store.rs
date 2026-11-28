@@ -16,6 +16,9 @@ use watch_tower_core::{
 const WORKOUT_MIGRATION: &str = include_str!("../migrations/001-workouts.sql");
 const REQUEST_KEY_MIGRATION: &str = include_str!("../migrations/002-workout-request-keys.sql");
 const IMPORT_SOURCE_MIGRATION: &str = include_str!("../migrations/003-workout-import-sources.sql");
+const HSM_STATE_OUTBOX_MIGRATION: &str = include_str!("../migrations/004-hsm-state-outbox.sql");
+const COMMON_HEALTH_RECORD_MIGRATION: &str =
+    include_str!("../migrations/005-common-health-record-workouts.sql");
 
 #[derive(Clone)]
 pub struct FitnessStore {
@@ -62,6 +65,7 @@ pub struct ConfirmedWorkout {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct WorkoutWrite {
     pub(crate) owner_id: String,
+    pub(crate) subject_id: String,
     pub(crate) request_key: String,
     pub(crate) workflow_run_id: Option<String>,
     pub(crate) performed_at: String,
@@ -89,6 +93,17 @@ pub struct WorkoutReceipt {
     pub timezone: String,
     pub set_count: usize,
     pub status: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct HsmStateChange {
+    pub event_id: String,
+    pub subject_id: String,
+    pub record_id: String,
+    pub revision: i64,
+    pub deleted: bool,
+    pub fact: Value,
+    pub occurred_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -165,15 +180,48 @@ impl FitnessStore {
         let tx = client.transaction().await?;
         tx.query_one("SELECT pg_advisory_xact_lock(17841, 1)", &[])
             .await?;
-        tx.batch_execute(WORKOUT_MIGRATION)
-            .await
-            .context("applying Fitness schema migration 001")?;
-        tx.batch_execute(REQUEST_KEY_MIGRATION)
-            .await
-            .context("applying Fitness schema migration 002")?;
-        tx.batch_execute(IMPORT_SOURCE_MIGRATION)
-            .await
-            .context("applying Fitness schema migration 003")?;
+        let migration_table: bool = tx
+            .query_one(
+                "SELECT to_regclass('fitness.schema_migration') IS NOT NULL",
+                &[],
+            )
+            .await?
+            .get(0);
+        if !migration_table {
+            tx.batch_execute(WORKOUT_MIGRATION)
+                .await
+                .context("applying Fitness schema migration 001")?;
+        }
+        let applied: Vec<i32> = tx
+            .query("SELECT version FROM fitness.schema_migration", &[])
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+        for (version, sql, label) in [
+            (2, REQUEST_KEY_MIGRATION, "Fitness schema migration 002"),
+            (3, IMPORT_SOURCE_MIGRATION, "Fitness schema migration 003"),
+            (
+                4,
+                HSM_STATE_OUTBOX_MIGRATION,
+                "Fitness schema migration 004",
+            ),
+            (
+                5,
+                COMMON_HEALTH_RECORD_MIGRATION,
+                "common health-record workout migration",
+            ),
+        ] {
+            if !applied.contains(&version) {
+                tx.batch_execute(sql)
+                    .await
+                    .with_context(|| format!("applying {label}"))?;
+                tx.execute(
+                    "INSERT INTO fitness.schema_migration(version) VALUES($1) ON CONFLICT DO NOTHING",
+                    &[&version],
+                ).await?;
+            }
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -205,6 +253,16 @@ impl FitnessStore {
         owner_id: &str,
         request: &ConfirmedWorkout,
     ) -> Result<WorkoutReceipt> {
+        self.record_confirmed_workout_for_subject(owner_id, owner_id, request)
+            .await
+    }
+
+    pub async fn record_confirmed_workout_for_subject(
+        &self,
+        owner_id: &str,
+        subject_id: &str,
+        request: &ConfirmedWorkout,
+    ) -> Result<WorkoutReceipt> {
         let workflow_ref = WorkflowExecutionRef {
             workflow_id: None,
             run_id: request.workflow_run_id.clone(),
@@ -216,6 +274,7 @@ impl FitnessStore {
         }
         let normalized = WorkoutWrite {
             owner_id: owner_id.to_owned(),
+            subject_id: subject_id.to_owned(),
             request_key: format!("workflow:{}", request.workflow_run_id),
             workflow_run_id: Some(request.workflow_run_id.clone()),
             performed_at: request.performed_at.clone(),
@@ -231,8 +290,19 @@ impl FitnessStore {
         owner_id: &str,
         request: &ManualWorkout,
     ) -> Result<WorkoutReceipt> {
+        self.record_manual_workout_for_subject(owner_id, owner_id, request)
+            .await
+    }
+
+    pub async fn record_manual_workout_for_subject(
+        &self,
+        owner_id: &str,
+        subject_id: &str,
+        request: &ManualWorkout,
+    ) -> Result<WorkoutReceipt> {
         let normalized = WorkoutWrite {
             owner_id: owner_id.to_owned(),
+            subject_id: subject_id.to_owned(),
             request_key: format!("manual:{}", request.request_key),
             workflow_run_id: None,
             performed_at: request.performed_at.clone(),
@@ -249,11 +319,23 @@ impl FitnessStore {
         provider: &str,
         request: &ManualWorkout,
     ) -> Result<WorkoutReceipt> {
+        self.record_imported_workout_for_subject(owner_id, owner_id, provider, request)
+            .await
+    }
+
+    pub async fn record_imported_workout_for_subject(
+        &self,
+        owner_id: &str,
+        subject_id: &str,
+        provider: &str,
+        request: &ManualWorkout,
+    ) -> Result<WorkoutReceipt> {
         if !matches!(provider, "strong" | "hevy") {
             bail!("unsupported workout import source");
         }
         let normalized = WorkoutWrite {
             owner_id: owner_id.to_owned(),
+            subject_id: subject_id.to_owned(),
             request_key: format!("{provider}:{}", request.request_key),
             workflow_run_id: None,
             performed_at: request.performed_at.clone(),
@@ -271,7 +353,7 @@ impl FitnessStore {
     async fn record_workout(&self, request: &WorkoutWrite) -> Result<WorkoutReceipt> {
         let (performed_at, timezone) = validate_workout(request)?;
         let envelope = RecordEnvelope {
-            subject_id: request.owner_id.clone(),
+            subject_id: request.subject_id.clone(),
             actor_id: request
                 .workflow_run_id
                 .as_deref()
@@ -305,7 +387,7 @@ impl FitnessStore {
             .query_opt(
                 "SELECT id, request_sha256, performed_at, timezone, \
                         (SELECT count(*)::bigint FROM fitness.workout_sets s WHERE s.workout_id = w.id AND s.deleted_at IS NULL) \
-                 FROM fitness.workout_sessions w WHERE owner_id = $1 AND request_key = $2 FOR UPDATE",
+                 FROM fitness.workout_sessions w WHERE owner_id = $1 AND request_key = $2",
                 &[&request.owner_id, &request.request_key],
             )
             .await?
@@ -339,7 +421,7 @@ impl FitnessStore {
             let stop = start + chrono::Duration::seconds(60);
             let candidates = tx.query(
                 "SELECT id,request_sha256,performed_at FROM fitness.workout_sessions \
-                 WHERE owner_id=$1 AND source=$2 AND timezone=$3 AND performed_at >= $4 AND performed_at < $5 FOR UPDATE",
+                 WHERE owner_id=$1 AND source=$2 AND timezone=$3 AND performed_at >= $4 AND performed_at < $5",
                 &[&request.owner_id,&other,&timezone,&start,&stop],
             ).await?;
             for candidate in candidates {
@@ -369,19 +451,22 @@ impl FitnessStore {
         let workout_id = Uuid::new_v4().simple().to_string();
         let inserted = tx
             .query_opt(
-                "INSERT INTO fitness.workout_sessions \
-                (id, owner_id, request_key, workflow_run_id, request_sha256, performed_at, timezone, source) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-             ON CONFLICT (owner_id, request_key) DO NOTHING RETURNING id",
+                "INSERT INTO watch_tower.personal_health_record \
+                (id,subject_id,record_type,occurred_at,started_at,ended_at,timezone,source,workflow_run_id, \
+                 idempotency_key,request_sha256,payload) \
+             VALUES ($1,$2,'exercise',$6,$6,$6,$7,$8,$4,'fitness:' || $3,$5, \
+                     jsonb_build_object('request_key',$3,'owner_id',$9::text)) \
+             ON CONFLICT (subject_id,idempotency_key) DO NOTHING RETURNING id",
                 &[
                     &workout_id,
-                    &request.owner_id,
+                    &request.subject_id,
                     &request.request_key,
                     &request.workflow_run_id,
                     &request_sha256,
                     &performed_at,
                     &timezone,
                     &request.source,
+                    &request.owner_id,
                 ],
             )
             .await
@@ -397,7 +482,7 @@ impl FitnessStore {
                 .query_one(
                     "SELECT id, request_sha256, performed_at, timezone, \
                             (SELECT count(*)::bigint FROM fitness.workout_sets s WHERE s.workout_id = w.id AND s.deleted_at IS NULL) \
-                     FROM fitness.workout_sessions w WHERE owner_id = $1 AND request_key = $2 FOR UPDATE",
+                     FROM fitness.workout_sessions w WHERE owner_id = $1 AND request_key = $2",
                     &[&request.owner_id, &request.request_key],
                 )
                 .await?;
@@ -419,17 +504,39 @@ impl FitnessStore {
             return Ok(receipt);
         }
 
+        tx.execute(
+            "INSERT INTO watch_tower.personal_health_record_revision(subject_id,record_id,revision,actor_id,operation,snapshot) \
+             VALUES($2,$1,1,'service:fitness','created',(SELECT to_jsonb(r) FROM watch_tower.personal_health_record r WHERE r.subject_id=$2 AND r.id=$1)) \
+             ON CONFLICT(subject_id,record_id,revision) DO NOTHING",
+            &[&workout_id,&request.subject_id],
+        ).await?;
+
         for (index, set) in request.sets.iter().enumerate() {
             let set_id = Uuid::new_v4().simple().to_string();
             let position = (index + 1) as i32;
             tx.execute(
                 "INSERT INTO fitness.workout_sets \
-                    (id, workout_id, position, exercise_id, variant_id, reps, load_kg, load_mode, rpe, set_type) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                    &[&set_id, &workout_id, &position, &set.exercise_id, &set.variant_id, &set.reps,
+                    (id, workout_id, subject_id, position, exercise_id, variant_id, reps, load_kg, load_mode, rpe, set_type) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                    &[&set_id, &workout_id, &request.subject_id, &position, &set.exercise_id, &set.variant_id, &set.reps,
                   &set.load_kg, &set.load_mode, &set.rpe, &set.set_type],
             )
             .await?;
+            let set_fact = json!({
+                "exercise_id":set.exercise_id,
+                "variant_id":set.variant_id,
+                "reps":set.reps,
+                "load_kg":set.load_kg,
+                "load_mode":set.load_mode,
+                "rpe":set.rpe,
+                "set_type":set.set_type,
+                "workout_id":workout_id,
+            });
+            tx.execute(
+                "INSERT INTO fitness.hsm_state_outbox(event_id,owner_id,subject_id,record_id,record_kind,revision,deleted,fact,occurred_at) \
+                 VALUES($1,$2,$3,$4,'workout_set',1,false,$5,$6) ON CONFLICT(event_id) DO NOTHING",
+                &[&format!("fitness-set:{set_id}:1"),&request.owner_id,&request.subject_id,&set_id,&set_fact,&performed_at],
+            ).await?;
             if let (Some(plan_id), Some(plan_revision), Some(target_position)) =
                 (&set.plan_id, set.plan_revision, set.target_position)
             {
@@ -470,14 +577,14 @@ impl FitnessStore {
                 }
                 let plan_actual = PlanActualLink {
                     planned: PlannedReference {
-                        subject_id: request.owner_id.clone(),
+                        subject_id: request.subject_id.clone(),
                         adapter_id: "fitness".to_owned(),
                         plan_id: plan_id.clone(),
                         revision: plan_revision,
                         planned_at_unix: None,
                     },
                     actual: ActualReference {
-                        subject_id: request.owner_id.clone(),
+                        subject_id: request.subject_id.clone(),
                         adapter_id: "fitness".to_owned(),
                         record_id: set_id.clone(),
                         revision: 1,
@@ -582,6 +689,20 @@ impl FitnessStore {
         expected_revision: i32,
         replacement: Option<&WorkoutSetInput>,
     ) -> Result<Value> {
+        self.change_workout_set_for_subject(owner_id, None, set_id, expected_revision, replacement)
+            .await
+    }
+
+    /// Update an owner record and persist its HSM state notice in the same transaction.
+    /// `subject_id` is supplied only by the authenticated Watch Tower integration.
+    pub async fn change_workout_set_for_subject(
+        &self,
+        owner_id: &str,
+        subject_id: Option<&str>,
+        set_id: &str,
+        expected_revision: i32,
+        replacement: Option<&WorkoutSetInput>,
+    ) -> Result<Value> {
         if set_id.len() != 32 || !set_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             bail!("invalid set id");
         }
@@ -649,8 +770,284 @@ impl FitnessStore {
                 ).await?;
             }
         }
+        let workout_id: String = tx
+            .query_one(
+                "SELECT workout_id FROM fitness.workout_sets WHERE id=$1",
+                &[&set_id],
+            )
+            .await?
+            .get(0);
+        let parent = tx
+            .query_one(
+                "UPDATE watch_tower.personal_health_record SET revision=revision+1,updated_at=now()
+             WHERE id=$1 AND subject_id=$2 RETURNING revision,to_jsonb(personal_health_record)",
+                &[&workout_id, &subject_id.unwrap_or(owner_id)],
+            )
+            .await?;
+        let parent_revision: i64 = parent.get(0);
+        let parent_snapshot: Value = parent.get(1);
+        tx.execute(
+            "INSERT INTO watch_tower.personal_health_record_revision(subject_id,record_id,revision,actor_id,operation,snapshot)
+             VALUES($2,$1,$3,'service:fitness',CASE WHEN $4 THEN 'deleted' ELSE 'corrected' END,$5)
+             ON CONFLICT(subject_id,record_id,revision) DO NOTHING",
+            &[&workout_id,&subject_id.unwrap_or(owner_id),&parent_revision,&replacement.is_none(),&parent_snapshot],
+        ).await?;
+        if let Some(subject_id) = subject_id {
+            let occurred_at: DateTime<Utc> = tx.query_one(
+                "SELECT w.performed_at FROM fitness.workout_sets s JOIN fitness.workout_sessions w ON w.id=s.workout_id WHERE s.id=$1",
+                &[&set_id],
+            ).await?.get(0);
+            let event_id = format!("fitness-set:{set_id}:{new_revision}");
+            let fact = replacement
+                .map(|set| {
+                    json!({
+                        "exercise_id":set.exercise_id,
+                        "variant_id":set.variant_id,
+                        "reps":set.reps,
+                        "load_kg":set.load_kg,
+                        "load_mode":set.load_mode,
+                        "rpe":set.rpe,
+                        "set_type":set.set_type,
+                    })
+                })
+                .unwrap_or(Value::Null);
+            tx.execute(
+                "INSERT INTO fitness.hsm_state_outbox(event_id,owner_id,subject_id,record_id,record_kind,revision,deleted,fact,occurred_at)
+                 VALUES($1,$2,$3,$4,'workout_set',$5,$6,$7,$8)
+                 ON CONFLICT(event_id) DO NOTHING",
+                &[&event_id,&owner_id,&subject_id,&set_id,&i64::from(new_revision),&replacement.is_none(),&fact,&occurred_at],
+            ).await?;
+        }
         tx.commit().await?;
         Ok(json!({"set_id": set_id, "revision": new_revision, "deleted": replacement.is_none()}))
+    }
+
+    pub async fn change_workout_session_for_subject(
+        &self,
+        owner_id: &str,
+        subject_id: &str,
+        workout_id: &str,
+        expected_revision: i64,
+        occurred_at: Option<DateTime<Utc>>,
+        deleted: bool,
+    ) -> Result<Value> {
+        if workout_id.len() != 32 || !workout_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            bail!("invalid workout record id");
+        }
+        if expected_revision < 1 || (!deleted && occurred_at.is_none()) {
+            bail!("a current revision and a correction or deletion are required");
+        }
+
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        let owner_record = tx
+            .query_opt(
+                "SELECT id FROM fitness.workout_sessions WHERE id=$1 AND owner_id=$2",
+                &[&workout_id, &owner_id],
+            )
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("workout record not found"))?;
+        let _ = owner_record;
+        let current = tx
+            .query_one(
+                "SELECT record_type,revision,deleted_at,occurred_at
+                 FROM watch_tower.personal_health_record
+                 WHERE subject_id=$1 AND id=$2 FOR UPDATE",
+                &[&subject_id, &workout_id],
+            )
+            .await?;
+        let record_type: String = current.get(0);
+        let revision: i64 = current.get(1);
+        let deleted_at: Option<DateTime<Utc>> = current.get(2);
+        let current_occurred_at: DateTime<Utc> = current.get(3);
+        if record_type != "exercise" {
+            bail!("record is not a workout session");
+        }
+        if revision != expected_revision || deleted_at.is_some() {
+            let replay_matches = expected_revision.checked_add(1) == Some(revision)
+                && if deleted {
+                    deleted_at.is_some()
+                } else {
+                    deleted_at.is_none()
+                        && occurred_at.is_some_and(|value| value == current_occurred_at)
+                };
+            if replay_matches {
+                tx.commit().await?;
+                return Ok(json!({
+                    "id": workout_id,
+                    "revision": revision,
+                    "deleted": deleted_at.is_some(),
+                    "status": "recorded"
+                }));
+            }
+            bail!("workout record revision conflict");
+        }
+
+        let sets = tx
+            .query(
+                "SELECT id,revision,exercise_id,variant_id,reps,load_kg,load_mode,rpe,set_type
+                 FROM fitness.workout_sets
+                 WHERE subject_id=$1 AND workout_id=$2 AND deleted_at IS NULL
+                 ORDER BY position FOR UPDATE",
+                &[&subject_id, &workout_id],
+            )
+            .await?;
+        let changed = tx
+            .query_one(
+                "UPDATE watch_tower.personal_health_record
+                 SET occurred_at=COALESCE($3,occurred_at),
+                     started_at=COALESCE($3,started_at), ended_at=COALESCE($3,ended_at),
+                     revision=revision+1,
+                     deleted_at=CASE WHEN $4 THEN now() ELSE NULL END, updated_at=now()
+                 WHERE subject_id=$1 AND id=$2 AND revision=$5 AND deleted_at IS NULL
+                 RETURNING revision,to_jsonb(personal_health_record)",
+                &[
+                    &subject_id,
+                    &workout_id,
+                    &occurred_at,
+                    &deleted,
+                    &expected_revision,
+                ],
+            )
+            .await?;
+        let next_parent_revision: i64 = changed.get(0);
+        let snapshot: Value = changed.get(1);
+        tx.execute(
+            "INSERT INTO watch_tower.personal_health_record_revision
+             (subject_id,record_id,revision,actor_id,operation,snapshot)
+             VALUES($1,$2,$3,'service:fitness',CASE WHEN $4 THEN 'deleted' ELSE 'corrected' END,$5)
+             ON CONFLICT(subject_id,record_id,revision) DO NOTHING",
+            &[
+                &subject_id,
+                &workout_id,
+                &next_parent_revision,
+                &deleted,
+                &snapshot,
+            ],
+        )
+        .await?;
+
+        let state_time = occurred_at.unwrap_or(current_occurred_at);
+        for row in sets {
+            let set_id: String = row.get(0);
+            let old_set_revision: i32 = row.get(1);
+            let next_set_revision = old_set_revision
+                .checked_add(1)
+                .context("workout set revision overflow")?;
+            tx.execute(
+                "UPDATE fitness.workout_sets
+                 SET revision=$3, deleted_at=CASE WHEN $4 THEN now() ELSE NULL END
+                 WHERE id=$1 AND revision=$2 AND deleted_at IS NULL",
+                &[&set_id, &old_set_revision, &next_set_revision, &deleted],
+            )
+            .await?;
+            if deleted {
+                tx.execute(
+                    "DELETE FROM fitness.training_plan_executions WHERE set_id=$1",
+                    &[&set_id],
+                )
+                .await?;
+            }
+            let fact = if deleted {
+                Value::Null
+            } else {
+                json!({
+                    "exercise_id":row.get::<_,String>(2),
+                    "variant_id":row.get::<_,String>(3),
+                    "reps":row.get::<_,i32>(4),
+                    "load_kg":row.get::<_,Option<f64>>(5),
+                    "load_mode":row.get::<_,Option<String>>(6),
+                    "rpe":row.get::<_,Option<f64>>(7),
+                    "set_type":row.get::<_,String>(8),
+                    "workout_id":workout_id
+                })
+            };
+            tx.execute(
+                "INSERT INTO fitness.hsm_state_outbox
+                 (event_id,owner_id,subject_id,record_id,record_kind,revision,deleted,fact,occurred_at)
+                 VALUES($1,$2,$3,$4,'workout_set',$5,$6,$7,$8)
+                 ON CONFLICT(event_id) DO NOTHING",
+                &[
+                    &format!("fitness-set:{set_id}:{next_set_revision}"),
+                    &owner_id,
+                    &subject_id,
+                    &set_id,
+                    &i64::from(next_set_revision),
+                    &deleted,
+                    &fact,
+                    &state_time,
+                ],
+            )
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(json!({
+            "id": workout_id,
+            "revision": next_parent_revision,
+            "deleted": deleted,
+            "status": "recorded"
+        }))
+    }
+
+    /// Claim pending HSM state notices using a lease so a restarted dispatcher can resume.
+    pub async fn claim_hsm_state_changes(
+        &self,
+        worker_id: &str,
+        limit: i64,
+    ) -> Result<Vec<HsmStateChange>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "WITH picked AS (
+                SELECT event_id FROM fitness.hsm_state_outbox
+                WHERE applied_at IS NULL AND next_attempt_at <= now()
+                  AND (lease_until IS NULL OR lease_until < now())
+                ORDER BY created_at,event_id LIMIT $1 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE fitness.hsm_state_outbox o SET lease_owner=$2,
+                lease_until=now()+interval '90 seconds',attempts=o.attempts+1
+             FROM picked p WHERE o.event_id=p.event_id
+                RETURNING o.event_id,o.subject_id,o.record_id,o.revision,o.deleted,o.fact,o.occurred_at",
+                &[&limit.clamp(1, 100), &worker_id],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| HsmStateChange {
+                event_id: row.get(0),
+                subject_id: row.get(1),
+                record_id: row.get(2),
+                revision: row.get(3),
+                deleted: row.get(4),
+                fact: row.get(5),
+                occurred_at: row.get(6),
+            })
+            .collect())
+    }
+
+    pub async fn finish_hsm_state_change(
+        &self,
+        event_id: &str,
+        worker_id: &str,
+        applied: bool,
+    ) -> Result<()> {
+        let client = self.pool.get().await?;
+        if applied {
+            client.execute(
+                "UPDATE fitness.hsm_state_outbox SET applied_at=now(),lease_owner=NULL,lease_until=NULL,last_failure_code=NULL
+                 WHERE event_id=$1 AND lease_owner=$2 AND applied_at IS NULL",
+                &[&event_id,&worker_id],
+            ).await?;
+        } else {
+            client.execute(
+                "UPDATE fitness.hsm_state_outbox SET lease_owner=NULL,lease_until=NULL,
+                 next_attempt_at=now()+LEAST(interval '1 hour', interval '2 seconds' * power(2,LEAST(attempts,10))),
+                 last_failure_code='hsm_write_failed' WHERE event_id=$1 AND lease_owner=$2 AND applied_at IS NULL",
+                &[&event_id,&worker_id],
+            ).await?;
+        }
+        Ok(())
     }
 
     pub async fn create_training_plan(
@@ -1097,10 +1494,58 @@ impl FitnessStore {
         }
         Ok(json!({"links":links}))
     }
+
+    /// Read performed sessions and their current, non-deleted sets for the common Watch Tower timeline.
+    pub async fn timeline_for(
+        &self,
+        owner_id: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Value> {
+        if start >= end || end - start > chrono::Duration::days(7) {
+            bail!("select a range of up to 7 days");
+        }
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT w.id,w.performed_at,w.timezone,w.source,
+                    COALESCE(jsonb_agg(jsonb_build_object(
+                        'id',s.id,'revision',s.revision,'position',s.position,
+                        'exercise_id',s.exercise_id,'variant_id',s.variant_id,
+                        'reps',s.reps,'load_kg',s.load_kg,'load_mode',s.load_mode,
+                        'rpe',s.rpe,'set_type',s.set_type
+                    ) ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL),'[]'::jsonb)
+             FROM fitness.workout_sessions w
+             LEFT JOIN fitness.workout_sets s ON s.workout_id=w.id AND s.deleted_at IS NULL
+             WHERE w.owner_id=$1 AND w.performed_at >= $2 AND w.performed_at < $3
+             GROUP BY w.id,w.performed_at,w.timezone,w.source
+             ORDER BY w.performed_at,w.id LIMIT 201",
+                &[&owner_id, &start, &end],
+            )
+            .await?;
+        let workouts = rows
+            .iter()
+            .take(200)
+            .map(|row| {
+                json!({
+                    "id":row.get::<_,String>(0),
+                    "performed_at":row.get::<_,DateTime<Utc>>(1),
+                    "timezone":row.get::<_,String>(2),
+                    "source":row.get::<_,String>(3),
+                    "sets":row.get::<_,Value>(4)
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"workouts":workouts,"truncated":rows.len()>200}))
+    }
 }
 
 fn validate_workout(request: &WorkoutWrite) -> Result<(DateTime<Utc>, String)> {
-    if request.owner_id.trim().is_empty() || request.owner_id.len() > 64 {
+    if request.owner_id.trim().is_empty()
+        || request.owner_id.len() > 64
+        || request.subject_id.trim().is_empty()
+        || request.subject_id.len() > 64
+    {
         bail!("invalid Fitness owner id");
     }
     if request.request_key.trim().is_empty() || request.request_key.len() > 160 {
@@ -1218,6 +1663,7 @@ pub(crate) fn import_fingerprint(
     };
     let write = WorkoutWrite {
         owner_id: owner_id.to_owned(),
+        subject_id: owner_id.to_owned(),
         request_key: format!("{source}:{}", request.request_key),
         workflow_run_id: None,
         performed_at: request.performed_at.clone(),
@@ -1371,6 +1817,7 @@ mod tests {
     fn request() -> WorkoutWrite {
         WorkoutWrite {
             owner_id: "owner-1".into(),
+            subject_id: "owner-1".into(),
             request_key: "workflow:run-1".into(),
             workflow_run_id: Some("run-1".into()),
             performed_at: "2026-11-27T19:00:00+09:00".into(),

@@ -1,6 +1,6 @@
 # Health Watch Tower runtime
 
-The gateway, personal health state (HSM), Fitness, and their shared contracts live under `services/`. The gateway owns the ETL worker lifecycle and exposes the unified `/mcp` endpoint. Each service applies its own PostgreSQL migrations.
+The gateway, personal health state (HSM), Fitness, and their shared contracts live under `services/`. The gateway owns the ETL worker lifecycle and exposes the unified `/mcp` endpoint. Each service applies its own PostgreSQL migrations. The standalone Compose deployment and the OpenHuman integrated Compose build the same `health-watch-tower:local` image from this repository and therefore run the same gateway, Timetable code, and migrations. They each keep their own PostgreSQL database.
 
 ## Local startup
 

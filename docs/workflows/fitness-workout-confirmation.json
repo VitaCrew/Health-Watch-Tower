@@ -1,0 +1,109 @@
+{
+  "name": "Fitness workout confirmation",
+  "inputs": [
+    {
+      "name": "watch_tower_mcp_server",
+      "type": "string",
+      "required": true,
+      "description": "The registered combined Health Watch Tower MCP server ID in OpenHuman."
+    },
+    {
+      "name": "fitness_plan_id",
+      "type": "string",
+      "required": true,
+      "description": "Current Fitness plan UUID to connect the confirmed sets to."
+    },
+    {
+      "name": "fitness_plan_revision",
+      "type": "number",
+      "required": true,
+      "description": "Plan revision displayed in the Fitness context."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "cron",
+      "kind": "trigger",
+      "name": "Every Friday at 19:00",
+      "config": {
+        "trigger_kind": "schedule",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 19 * * 5",
+          "tz": "Asia/Seoul"
+        },
+        "inputs": {
+          "watch_tower_mcp_server": "SET_TO_THE_REGISTERED_WATCH_TOWER_MCP_SERVER_ID",
+          "fitness_plan_id": "SET_TO_THE_CURRENT_FITNESS_PLAN_ID",
+          "fitness_plan_revision": 1
+        }
+      }
+    },
+    {
+      "id": "confirm",
+      "kind": "approval",
+      "name": "Confirm the workout",
+      "config": {
+        "request_id": "=run.id",
+        "title": "Did you complete this workout?",
+        "prompt": "Review the planned three sets. Edit the set list to match what you actually completed, then confirm to record them in the Timetable and queue the personal health state update.",
+        "subject_kind": "json",
+        "subject": {
+          "exercise": "Bench press",
+          "target_sets": 3,
+          "sets": [
+            { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "plan_id": "=inputs.fitness_plan_id", "plan_revision": "=inputs.fitness_plan_revision", "target_position": 1 },
+            { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "plan_id": "=inputs.fitness_plan_id", "plan_revision": "=inputs.fitness_plan_revision", "target_position": 2 },
+            { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "plan_id": "=inputs.fitness_plan_id", "plan_revision": "=inputs.fitness_plan_revision", "target_position": 3 }
+          ],
+          "reps_per_set": 10,
+          "load_kg": 40,
+          "scheduled_at": "=run.trigger.scheduled_at"
+        },
+        "wait_mode": "suspend",
+        "on_reject": "route",
+        "metadata": {
+          "purpose": "fitness_workout_confirmation",
+          "no_response_policy": "expire_workflow_run_without_fitness_or_hsm_write"
+        }
+      }
+    },
+    {
+      "id": "fitness_record",
+      "kind": "tool_call",
+      "name": "Record the confirmed workout through Timetable",
+      "config": {
+        "slug": "oh:mcp_call_tool",
+        "args": {
+          "server": "=inputs.watch_tower_mcp_server",
+          "tool": "timetable_write",
+          "arguments": {
+            "operation": "record_confirmed_workout",
+            "arguments": {
+              "workflow_run_id": "=run.id",
+              "performed_at": "=nodes.confirm.item.json.subject.scheduled_at",
+              "timezone": "Asia/Seoul",
+              "sets": "=nodes.confirm.item.json.subject.sets"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "rejected",
+      "kind": "transform",
+      "name": "Keep the rejection in this Workflow run",
+      "config": {
+        "set": {
+          "workout_confirmation": "rejected",
+          "comment": "=item.comment"
+        }
+      }
+    }
+  ],
+  "edges": [
+    { "from_node": "cron", "to_node": "confirm" },
+    { "from_node": "confirm", "from_port": "approved", "to_node": "fitness_record" },
+    { "from_node": "confirm", "from_port": "rejected", "to_node": "rejected" }
+  ]
+}

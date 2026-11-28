@@ -26,6 +26,7 @@ mod store;
 mod wearable_fit;
 mod wearable_fit_details;
 mod wearable_oauth;
+mod wearable_series;
 mod wearable_sync;
 mod wearable_webhook_documents;
 mod wearable_webhooks;
@@ -61,6 +62,7 @@ async fn main() -> Result<()> {
         .context("invalid HSM port")?;
     let db_url = env::var("AVATAR_HSM_DATABASE_URL").context("set AVATAR_HSM_DATABASE_URL")?;
     let db = store::connect(&db_url).await?;
+    wearable_series::start_state_worker(db.clone());
     wearable_oauth::provision(&db).await?;
     let rules = acute::rules()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;

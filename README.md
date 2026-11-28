@@ -76,13 +76,17 @@ flowchart TD
     MCP -->|"권한 검사"| Access["권한 · 동의 · 감사"]
     Access -->|"계획·기록 조회와 관리"| Timetable["Timetable<br/>계획·기록 검증과 연결"]
     Access -->|"검토 요청 등록"| Followup["후속 업무와 담당자 배정"]
+    Devices["기기 · 클라우드"] --> Collect["웨어러블 수집 · 정규화"]
 
-    subgraph DB["DB"]
+    subgraph DB["Watch Tower PostgreSQL · 배포당 1개"]
         PlanData[("Plan · 계획")]
-        Original[("Record · 개인 건강 기록<br/>personal_health_record")]
+        Original[("Record · 개인 건강 이벤트<br/>personal_health_record")]
         Revision[("기록 변경 이력")]
         StateEvent[("이벤트 저널 · 전달 대기열")]
         RuleData[("규칙 버전 · 평가 이력")]
+        Wearable[("웨어러블 세션·제공자 요약<br/>wearable_record · 상세")]
+        Series[("전용 고빈도 시계열 원본<br/>heart_rate_sample · hrv_sample · gps_point")]
+        Summary[("시간 구간별 집계<br/>wearable_series_summary · revision")]
     end
 
     Timetable -->|"계획 조회·등록·변경"| PlanData
@@ -93,6 +97,16 @@ flowchart TD
     StateEvent -->|"상태 이벤트 적용 · 전달 재시도"| HSM["HSM · 개인 건강 상태 갱신"]
     Followup -->|"배정된 검토 실행"| Workflow
 
+    Collect --> Wearable
+    Wearable -->|"수면·운동 세션을 공통 기록에 반영"| Original
+    Wearable -->|"수면·운동 세션 상세"| Timetable
+
+    Collect -->|"고빈도 표본 정규화·분리 저장"| Series
+    Series -->|"늦은 수집·정정·삭제 시 해당 구간 재집계"| Summary
+    Summary -->|"기간 요약 조회"| Timetable
+    Summary -->|"멱등 요약 변경 outbox"| StateEvent
+    Access -->|"동의 확인 후 지정 구간 상세 조회"| Series
+
     Original -.->|"버전을 지정한 기록"| Decision["규칙 관리와 평가"]
     Decision -.->|"규칙과 평가 결과 저장"| RuleData
     RuleData -.->|"활성 규칙"| Decision
@@ -101,15 +115,27 @@ flowchart TD
     RuleData -.->|"평가에서 생성한 검토 요청"| Followup
 ```
 
-실선은 통합 Watch Tower 런타임의 조회·쓰기 경로를 나타냅니다. Workflow 실행 상태는 OpenHuman 저장소에, 건강 기록·수정 이력·HSM 이벤트는 Watch Tower PostgreSQL에 둡니다. 점선은 규칙 평가와 자동 후속 확인의 목표 설계입니다.
+실선은 구현된 Watch Tower 런타임의 조회·쓰기 경로입니다. Workflow 실행 상태는 OpenHuman 저장소에, 건강 기록·수정 이력·시계열 표본·집계·HSM 이벤트는 Watch Tower PostgreSQL 하나에 둡니다. 점선은 규칙 평가와 자동 후속 확인의 확장 경로입니다.
 
 **Timetable**은 날짜별 계획과 실제 기록을 함께 조회하고 관리하는 공통 MCP 모듈입니다. `get_personal_health_timeline`이 계획과 기록을 한 흐름으로 읽고, `timetable_write`가 계획 변경과 기록 입력·정정·삭제를 받습니다. 기록은 저장 전에 계획 ID와 버전을 확인해 연결하며, 각 기록 유형의 세부 검증·저장은 소유 모듈에 위임합니다.
 
-통합 런타임은 운동·식사·복약·수면 원본을 `watch_tower.personal_health_record`에 저장합니다. `timetable_write`는 계획·개인 기록 변경의 단일 MCP 진입점이며, 내부에서 소유 모듈의 검증·저장을 호출합니다. 변경은 revision과 idempotency 검사를 거치고, `get_personal_health_timeline`은 계획과 실제 기록을 시간순으로 모아 읽으며 삭제된 원본은 제외합니다. 독립 실행 Watch Tower는 별도 배포·데이터 경계를 유지합니다. 이 Timetable 단일 쓰기 경로는 통합 런타임에서 제공하며 독립 실행 API에는 아직 이식되지 않았습니다. 두 런타임의 DB를 직접 연결하지 않습니다.
+독립 실행과 OpenHuman 통합 Compose는 이 저장소의 같은 `watch-tower-api` 이미지와 서비스 마이그레이션을 사용합니다. 각 배포는 자체 PostgreSQL을 유지하며 DB를 서로 연결하지 않습니다. OpenHuman은 MCP로 Watch Tower에 접속하고 자체 Workflow 저장소를 계속 사용합니다.
+
+두 배포 모두 `get_personal_health_timeline`으로 계획과 운동·식사·복약·수면 기록을 함께 조회하고, `timetable_write`로 계획·기록 생성·정정·삭제를 처리합니다. 쓰기는 소유 모듈에서 검증하고 공통 원본 및 revision을 갱신합니다. HSM 저널·outbox가 변경을 반영하며 기록 정정·삭제 후 상태 재생을 지원합니다.
 
 정정·삭제는 원본의 버전과 변경 이력에 남습니다. 변경 경로에 따라 이벤트를 같은 트랜잭션에서 저널에 기록하거나 전달 대기열에 저장합니다. Watch Tower는 대기열에 저장된 이벤트의 전달을 재시도할 수 있습니다. **HSM(Health State Machine)**은 이벤트를 적용해 개인 건강 상태를 갱신합니다.
 
 기존 **AI Agent Workflow**가 확인 응답·미응답과 기한을 실행에 남깁니다. 예약된 확인은 Cron이 시작하고, 확정된 기록은 MCP로 공통 원본에 저장합니다. 담당자 검토가 필요하면 Watch Tower가 검토 요청을 기록에 연결하고 현재 동의와 권한을 확인해 배정한 뒤 Workflow로 실행합니다.
+
+### 시계열 데이터 분리
+
+식사·복약 결과·운동 실적과 수면·운동 세션은 발생 시각이나 시작·종료 시각을 가진 공통 개인 건강 이벤트로 조회합니다. `avatar_hsm.wearable_record`는 제공자별 웨어러블 세션과 요약을 유지하고, 고빈도 표본은 아래 전용 테이블에 둡니다. Timetable은 건강 이벤트·세션·시계열 구간 요약을 함께 조회합니다.
+
+심박 표본, 타임스탬프가 있는 정규화 HRV 표본, GPS 좌표는 같은 PostgreSQL의 `avatar_hsm.heart_rate_sample`, `avatar_hsm.hrv_sample`, `avatar_hsm.gps_point` 전용 테이블에 저장합니다. 제공자·출처·원본 식별자를 유지하며, 기존 웨어러블 세션 행은 세션 메타데이터와 제공자 상세의 원본으로 남습니다. 현재 기본 보존 기간은 심박 90일, HRV 365일, GPS 30일이며 HSM worker가 주기적으로 만료 표본을 삭제합니다. 값은 `avatar_hsm.wearable_series_retention`에서 유형별로 조정합니다.
+
+기존 심박 envelope의 원본 표본은 전용 테이블로 옮긴 뒤 `wearable_record.payload`에서 제거합니다. Samsung/Health Connect/HealthKit, Apple Health export, Google Health route의 GPS도 전용 표본 테이블에 동기화됩니다. 표본 upsert·정정·삭제 때 해당 5분(심박·GPS) 또는 1시간(HRV) bucket을 다시 계산하며, GPS 거리는 인접 좌표로 계산합니다. 집계 revision과 HSM outbox는 같은 PostgreSQL 트랜잭션에서 갱신됩니다. HSM worker는 outbox를 bucket별 현재 상태 projection과 상태 저널에 멱등 적용하고, 재시작 후 미전달 항목을 이어 처리합니다.
+
+`get_personal_health_timeline`은 기간별 집계를 공통 타임라인에 포함합니다. MCP `wearable_series`는 최대 7일 구간의 집계와 세션을 지정한 원본 표본 페이지를 제공하며, 기기 연결·해당 데이터 grant와 Google 위치 동의를 확인합니다. 기존 FIT의 타임스탬프 없는 RR 간격은 기존 FIT 상세 원본으로 조회합니다. 시계열 HRV 표본에는 실제 타임스탬프가 있는 정규화 입력만 저장합니다.
 
 ### 규칙 관리와 평가
 

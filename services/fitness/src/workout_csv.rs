@@ -35,11 +35,23 @@ impl FitnessStore {
         owner_id: &str,
         batch: &CsvBatch,
     ) -> Result<serde_json::Value> {
+        self.preview_workout_csv_for_subject(owner_id, owner_id, batch)
+            .await
+    }
+
+    pub async fn preview_workout_csv_for_subject(
+        &self,
+        owner_id: &str,
+        subject_id: &str,
+        batch: &CsvBatch,
+    ) -> Result<serde_json::Value> {
         let mut states = Vec::with_capacity(batch.workouts.len());
         let mut new_sets = 0usize;
         let mut counts = BTreeMap::<String, usize>::new();
         for workout in &batch.workouts {
-            let state = self.classify_csv_workout(owner_id, workout).await?;
+            let state = self
+                .classify_csv_workout(owner_id, subject_id, workout)
+                .await?;
             if state == "new" {
                 new_sets += workout.request.sets.len();
             }
@@ -63,13 +75,30 @@ impl FitnessStore {
         owner_id: &str,
         batch: &CsvBatch,
     ) -> Result<serde_json::Value> {
+        self.import_workout_csv_for_subject(owner_id, owner_id, batch)
+            .await
+    }
+
+    pub async fn import_workout_csv_for_subject(
+        &self,
+        owner_id: &str,
+        subject_id: &str,
+        batch: &CsvBatch,
+    ) -> Result<serde_json::Value> {
         let mut counts = BTreeMap::<String, usize>::new();
         let mut imported_sets = 0usize;
         for workout in &batch.workouts {
-            let mut state = self.classify_csv_workout(owner_id, workout).await?;
+            let mut state = self
+                .classify_csv_workout(owner_id, subject_id, workout)
+                .await?;
             if state == "new" {
                 let receipt = self
-                    .record_imported_workout(owner_id, workout.provider, &workout.request)
+                    .record_imported_workout_for_subject(
+                        owner_id,
+                        subject_id,
+                        workout.provider,
+                        &workout.request,
+                    )
                     .await?;
                 if receipt.status == "cross_source_match" {
                     state = "cross_source_match".to_owned();
@@ -87,9 +116,14 @@ impl FitnessStore {
         )
     }
 
-    async fn classify_csv_workout(&self, owner_id: &str, workout: &CsvWorkout) -> Result<String> {
+    async fn classify_csv_workout(
+        &self,
+        owner_id: &str,
+        subject_id: &str,
+        workout: &CsvWorkout,
+    ) -> Result<String> {
         let request_key = format!("{}:{}", workout.provider, workout.request.request_key);
-        let write = csv_write(owner_id, workout);
+        let write = csv_write(owner_id, subject_id, workout);
         let digest = store::import_fingerprint(owner_id, workout.provider, &workout.request)?;
         let client = self.pool.get().await?;
         if let Some(existing)=client.query_opt(
@@ -129,9 +163,10 @@ impl FitnessStore {
     }
 }
 
-fn csv_write(owner_id: &str, workout: &CsvWorkout) -> WorkoutWrite {
+fn csv_write(owner_id: &str, subject_id: &str, workout: &CsvWorkout) -> WorkoutWrite {
     WorkoutWrite {
         owner_id: owner_id.to_owned(),
+        subject_id: subject_id.to_owned(),
         request_key: format!("{}:{}", workout.provider, workout.request.request_key),
         workflow_run_id: None,
         performed_at: workout.request.performed_at.clone(),

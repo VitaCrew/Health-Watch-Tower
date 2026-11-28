@@ -565,6 +565,38 @@ pub async fn list_records(pool: &Pool, subject_id: &str, limit: i64) -> Result<V
     Ok(json!({"records":records,"count":records.len()}))
 }
 
+pub async fn list_records_in_range(
+    pool: &Pool,
+    subject_id: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    limit: i64,
+) -> Result<Value> {
+    let client = pool.get().await?;
+    let capped_limit = limit.clamp(1, 100);
+    let fetch_limit = capped_limit + 1;
+    let rows = client
+        .query(
+            "SELECT r.record_id::text,r.source_system,r.resource_type,r.source_record_id,
+                r.source_version,r.occurred_at,r.normalized_fact,r.imported_at
+         FROM watch_tower.clinical_record r
+         WHERE r.subject_id=$1 AND r.occurred_at >= $2 AND r.occurred_at < $3
+           AND NOT EXISTS (SELECT 1 FROM watch_tower.clinical_record newer
+                           WHERE newer.supersedes_record_id=r.record_id)
+         ORDER BY r.occurred_at,r.record_id LIMIT $4",
+            &[&subject_id, &start, &end, &fetch_limit],
+        )
+        .await?;
+    let truncated = rows.len() > capped_limit as usize;
+    let records = rows.into_iter().take(capped_limit as usize).map(|row| json!({
+        "record_id":row.get::<_,String>(0), "source_system":row.get::<_,String>(1),
+        "resource_type":row.get::<_,String>(2), "source_record_id":row.get::<_,String>(3),
+        "source_version":row.get::<_,String>(4), "occurred_at":row.get::<_,DateTime<Utc>>(5),
+        "fact":row.get::<_,Value>(6), "imported_at":row.get::<_,DateTime<Utc>>(7)
+    })).collect::<Vec<_>>();
+    Ok(json!({"records":records,"truncated":truncated}))
+}
+
 pub fn start_hsm_outbox_worker(hsm_pool: Pool, watch_tower_pool: Pool) {
     tokio::spawn(async move {
         let started = std::time::SystemTime::now()

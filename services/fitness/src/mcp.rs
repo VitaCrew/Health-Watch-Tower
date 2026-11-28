@@ -136,12 +136,6 @@ pub fn tools(surface: Surface) -> Vec<Value> {
     match surface {
         Surface::Read => vec![
             tool(
-                "get_plan_actual_links",
-                "Internal reference-only plan and actual projection for Watch Tower.",
-                json!({"start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"}}),
-                &["start","end"],
-            ),
-            tool(
                 "preview_workout_csv",
                 "Preview Strong or Hevy workout CSV import, including duplicates and skipped rows.",
                 workout_csv_schema(),
@@ -195,6 +189,12 @@ pub fn tools(surface: Surface) -> Vec<Value> {
                 "set_id":{"type":"string","pattern":"^[a-fA-F0-9]{32}$"},
                 "expected_revision":{"type":"integer","minimum":1}
             }), &["set_id","expected_revision"]),
+            tool("change_workout_session", "Correct the occurrence time or soft-delete a common workout record at its current revision. HSM state changes are queued with the record update.", json!({
+                "id":{"type":"string","pattern":"^[a-fA-F0-9]{32}$"},
+                "expected_revision":{"type":"integer","minimum":1},
+                "occurred_at":{"type":"string","format":"date-time"},
+                "deleted":{"type":"boolean","default":false}
+            }), &["id","expected_revision"]),
             tool("create_training_plan", "Create an idempotent Fitness training plan.", json!({
                 "request_key": {"type":"string","pattern":"^[a-fA-F0-9]{32}$"},
                 "title": {"type":"string","minLength":1,"maxLength":120},
@@ -288,6 +288,16 @@ pub async fn call(
     name: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
+    call_for_subject(app, surface, name, arguments, &app.owner_id).await
+}
+
+pub async fn call_for_subject(
+    app: &App,
+    surface: Surface,
+    name: &str,
+    arguments: &Value,
+    subject_id: &str,
+) -> Result<Value, String> {
     match (surface, name) {
         (Surface::Read, "get_plan_actual_links") => {
             let query: PlanActualLinksQuery = serde_json::from_value(arguments.clone())
@@ -312,12 +322,12 @@ pub async fn call(
                 .map_err(|_| "invalid or unsupported Strong/Hevy CSV".to_owned())?;
             if name == "preview_workout_csv" {
                 app.store
-                    .preview_workout_csv(&app.owner_id, &batch)
+                    .preview_workout_csv_for_subject(&app.owner_id, subject_id, &batch)
                     .await
                     .map_err(|_| "Fitness CSV preview unavailable".to_owned())
             } else {
                 app.store
-                    .import_workout_csv(&app.owner_id, &batch)
+                    .import_workout_csv_for_subject(&app.owner_id, subject_id, &batch)
                     .await
                     .map_err(|_| "Fitness CSV import failed".to_owned())
             }
@@ -379,7 +389,7 @@ pub async fn call(
                 .map_err(|_| "invalid confirmed workout arguments".to_owned())?;
             let receipt = app
                 .store
-                .record_confirmed_workout(&app.owner_id, &request)
+                .record_confirmed_workout_for_subject(&app.owner_id, subject_id, &request)
                 .await
                 .map_err(|_| "Fitness workout could not be recorded".to_owned())?;
             serde_json::to_value(receipt)
@@ -390,7 +400,7 @@ pub async fn call(
                 .map_err(|_| "invalid manual workout arguments".to_owned())?;
             let receipt = app
                 .store
-                .record_manual_workout(&app.owner_id, &request)
+                .record_manual_workout_for_subject(&app.owner_id, subject_id, &request)
                 .await
                 .map_err(|_| "Fitness workout could not be recorded".to_owned())?;
             serde_json::to_value(receipt)
@@ -416,6 +426,34 @@ pub async fn call(
                 .change_workout_set(&app.owner_id, set_id, revision, replacement.as_ref())
                 .await
                 .map_err(|_| "workout set is unavailable or its revision changed".to_owned())
+        }
+        (Surface::Write, "change_workout_session") => {
+            let id = arguments["id"]
+                .as_str()
+                .ok_or_else(|| "id is required".to_owned())?;
+            let revision = arguments["expected_revision"]
+                .as_i64()
+                .ok_or_else(|| "expected_revision is required".to_owned())?;
+            let occurred_at = arguments["occurred_at"]
+                .as_str()
+                .map(|value| {
+                    DateTime::parse_from_rfc3339(value)
+                        .map(|value| value.with_timezone(&Utc))
+                        .map_err(|_| "occurred_at must be an RFC 3339 timestamp".to_owned())
+                })
+                .transpose()?;
+            let deleted = arguments["deleted"].as_bool().unwrap_or(false);
+            app.store
+                .change_workout_session_for_subject(
+                    &app.owner_id,
+                    subject_id,
+                    id,
+                    revision,
+                    occurred_at,
+                    deleted,
+                )
+                .await
+                .map_err(|_| "workout record is unavailable or its revision changed".to_owned())
         }
         (Surface::Write, "create_training_plan") => {
             let request: TrainingPlanInput = serde_json::from_value(arguments.clone())
@@ -525,6 +563,7 @@ mod tests {
                 "record_manual_workout",
                 "replace_workout_set",
                 "delete_workout_set",
+                "change_workout_session",
                 "create_training_plan",
                 "revise_training_plan",
                 "delete_training_plan",

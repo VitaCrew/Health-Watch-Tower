@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 
-pub const REDUCER_VERSION: i32 = 1;
+pub const REDUCER_VERSION: i32 = 4;
 const SNAPSHOT_INTERVAL: i64 = 100;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,7 +38,10 @@ pub fn reduce(mut state: Value, sequence: i64, event: &StateEvent) -> Result<Val
             | "acute_signal_evaluated"
             | "normalized_observation_batch_committed"
             | "confirmed_diary_fact_recorded"
+            | "fitness_record_changed"
             | "completed_sleep_session_recorded"
+            | "personal_health_record_changed"
+            | "wearable_series_summary_changed"
             | "clinical_record_committed"
     ) {
         bail!("unsupported HSM state event type");
@@ -61,6 +64,54 @@ pub fn reduce(mut state: Value, sequence: i64, event: &StateEvent) -> Result<Val
             "fact": event.payload,
         }),
     );
+    if event.event_type == "confirmed_diary_fact_recorded"
+        || event.event_type == "fitness_record_changed"
+        || event.event_type == "personal_health_record_changed"
+    {
+        let source_ref = event
+            .source_ref
+            .as_deref()
+            .context("record state event requires a source reference")?;
+        let (collection, record_id) = if let Some(id) = source_ref.strip_prefix("health-record:") {
+            ("personal_health_records", id)
+        } else if let Some(id) = source_ref.strip_prefix("diary-entry:") {
+            ("diary_records", id)
+        } else if let Some(id) = source_ref.strip_prefix("fitness-set:") {
+            ("fitness_records", id)
+        } else {
+            bail!("unsupported record state reference")
+        };
+        let records = root.entry(collection).or_insert_with(|| json!({}));
+        let records = records
+            .as_object_mut()
+            .context("HSM record projection must be an object")?;
+        let revision = event.payload["revision"]
+            .as_i64()
+            .context("record state event requires a revision")?;
+        let current_revision = records
+            .get(record_id)
+            .and_then(|record| record["revision"].as_i64())
+            .unwrap_or_default();
+        if revision > current_revision {
+            let record_kind = event
+                .payload
+                .get("record_type")
+                .or_else(|| event.payload.get("kind"));
+            records.insert(
+                record_id.to_owned(),
+                json!({
+                    "revision": revision,
+                    "deleted": event.payload["deleted"].as_bool().unwrap_or(false),
+                    "kind": record_kind,
+                    "fact": event.payload["fact"],
+                    "occurred_at": event.occurred_at,
+                    "source_ref": source_ref,
+                    "event_id": event.event_id,
+                    "sequence": sequence,
+                }),
+            );
+        }
+    }
     if event.event_type == "clinical_record_committed" {
         let reference = event.payload["record_ref"]
             .as_str()
@@ -69,6 +120,12 @@ pub fn reduce(mut state: Value, sequence: i64, event: &StateEvent) -> Result<Val
         let records = records
             .as_object_mut()
             .context("HSM clinical_records projection must be an object")?;
+        if let Some(previous_ref) = event.payload["supersedes_record_ref"].as_str() {
+            if let Some(previous) = records.get_mut(previous_ref) {
+                previous["superseded_by"] = json!(reference);
+                previous["superseded_at_sequence"] = json!(sequence);
+            }
+        }
         records.insert(
             reference.to_owned(),
             json!({
@@ -83,9 +140,78 @@ pub fn reduce(mut state: Value, sequence: i64, event: &StateEvent) -> Result<Val
             }),
         );
     }
+    if event.event_type == "wearable_series_summary_changed" {
+        let source_ref = event
+            .source_ref
+            .as_deref()
+            .context("wearable series event requires a source reference")?;
+        let summaries = root
+            .entry("wearable_series_summaries")
+            .or_insert_with(|| json!({}));
+        let summaries = summaries
+            .as_object_mut()
+            .context("wearable series projection must be an object")?;
+        let revision = event.payload["revision"]
+            .as_i64()
+            .context("wearable series event requires a revision")?;
+        let current_revision = summaries
+            .get(source_ref)
+            .and_then(|entry| entry["revision"].as_i64())
+            .unwrap_or_default();
+        if revision > current_revision {
+            summaries.insert(
+                source_ref.to_owned(),
+                json!({
+                    "revision":revision,
+                    "deleted":event.payload["deleted"].as_bool().unwrap_or(false),
+                    "fact":event.payload["fact"],
+                    "occurred_at":event.occurred_at,
+                    "event_id":event.event_id,
+                    "sequence":sequence,
+                }),
+            );
+        }
+    }
     root.insert("sequence".into(), json!(sequence));
     root.insert("reducer_version".into(), json!(REDUCER_VERSION));
     Ok(state)
+}
+
+pub async fn append_personal_record_change(
+    tx: &Transaction<'_>,
+    subject_id: &str,
+    record_id: &str,
+    record_type: &str,
+    revision: i64,
+    deleted: bool,
+    fact: Value,
+    occurred_at: chrono::DateTime<chrono::Utc>,
+    actor_id: &str,
+) -> Result<i64> {
+    append(
+        tx,
+        subject_id,
+        &StateEvent {
+            event_id: format!("health-record:{record_id}:{revision}"),
+            event_type: "personal_health_record_changed".into(),
+            event_version: 1,
+            actor_id: actor_id.to_owned(),
+            occurred_at,
+            source_ref: Some(format!("health-record:{record_id}")),
+            correlation_id: Some(record_id.to_owned()),
+            causation_id: None,
+            consent_version: None,
+            rule_version: None,
+            payload: json!({
+                "record_type":record_type,
+                "revision":revision,
+                "deleted":deleted,
+                "fact":fact
+            }),
+        },
+        None,
+    )
+    .await
 }
 
 /// Append with optional optimistic sequence check and per-subject row locking.
@@ -100,6 +226,15 @@ pub async fn append(
         &[&subject_id],
     )
     .await?;
+    let current = tx
+        .query_one(
+            "SELECT sequence,state,reducer_version FROM avatar_hsm.state_current WHERE subject_id=$1 FOR UPDATE",
+            &[&subject_id],
+        )
+        .await?;
+    if current.get::<_, i32>(2) != REDUCER_VERSION {
+        replay(tx, subject_id).await?;
+    }
     let current = tx
         .query_one(
             "SELECT sequence,state FROM avatar_hsm.state_current WHERE subject_id=$1 FOR UPDATE",

@@ -50,7 +50,7 @@ services:
       watch-tower-postgres:
         condition: service_healthy
     ports:
-      - "127.0.0.1:17842:17842"
+      - "127.0.0.1:${WATCH_TOWER_HOST_PORT:-17842}:17842"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:17842/healthz"]
       interval: 5s

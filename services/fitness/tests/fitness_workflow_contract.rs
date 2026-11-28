@@ -8,38 +8,40 @@ fn workflow() -> Value {
 }
 
 #[test]
-fn approval_edit_is_the_only_set_list_saved_to_fitness() {
+fn approval_edit_is_the_only_set_list_saved_through_timetable() {
     let workflow = workflow();
     let confirm = &workflow["nodes"][1]["config"];
     assert_eq!(confirm["subject"]["target_sets"], 3);
     assert_eq!(confirm["subject"]["sets"].as_array().unwrap().len(), 3);
 
-    let record = &workflow["nodes"][2]["config"]["args"]["arguments"];
-    assert_eq!(record["sets"], "=nodes.confirm.item.json.subject.sets");
+    let record = &workflow["nodes"][2]["config"];
+    assert_eq!(record["args"]["tool"], "timetable_write");
     assert_eq!(
-        record["performed_at"],
+        record["args"]["arguments"]["operation"],
+        "record_confirmed_workout"
+    );
+    assert_eq!(
+        record["args"]["arguments"]["arguments"]["sets"],
+        "=nodes.confirm.item.json.subject.sets"
+    );
+    assert_eq!(
+        record["args"]["arguments"]["arguments"]["performed_at"],
         "=nodes.confirm.item.json.subject.scheduled_at"
     );
 }
 
 #[test]
-fn hsm_receives_committed_count_and_retries_the_same_workflow_step() {
+fn workflow_identity_and_plan_version_reach_the_timetable_write() {
     let workflow = workflow();
-    let hsm = &workflow["nodes"][3]["config"];
+    let record = &workflow["nodes"][2]["config"]["args"]["arguments"]["arguments"];
+    assert_eq!(record["workflow_run_id"], "=run.id");
+    let confirmed_set = &workflow["nodes"][1]["config"]["subject"]["sets"][0];
+    assert_eq!(confirmed_set["plan_id"], "=inputs.fitness_plan_id");
     assert_eq!(
-        hsm["args"]["fitness_workout_id"],
-        "=nodes.fitness_record.item.json.workout_id"
+        confirmed_set["plan_revision"],
+        "=inputs.fitness_plan_revision"
     );
-    assert_eq!(
-        hsm["args"]["entry"]["sets"],
-        "=nodes.fitness_record.item.json.set_count"
-    );
-    assert_eq!(
-        hsm["args"]["entry"]["target_sets"],
-        "=nodes.confirm.item.json.subject.target_sets"
-    );
-    assert_eq!(hsm["retry"]["max_attempts"], 4);
-    assert_eq!(hsm["retry"]["backoff"], "exponential");
+    assert_eq!(record["sets"], "=nodes.confirm.item.json.subject.sets");
 }
 
 #[test]
@@ -51,10 +53,9 @@ fn unanswered_confirmation_has_no_fitness_or_hsm_write_edge() {
         confirm["metadata"]["no_response_policy"],
         "expire_workflow_run_without_fitness_or_hsm_write"
     );
-    assert_eq!(workflow["edges"].as_array().unwrap().len(), 4);
+    assert_eq!(workflow["edges"].as_array().unwrap().len(), 3);
     assert_eq!(workflow["edges"][1]["from_port"], "approved");
     assert_eq!(workflow["edges"][2]["from_port"], "rejected");
-    assert_eq!(workflow["edges"][3]["to_node"], "hsm_confirm");
     assert!(!workflow["edges"]
         .as_array()
         .unwrap()

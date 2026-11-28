@@ -175,11 +175,12 @@ pub async fn save_for(pool: &Pool, subject_id: &str, confirmed: ConfirmedEntry) 
     let occurred_at = confirmed.occurred_at.unwrap_or_else(Utc::now);
     let row = tx
         .query_opt(
-            "INSERT INTO avatar_hsm.diary_entry AS entry (subject_id, id, kind, details, occurred_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (subject_id, id) DO UPDATE SET details = entry.details
-           WHERE entry.details = excluded.details AND entry.deleted_at IS NULL
-         RETURNING id, details, recorded_at, revision, occurred_at",
+            "INSERT INTO watch_tower.personal_health_record AS record
+             (subject_id,id,record_type,occurred_at,source,idempotency_key,payload)
+         VALUES ($1,$2,$3,$5,'hsm-diary','diary:' || $2,$4)
+         ON CONFLICT (subject_id,id) DO UPDATE SET payload = record.payload
+           WHERE record.payload = excluded.payload AND record.deleted_at IS NULL
+         RETURNING id, payload, recorded_at, revision, occurred_at",
             &[&subject_id, &confirmed.id, &kind, &details, &occurred_at],
         )
         .await?;
@@ -187,8 +188,14 @@ pub async fn save_for(pool: &Pool, subject_id: &str, confirmed: ConfirmedEntry) 
         .as_ref()
         .map(|row| record(row, subject_id))
         .ok_or_else(|| anyhow::anyhow!("record identifier already used for a different entry"))?;
+    tx.execute(
+        "INSERT INTO watch_tower.personal_health_record_revision(subject_id,record_id,revision,actor_id,operation,snapshot)
+         VALUES($2,$1,1,'service:hsm-diary','created',(SELECT to_jsonb(r) FROM watch_tower.personal_health_record r WHERE r.subject_id=$2 AND r.id=$1))
+         ON CONFLICT(subject_id,record_id,revision) DO NOTHING",
+        &[&confirmed.id,&subject_id],
+    ).await?;
     if kind == "meal" {
-        let day: chrono::NaiveDate = tx.query_one("SELECT (occurred_at AT TIME ZONE (SELECT timezone FROM avatar_hsm.subject WHERE id=$1))::date FROM avatar_hsm.diary_entry WHERE subject_id=$1 AND id=$2", &[&subject_id,&confirmed.id]).await?.get(0);
+        let day: chrono::NaiveDate = tx.query_one("SELECT (occurred_at AT TIME ZONE (SELECT timezone FROM avatar_hsm.subject WHERE id=$1))::date FROM watch_tower.personal_health_record WHERE subject_id=$1 AND id=$2", &[&subject_id,&confirmed.id]).await?.get(0);
         rebuild_nutrition_day(&*tx, subject_id, day).await?;
     }
     let stored_revision = row.as_ref().map(|row| row.get::<_, i64>(3)).unwrap_or(1);
@@ -206,9 +213,21 @@ pub async fn save_for(pool: &Pool, subject_id: &str, confirmed: ConfirmedEntry) 
             causation_id: None,
             consent_version: None,
             rule_version: None,
-            payload: json!({"kind": kind, "revision": stored_revision}),
+            payload: json!({"kind": kind, "revision": stored_revision, "deleted": false}),
         },
         None,
+    )
+    .await?;
+    crate::state_machine::append_personal_record_change(
+        &tx,
+        &subject_id,
+        &confirmed.id,
+        &kind,
+        stored_revision,
+        false,
+        details.clone(),
+        row.as_ref().map(|row| row.get(4)).unwrap_or(occurred_at),
+        "service:hsm-diary",
     )
     .await?;
     tx.commit().await?;
@@ -221,6 +240,8 @@ pub struct Query {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     kind: Option<String>,
+    #[serde(default)]
+    time_basis: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -362,23 +383,29 @@ pub async fn change_for(pool: &Pool, subject_id: &str, change: DiaryChange) -> R
     let replacement = change.entry;
     let replacement_kind = replacement.as_ref().map(Entry::validate).transpose()?;
     let replacement_details = replacement.as_ref().map(serde_json::to_value).transpose()?;
-    let old_day: Option<chrono::NaiveDate> = tx.query_opt(
-        "SELECT (occurred_at AT TIME ZONE (SELECT timezone FROM avatar_hsm.subject WHERE id=$1))::date FROM avatar_hsm.diary_entry WHERE subject_id=$1 AND id=$2 AND kind='meal' AND deleted_at IS NULL",
+    let old_row = tx.query_opt(
+        "SELECT (occurred_at AT TIME ZONE (SELECT timezone FROM avatar_hsm.subject WHERE id=$1))::date,kind,occurred_at FROM avatar_hsm.diary_entry WHERE subject_id=$1 AND id=$2 AND deleted_at IS NULL",
         &[&subject_id,&id]
-    ).await?.map(|row| row.get(0));
+    ).await?;
+    let old_day: Option<chrono::NaiveDate> = old_row
+        .as_ref()
+        .and_then(|row| (row.get::<_, String>(1) == "meal").then(|| row.get(0)));
+    let old_kind: Option<String> = old_row.as_ref().map(|row| row.get(1));
+    let old_occurred_at: Option<DateTime<Utc>> = old_row.map(|row| row.get(2));
     let changed = if let (Some(kind), Some(details)) =
         (replacement_kind, replacement_details.as_ref())
     {
         tx.query_opt(
-            "UPDATE avatar_hsm.diary_entry SET details = $4, revision = revision + 1,
-             occurred_at = COALESCE($6, occurred_at)
-             WHERE subject_id = $1 AND id = $2 AND revision = $3 AND kind = $5 AND deleted_at IS NULL
-             RETURNING id, details, recorded_at, revision",
+            "UPDATE watch_tower.personal_health_record SET payload = $4, revision = revision + 1,
+             occurred_at = COALESCE($6, occurred_at), updated_at=now()
+             WHERE subject_id = $1 AND id = $2 AND revision = $3 AND record_type = $5 AND deleted_at IS NULL
+             RETURNING id,payload,recorded_at,revision",
             &[&subject_id, &id, &revision, &details, &kind, &occurred_at],
         ).await?.as_ref().map(|row| record(row, subject_id))
     } else {
         tx.query_opt(
-            "UPDATE avatar_hsm.diary_entry SET deleted_at = now(), revision = revision + 1, details = '{}'::jsonb
+            "UPDATE watch_tower.personal_health_record SET deleted_at = now(), revision = revision + 1,
+             payload = '{}'::jsonb, updated_at=now()
              WHERE subject_id = $1 AND id = $2 AND revision = $3 AND deleted_at IS NULL
              RETURNING revision",
             &[&subject_id, &id, &revision],
@@ -435,23 +462,189 @@ pub async fn change_for(pool: &Pool, subject_id: &str, change: DiaryChange) -> R
         } else {
             revision + 1
         };
-        let happened_at: DateTime<Utc> = occurred_at.unwrap_or_else(Utc::now);
-        crate::state_machine::append(&tx, subject_id, &crate::state_machine::StateEvent {
-            event_id: format!("diary-entry:{id}:{current_revision}"),
-            event_type: "confirmed_diary_fact_recorded".into(),
-            event_version: 1,
-            actor_id: "service:hsm-diary".into(),
-            occurred_at: happened_at,
-            source_ref: Some(format!("diary-entry:{id}")),
-            correlation_id: None,
-            causation_id: None,
-            consent_version: None,
-            rule_version: None,
-            payload: json!({"revision": current_revision, "deleted": result["deleted"] == true}),
-        }, None).await?;
+        let happened_at: DateTime<Utc> = occurred_at.or(old_occurred_at).unwrap_or_else(Utc::now);
+        crate::state_machine::append(
+            &tx,
+            subject_id,
+            &crate::state_machine::StateEvent {
+                event_id: format!("diary-entry:{id}:{current_revision}"),
+                event_type: "confirmed_diary_fact_recorded".into(),
+                event_version: 1,
+                actor_id: "service:hsm-diary".into(),
+                occurred_at: happened_at,
+                source_ref: Some(format!("diary-entry:{id}")),
+                correlation_id: None,
+                causation_id: None,
+                consent_version: None,
+                rule_version: None,
+                payload: json!({
+                    "revision": current_revision,
+                    "deleted": result["deleted"] == true,
+                    "kind": result["entry"]["kind"].as_str().or(old_kind.as_deref()),
+                    "fact": result["entry"]
+                }),
+            },
+            None,
+        )
+        .await?;
+        let fact = if result["deleted"] == true {
+            json!({})
+        } else {
+            result["entry"].clone()
+        };
+        crate::state_machine::append_personal_record_change(
+            &tx,
+            subject_id,
+            &id,
+            result["entry"]["kind"]
+                .as_str()
+                .or(old_kind.as_deref())
+                .unwrap_or("meal"),
+            current_revision,
+            result["deleted"] == true,
+            fact,
+            happened_at,
+            "service:hsm-diary",
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalRecordChange {
+    pub id: String,
+    pub expected_revision: i64,
+    #[serde(default)]
+    pub payload: Option<Value>,
+    #[serde(default)]
+    pub occurred_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+pub async fn change_personal_record(
+    pool: &Pool,
+    subject_id: &str,
+    change: PersonalRecordChange,
+) -> Result<Value> {
+    ensure!(change.expected_revision > 0, "invalid record revision");
+    ensure!(
+        change.deleted || change.payload.as_ref().is_some_and(Value::is_object),
+        "record correction requires an object payload"
+    );
+    if let (Some(start), Some(end)) = (change.started_at, change.ended_at) {
+        ensure!(start <= end, "record interval end precedes its start");
+    }
+    let mut db = pool.get().await?;
+    let tx = db.transaction().await?;
+    let current = tx.query_opt(
+        "SELECT record_type,occurred_at,revision,deleted_at,payload FROM watch_tower.personal_health_record
+         WHERE subject_id=$1 AND id=$2 FOR UPDATE",
+        &[&subject_id,&change.id],
+    ).await?.ok_or_else(|| anyhow::anyhow!("personal health record not found"))?;
+    let record_type: String = current.get(0);
+    let old_occurred_at: DateTime<Utc> = current.get(1);
+    let current_revision: i64 = current.get(2);
+    let deleted_at: Option<DateTime<Utc>> = current.get(3);
+    let previous_payload: Value = current.get(4);
+    ensure!(
+        matches!(
+            record_type.as_str(),
+            "meal" | "medication" | "sleep" | "water" | "strength"
+        ),
+        "this record type is changed by its owning module"
+    );
+    ensure!(
+        current_revision == change.expected_revision && deleted_at.is_none(),
+        "personal health record revision conflict"
+    );
+    let mut corrected_payload = change
+        .payload
+        .clone()
+        .unwrap_or_else(|| previous_payload.clone());
+    if record_type == "sleep" {
+        if let Some(start) = change.started_at {
+            corrected_payload["started_at"] = json!(start);
+        }
+        if let Some(end) = change.ended_at {
+            corrected_payload["completed_at"] = json!(end);
+        }
+    }
+    let stored_payload = (!change.deleted).then_some(corrected_payload);
+    let old_day = if record_type == "meal" {
+        Some(tx.query_one(
+            "SELECT ($2::timestamptz AT TIME ZONE timezone)::date FROM avatar_hsm.subject WHERE id=$1",
+            &[&subject_id,&old_occurred_at],
+        ).await?.get(0))
+    } else {
+        None
+    };
+    let updated = tx
+        .query_one(
+            "UPDATE watch_tower.personal_health_record
+         SET payload=CASE WHEN $6 THEN '{}'::jsonb ELSE COALESCE($3,payload) END,
+             occurred_at=COALESCE($4,occurred_at),
+             started_at=COALESCE($7,started_at),ended_at=COALESCE($8,ended_at),
+             revision=revision+1,deleted_at=CASE WHEN $6 THEN now() ELSE NULL END,updated_at=now()
+         WHERE subject_id=$1 AND id=$2 AND revision=$5 AND deleted_at IS NULL
+         RETURNING revision,occurred_at,payload,deleted_at",
+            &[
+                &subject_id,
+                &change.id,
+                &stored_payload,
+                &change.occurred_at,
+                &change.expected_revision,
+                &change.deleted,
+                &change.started_at,
+                &change.ended_at,
+            ],
+        )
+        .await?;
+    let revision: i64 = updated.get(0);
+    let occurred_at: DateTime<Utc> = updated.get(1);
+    let payload: Value = updated.get(2);
+    let deleted = updated.get::<_, Option<DateTime<Utc>>>(3).is_some();
+    tx.execute(
+        "INSERT INTO watch_tower.personal_health_record_revision(subject_id,record_id,revision,actor_id,operation,snapshot)
+         SELECT subject_id,id,revision,'service:hsm-record-change',CASE WHEN deleted_at IS NULL THEN 'corrected' ELSE 'deleted' END,to_jsonb(r)
+         FROM watch_tower.personal_health_record r WHERE subject_id=$1 AND id=$2
+         ON CONFLICT(subject_id,record_id,revision) DO NOTHING",
+        &[&subject_id,&change.id],
+    ).await?;
+    if let Some(day) = old_day {
+        rebuild_nutrition_day(&*tx, subject_id, day).await?;
+    }
+    if record_type == "meal" && !deleted {
+        let day: chrono::NaiveDate = tx.query_one(
+            "SELECT ($2::timestamptz AT TIME ZONE timezone)::date FROM avatar_hsm.subject WHERE id=$1",
+            &[&subject_id,&occurred_at],
+        ).await?.get(0);
+        rebuild_nutrition_day(&*tx, subject_id, day).await?;
+    }
+    crate::state_machine::append_personal_record_change(
+        &tx,
+        subject_id,
+        &change.id,
+        &record_type,
+        revision,
+        deleted,
+        payload.clone(),
+        occurred_at,
+        "service:hsm-record-change",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(
+        json!({"id":change.id,"record_type":record_type,"revision":revision,"deleted":deleted,
+        "occurred_at":occurred_at,"payload":if deleted { Value::Null } else { payload }}),
+    )
 }
 
 pub async fn read(db: &Client, query: Query) -> Result<Value> {
@@ -470,18 +663,30 @@ pub async fn read_for(db: &Client, subject_id: &str, query: Query) -> Result<Val
         ),
         "unknown diary kind"
     );
+    ensure!(
+        matches!(
+            query.time_basis.as_deref(),
+            None | Some("recorded_at" | "occurred_at")
+        ),
+        "unknown diary time basis"
+    );
+    let time_basis = query.time_basis.as_deref().unwrap_or("recorded_at");
     let rows = db
         .query(
-            "SELECT id, details, recorded_at, revision FROM avatar_hsm.diary_entry
-         WHERE subject_id = $1 AND deleted_at IS NULL AND recorded_at >= $2 AND recorded_at < $3
-           AND ($4::text IS NULL OR kind = $4)
-         ORDER BY recorded_at DESC, id LIMIT 101",
-            &[&subject_id, &query.start, &query.end, &query.kind],
+            "SELECT id, details, recorded_at, revision, occurred_at FROM avatar_hsm.diary_entry
+         WHERE subject_id = $1 AND deleted_at IS NULL
+           AND (($4 = 'recorded_at' AND recorded_at >= $2 AND recorded_at < $3)
+             OR ($4 = 'occurred_at' AND occurred_at >= $2 AND occurred_at < $3))
+           AND ($5::text IS NULL OR kind = $5)
+           ORDER BY CASE WHEN $4 = 'recorded_at' THEN recorded_at ELSE occurred_at END DESC, id LIMIT 101",
+            &[&subject_id, &query.start, &query.end, &time_basis, &query.kind],
         )
         .await?;
-    Ok(
-        json!({ "entries": rows.iter().take(100).map(|row| record(row, subject_id)).collect::<Vec<_>>(), "truncated": rows.len() > 100, "synthetic": subject_id == SUBJECT }),
-    )
+    Ok(json!({ "entries": rows.iter().take(100).map(|row| {
+            let mut entry = record(row, subject_id);
+            entry["occurred_at"] = json!(row.get::<_, DateTime<Utc>>(4));
+            entry
+        }).collect::<Vec<_>>(), "truncated": rows.len() > 100, "synthetic": subject_id == SUBJECT }))
 }
 
 pub async fn water_today(db: &Client) -> Result<Value> {

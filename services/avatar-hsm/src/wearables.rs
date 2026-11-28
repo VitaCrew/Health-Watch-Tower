@@ -1466,14 +1466,14 @@ pub(crate) async fn rebuild_daily(
     tx.execute(
         "INSERT INTO avatar_hsm.wearable_daily
            (subject_id, provider, kind, source, local_day, timezone, calculated_by, stats)
-         SELECT r.subject_id, r.provider, r.kind, r.source,
-                (sample.at AT TIME ZONE s.timezone)::date::text, s.timezone, 'hsm',
+         SELECT sample.subject_id, sample.provider, 'heart_rate', sample.source,
+                (sample.sampled_at AT TIME ZONE s.timezone)::date::text, s.timezone, 'hsm',
                 jsonb_build_object('average', avg(sample.bpm), 'min', min(sample.bpm), 'max', max(sample.bpm),
                                    'unit', 'bpm', 'sample_count', count(*))
-         FROM avatar_hsm.wearable_record r JOIN avatar_hsm.subject s ON s.id = r.subject_id
-         CROSS JOIN LATERAL jsonb_to_recordset(r.payload->'samples') AS sample(at timestamptz, bpm numeric)
-         WHERE r.subject_id = $1 AND r.provider = $2 AND r.kind = 'heart_rate'
-         GROUP BY r.subject_id, r.provider, r.kind, r.source, (sample.at AT TIME ZONE s.timezone)::date, s.timezone",
+         FROM avatar_hsm.heart_rate_sample sample JOIN avatar_hsm.subject s ON s.id = sample.subject_id
+         WHERE sample.subject_id = $1 AND sample.provider = $2
+         GROUP BY sample.subject_id, sample.provider, sample.source,
+                  (sample.sampled_at AT TIME ZONE s.timezone)::date, s.timezone",
         &[&subject, &provider],
     ).await?;
     Ok(())
@@ -1537,6 +1537,129 @@ pub(crate) async fn upsert_records(
         &[&subject, &provider, &records, &exercise_details],
     )
     .await?;
+    for record in records.as_array().into_iter().flatten() {
+        if record["kind"] != "heart_rate" {
+            continue;
+        }
+        let source = record["source"].as_str().unwrap_or_default();
+        let source_id = record["source_id"].as_str().unwrap_or_default();
+        if source.is_empty() || source_id.is_empty() {
+            continue;
+        }
+        let modified_at: DateTime<Utc> = record["modified_at"]
+            .as_str()
+            .context("heart-rate modified_at missing")?
+            .parse()?;
+        let current:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM avatar_hsm.wearable_record WHERE subject_id=$1 AND provider=$2 AND kind='heart_rate' AND source=$3 AND source_id=$4 AND modified_at=$5)",
+            &[&subject,&provider,&source,&source_id,&modified_at]).await?.get(0);
+        if !current {
+            continue;
+        }
+        let samples = record["payload"]["samples"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let normalized:Vec<Value>=samples.iter().enumerate().filter_map(|(index,sample)| {
+            let at=sample.get("at").or_else(||sample.get("timestamp"))?;
+            let bpm=sample.get("bpm").or_else(||sample.get("heart_rate_bpm"))?.as_f64()?;
+            (bpm.is_finite() && (1.0..=350.0).contains(&bpm)).then(||json!({
+                "sample_key":format!("{}:{index}",at.as_str().unwrap_or("")),"sampled_at":at,"bpm":bpm.round() as i16
+            }))
+        }).collect();
+        ensure!(
+            normalized.len() == samples.len(),
+            "invalid heart-rate sample batch"
+        );
+        let keys: Vec<String> = normalized
+            .iter()
+            .filter_map(|point| point["sample_key"].as_str().map(str::to_owned))
+            .collect();
+        tx.execute("INSERT INTO avatar_hsm.heart_rate_sample(subject_id,provider,source,source_id,sample_key,sampled_at,bpm)
+                    SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.bpm FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,bpm smallint)
+                    ON CONFLICT(subject_id,provider,source,source_id,sample_key) DO UPDATE SET sampled_at=excluded.sampled_at,bpm=excluded.bpm
+                    WHERE (avatar_hsm.heart_rate_sample.sampled_at,avatar_hsm.heart_rate_sample.bpm) IS DISTINCT FROM (excluded.sampled_at,excluded.bpm)",
+            &[&subject,&provider,&source,&source_id,&json!(normalized)]).await?;
+        tx.execute("DELETE FROM avatar_hsm.heart_rate_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND NOT(sample_key=ANY($5))",
+            &[&subject,&provider,&source,&source_id,&keys]).await?;
+        tx.execute("UPDATE avatar_hsm.wearable_record SET payload=payload-'samples'
+                    WHERE subject_id=$1 AND provider=$2 AND kind='heart_rate' AND source=$3 AND source_id=$4 AND modified_at=$5",
+            &[&subject,&provider,&source,&source_id,&modified_at]).await?;
+    }
+    for record in records.as_array().into_iter().flatten() {
+        if record["kind"] == "metric"
+            && matches!(
+                record["payload"]["metric"].as_str(),
+                Some("hrv" | "hrv_sample" | "hrv_sdnn")
+            )
+        {
+            sync_hrv_record(
+                tx,
+                subject,
+                provider,
+                &record["source"].as_str().unwrap_or_default(),
+                &record["source_id"].as_str().unwrap_or_default(),
+                &record["payload"],
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn sync_hrv_record(
+    tx: &tokio_postgres::Transaction<'_>,
+    subject: &str,
+    provider: &str,
+    source: &str,
+    source_id: &str,
+    payload: &Value,
+) -> Result<()> {
+    ensure!(
+        !source.is_empty() && !source_id.is_empty(),
+        "invalid HRV source reference"
+    );
+    let is_current:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM avatar_hsm.wearable_record WHERE subject_id=$1 AND provider=$2 AND kind='metric' AND source=$3 AND source_id=$4 AND payload=$5)",
+        &[&subject,&provider,&source,&source_id,payload]).await?.get(0);
+    if !is_current {
+        return Ok(());
+    }
+    let samples = payload["samples"].as_array().cloned().unwrap_or_default();
+    ensure!(samples.len() <= 100_000, "HRV sample batch is too large");
+    let normalized: Vec<Value> = samples
+        .iter()
+        .enumerate()
+        .filter_map(|(i, sample)| {
+            let at = sample.get("at").or_else(|| sample.get("timestamp"))?;
+            let value = sample
+                .get("value_ms")
+                .or_else(|| sample.get("value"))?
+                .as_f64()?;
+            (value.is_finite() && value > 0.0 && value <= 10_000.0).then(|| {
+                json!({
+                    "sample_key":format!("{}:{i}",at.as_str().unwrap_or("")),"sampled_at":at,
+                    "value_ms":value,"metric":payload["metric"]
+                })
+            })
+        })
+        .collect();
+    ensure!(
+        normalized.len() == samples.len(),
+        "timestamped HRV samples contain invalid values"
+    );
+    let keys: Vec<String> = normalized
+        .iter()
+        .filter_map(|point| point["sample_key"].as_str().map(str::to_owned))
+        .collect();
+    tx.execute("INSERT INTO avatar_hsm.hrv_sample(subject_id,provider,source,source_id,sample_key,sampled_at,value_ms,metric)
+                SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.value_ms,p.metric FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,value_ms numeric,metric text)
+                ON CONFLICT(subject_id,provider,source,source_id,sample_key) DO UPDATE SET sampled_at=excluded.sampled_at,value_ms=excluded.value_ms,metric=excluded.metric
+                WHERE (avatar_hsm.hrv_sample.sampled_at,avatar_hsm.hrv_sample.value_ms,avatar_hsm.hrv_sample.metric) IS DISTINCT FROM (excluded.sampled_at,excluded.value_ms,excluded.metric)",
+        &[&subject,&provider,&source,&source_id,&json!(normalized)]).await?;
+    tx.execute("DELETE FROM avatar_hsm.hrv_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND NOT(sample_key=ANY($5))",
+        &[&subject,&provider,&source,&source_id,&keys]).await?;
+    tx.execute("UPDATE avatar_hsm.wearable_record SET payload=payload-'samples'
+                WHERE subject_id=$1 AND provider=$2 AND kind='metric' AND source=$3 AND source_id=$4 AND payload=$5",
+        &[&subject,&provider,&source,&source_id,payload]).await?;
     Ok(())
 }
 
@@ -1556,6 +1679,22 @@ pub(crate) async fn upsert_record(
          WHERE excluded.modified_at >= existing.modified_at",
         &[&subject,&provider,&record.kind,&record.source,&record.source_id,&record.started_at,&record.ended_at,&record.modified_at,&record.payload],
     ).await?;
+    if record.kind == "metric"
+        && matches!(
+            record.payload["metric"].as_str(),
+            Some("hrv" | "hrv_sample" | "hrv_sdnn")
+        )
+    {
+        sync_hrv_record(
+            tx,
+            subject,
+            provider,
+            &record.source,
+            &record.source_id,
+            &record.payload,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -1602,6 +1741,9 @@ pub async fn records_for(
                 .is_none_or(|metric| query.kind == "metric" && bounded_text(metric)),
         "invalid query window or offset"
     );
+    if !sessions && query.kind == "heart_rate" {
+        return heart_rate_records_for(pool, subject, &query).await;
+    }
     let db = pool.get().await?;
     let rows = db.query(
         "SELECT jsonb_build_object('kind', r.kind, 'provider', r.provider, 'source', r.source,
@@ -1645,16 +1787,14 @@ pub async fn records_for(
                    THEN (
                        SELECT jsonb_build_object('sample_count', count(*), 'min_bpm', min(sample.bpm),
                                                  'max_bpm', max(sample.bpm), 'unit', 'bpm')
-                       FROM avatar_hsm.wearable_record hr
-                       CROSS JOIN LATERAL jsonb_to_recordset(hr.payload->'samples') AS sample(at timestamptz, bpm numeric)
-                       WHERE hr.subject_id = r.subject_id AND hr.provider = r.provider AND hr.source = r.source
-                         AND hr.kind = 'heart_rate' AND hr.started_at <= r.ended_at AND hr.ended_at >= r.started_at
-                         AND sample.at >= r.started_at AND sample.at < r.ended_at
+                       FROM avatar_hsm.heart_rate_sample sample
+                       WHERE sample.subject_id = r.subject_id AND sample.provider = r.provider AND sample.source = r.source
+                         AND sample.sampled_at >= r.started_at AND sample.sampled_at < r.ended_at
                          AND NOT EXISTS (
                             SELECT 1 FROM avatar_hsm.wearable_record w
                             WHERE w.subject_id = r.subject_id AND w.provider = r.provider AND w.source = r.source
                               AND w.kind = 'workout' AND w.source_id <> r.source_id
-                              AND sample.at >= w.started_at AND sample.at < w.ended_at
+                              AND sample.sampled_at >= w.started_at AND sample.sampled_at < w.ended_at
                          )
                    ) END)
          FROM (
@@ -1786,6 +1926,27 @@ pub async fn records_for(
         "state": state, "records": records,
         "next_offset": (rows.len() > 50).then_some(query.offset + 50),
     }))
+}
+
+async fn heart_rate_records_for(pool: &Pool, subject: &str, query: &RecordQuery) -> Result<Value> {
+    let db = pool.get().await?;
+    let rows=db.query(
+        "SELECT jsonb_build_object('kind','heart_rate','provider',sample.provider,'source',sample.source,
+                 'source_id',sample.source_id,'started_at',min(sample.sampled_at),'ended_at',max(sample.sampled_at),
+                 'modified_at',max(sample.received_at),'payload',jsonb_build_object('unit','bpm',
+                    'samples',jsonb_agg(jsonb_build_object('at',sample.sampled_at,'bpm',sample.bpm) ORDER BY sample.sampled_at)))
+         FROM avatar_hsm.heart_rate_sample sample
+         JOIN avatar_hsm.device_connection c ON c.subject_id=sample.subject_id AND c.provider=sample.provider
+         WHERE sample.subject_id=$1 AND sample.sampled_at >= $2 AND sample.sampled_at < $3
+           AND c.state='synced' AND 'heart_rate'=ANY(c.grants)
+           AND ($4::text IS NULL OR sample.provider=$4) AND ($5::text IS NULL OR sample.source=$5)
+         GROUP BY sample.provider,sample.source,sample.source_id
+         ORDER BY min(sample.sampled_at),sample.provider,sample.source,sample.source_id LIMIT 51 OFFSET $6",
+        &[&subject,&query.start,&query.end,&query.provider,&query.source,&query.offset],
+    ).await?;
+    let records: Vec<Value> = rows.iter().map(|row| row.get(0)).collect();
+    Ok(json!({"state":"ready","records":records,
+        "next_offset":(rows.len()>50).then_some(query.offset+50)}))
 }
 
 #[derive(Deserialize)]

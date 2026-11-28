@@ -58,6 +58,7 @@ async fn main() -> Result<()> {
         control_token.clone(),
     )?);
     clinical::start_hsm_outbox_worker(hsm.db.clone(), policy_pool.clone());
+    avatar_hsm::wearable_series::start_state_worker(hsm.db.clone());
     if env::var("WATCH_TOWER_START_ETL_WORKERS").as_deref() == Ok("1") {
         etl_runtime::start(hsm.db.clone(), policy_pool.clone()).await?;
     }

@@ -177,6 +177,7 @@ fn wearable_tools(surface: Surface) -> Vec<Value> {
                 Some(
                     "cloud_device_status"
                         | "wearable_samples"
+                        | "wearable_series"
                         | "wearable_daily"
                         | "wearable_sessions"
                         | "wearable_fit_details"
@@ -253,6 +254,9 @@ pub async fn scoped_call(
         }
         (Surface::Read, "wearable_samples") => {
             wearables::records_for(pool, subject, args(arguments)?, false).await
+        }
+        (Surface::Read, "wearable_series") => {
+            crate::wearable_series::query(pool, subject, args(arguments)?).await
         }
         (Surface::Read, "wearable_sessions") => sessions(pool, subject, arguments).await,
         (Surface::Read, "wearable_daily") => {
@@ -478,6 +482,15 @@ pub fn list(surface: Surface) -> Vec<Value> {
             tool("medication_catalog", "Search MFDS e약은요 public consumer medication information. This is general product information, not an individual prescription or dosage decision.", json!({"query":string}), &["query"]),
             tool("wearable_samples", "Read steps, heart-rate samples or provider metrics. Use metric to filter a named provider measurement.",
                  json!({"kind": {"enum":["steps","heart_rate","metric"]}, "start": timestamp, "end": timestamp, "provider": string, "source": string, "metric":string, "offset":{"type":"integer"}}), &["kind","start","end"]),
+            {
+                let mut series=tool("wearable_series", "Read recomputed heart-rate, HRV, or GPS summaries. Set details=true and provide provider/source/source_id to page through raw samples after ordinary record access has been authorized.",
+                    json!({"kind":{"enum":["heart_rate","hrv","gps"]},"start":timestamp,"end":timestamp,"provider":string,"source":string,"source_id":string,"details":{"type":"boolean"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000}}), &["kind","start","end"]);
+                series["inputSchema"]["allOf"]=json!([{
+                    "if":{"properties":{"details":{"const":true}},"required":["details"]},
+                    "then":{"required":["provider","source","source_id"]}
+                }]);
+                series
+            },
             tool("wearable_daily", "Read daily steps (default), heart rate, or provider activity totals over an inclusive local date range.",
                  json!({"start_day": string,"end_day": string,"provider":string,"source":string,"kind":{"enum":["steps","heart_rate","activity"]}}), &["start_day","end_day"]),
             {

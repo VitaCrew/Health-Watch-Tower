@@ -221,6 +221,7 @@ pub async fn handle(
         attach_followup_attachment(tool);
     }
     let followup_write = followup_write_tools();
+    let timetable_write = timetable_write_tools(&hsm_write, &fitness_write);
     let followup_service = followup_service_tools();
     let output = match method {
         "initialize" => {
@@ -279,8 +280,18 @@ pub async fn handle(
                     Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
                 if write_policy.0 {
-                    tools.extend(hsm_write.clone());
-                    tools.extend(fitness_write.clone());
+                    tools.extend(
+                        hsm_write
+                            .iter()
+                            .chain(fitness_write.iter())
+                            .filter(|tool| {
+                                !is_timetable_managed_write(
+                                    tool["name"].as_str().unwrap_or_default(),
+                                )
+                            })
+                            .cloned(),
+                    );
+                    tools.extend(timetable_write.clone());
                     tools.extend(followup_write.clone());
                 }
             }
@@ -294,9 +305,30 @@ pub async fn handle(
             let Some(name) = params["name"].as_str() else {
                 return rpc_error(id, -32602, "Missing tool name");
             };
+            let raw_arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let timetable_command = if name == "timetable_write" {
+                match timetable_command(&raw_arguments) {
+                    Ok(command) => Some(command),
+                    Err(error) => return rpc_error(id, -32602, &error),
+                }
+            } else {
+                None
+            };
+            let dispatch_name = timetable_command
+                .as_ref()
+                .map(|command| command.operation.as_str())
+                .unwrap_or(name);
+            let dispatch_arguments = timetable_command
+                .as_ref()
+                .map(|command| command.arguments.clone())
+                .unwrap_or_else(|| raw_arguments.clone());
             let service_tool = followup_service.iter().any(|tool| tool["name"] == name);
             let required_action = if fitness_write.iter().any(|tool| tool["name"] == name)
                 || hsm_write.iter().any(|tool| tool["name"] == name)
+                || timetable_write.iter().any(|tool| tool["name"] == name)
                 || followup_write.iter().any(|tool| tool["name"] == name)
                 || service_tool
             {
@@ -304,15 +336,19 @@ pub async fn handle(
             } else {
                 "read"
             };
-            let known_tool = fitness_read
-                .iter()
-                .chain(fitness_write.iter())
-                .chain(hsm_read.iter())
-                .chain(hsm_write.iter())
-                .chain(followup_write.iter())
-                .chain(followup_service.iter())
-                .chain(common_read.iter())
-                .any(|tool| tool["name"] == name);
+            let known_tool = direct_tool_call_allowed(
+                name,
+                fitness_read
+                    .iter()
+                    .chain(fitness_write.iter())
+                    .chain(hsm_read.iter())
+                    .chain(hsm_write.iter())
+                    .chain(timetable_write.iter())
+                    .chain(followup_write.iter())
+                    .chain(followup_service.iter())
+                    .chain(common_read.iter())
+                    .any(|tool| tool["name"] == name),
+            );
             let trusted_dispatcher = principal.actor_id == "service:control" && can_write;
             let tier_allows = if service_tool {
                 trusted_dispatcher
@@ -370,7 +406,7 @@ pub async fn handle(
                 read_token: fitness.read_token.clone(),
                 write_token: fitness.write_token.clone(),
             };
-            let arguments = params["arguments"].clone();
+            let arguments = raw_arguments;
             let attached_followup = arguments.get("follow_up").cloned();
             if attached_followup.is_some() && !supports_followup_attachment(name) {
                 let _ = store::finish_audit(&policy_pool, audit_id, false).await;
@@ -380,13 +416,17 @@ pub async fn handle(
                     "This tool does not support an attached follow-up",
                 );
             }
-            let mut domain_arguments = arguments.clone();
+            let mut domain_arguments = dispatch_arguments.clone();
             if let Some(object) = domain_arguments.as_object_mut() {
                 object.remove("follow_up");
             }
-            let envelope =
-                record_write_envelope(name, &domain_arguments, &subject_id, &principal.actor_id);
-            let fingerprint = record_write_fingerprint(name, &domain_arguments);
+            let envelope = record_write_envelope(
+                dispatch_name,
+                &domain_arguments,
+                &subject_id,
+                &principal.actor_id,
+            );
+            let fingerprint = record_write_fingerprint(dispatch_name, &domain_arguments);
             let apply = || async {
                 let result = if name == "submit_followup" {
                     let args = &params["arguments"];
@@ -402,8 +442,17 @@ pub async fn handle(
                     };
                     dispatch_followup_request(&policy_pool, &authenticator, &hsm, &fitness, request)
                         .await
-                } else if name == "get_plan_actual_timeline" {
+                } else if dispatch_name == "get_plan_actual_timeline" {
                     get_plan_actual_timeline(&hsm, &fitness, &subject_id, &domain_arguments).await
+                } else if dispatch_name == "get_personal_health_timeline" {
+                    get_personal_health_timeline(
+                        &policy_pool,
+                        &hsm,
+                        &fitness,
+                        &subject_id,
+                        &domain_arguments,
+                    )
+                    .await
                 } else if name == "claim_followups" {
                     let args = &params["arguments"];
                     let worker_id = arg_string(args, "worker_id");
@@ -447,14 +496,17 @@ pub async fn handle(
                         .map(|finished| json!({"finished": finished}))
                 } else if name == "bind_fhir_patient" {
                     match consent_version {
-                        Some(version) => crate::clinical::bind_patient(
-                            &policy_pool,
-                            &subject_id,
-                            &principal.actor_id,
-                            &principal.client_id,
-                            version,
-                            &domain_arguments,
-                        ).await,
+                        Some(version) => {
+                            crate::clinical::bind_patient(
+                                &policy_pool,
+                                &subject_id,
+                                &principal.actor_id,
+                                &principal.client_id,
+                                version,
+                                &domain_arguments,
+                            )
+                            .await
+                        }
                         None => Err(anyhow::anyhow!(
                             "hospital patient binding requires an active, versioned records.write consent"
                         )),
@@ -483,23 +535,71 @@ pub async fn handle(
                         domain_arguments["limit"].as_i64().unwrap_or(25),
                     )
                     .await
-                } else if fitness_read.iter().any(|tool| tool["name"] == name) {
-                    fitness_mcp::call(&fitness, FitnessSurface::Read, name, &domain_arguments)
-                        .await
-                        .map_err(anyhow::Error::msg)
-                } else if fitness_write.iter().any(|tool| tool["name"] == name) && can_write {
-                    fitness_mcp::call(&fitness, FitnessSurface::Write, name, &domain_arguments)
-                        .await
-                        .map_err(anyhow::Error::msg)
-                } else if hsm_read.iter().any(|tool| tool["name"] == name) {
-                    if matches!(name, "food_catalog" | "medication_catalog") {
-                        mcp::call(&hsm, HsmSurface::Read, name, &domain_arguments).await
+                } else if fitness_read
+                    .iter()
+                    .any(|tool| tool["name"] == dispatch_name)
+                {
+                    fitness_mcp::call(
+                        &fitness,
+                        FitnessSurface::Read,
+                        dispatch_name,
+                        &domain_arguments,
+                    )
+                    .await
+                    .map_err(anyhow::Error::msg)
+                } else if matches!(dispatch_name, "replace_workout_set" | "delete_workout_set")
+                    && can_write
+                {
+                    let set_id = domain_arguments["set_id"].as_str().unwrap_or_default();
+                    let revision = domain_arguments["expected_revision"]
+                        .as_i64()
+                        .and_then(|value| i32::try_from(value).ok())
+                        .unwrap_or_default();
+                    let replacement = if dispatch_name == "replace_workout_set" {
+                        serde_json::from_value::<avatar_fitness::store::WorkoutSetInput>(
+                            domain_arguments["replacement"].clone(),
+                        )
+                        .ok()
+                    } else {
+                        None
+                    };
+                    if dispatch_name == "replace_workout_set" && replacement.is_none() {
+                        Err(anyhow::anyhow!("invalid replacement workout set"))
+                    } else {
+                        fitness
+                            .store
+                            .change_workout_set_for_subject(
+                                &fitness.owner_id,
+                                Some(&subject_id),
+                                set_id,
+                                revision,
+                                replacement.as_ref(),
+                            )
+                            .await
+                    }
+                } else if fitness_write
+                    .iter()
+                    .any(|tool| tool["name"] == dispatch_name)
+                    && can_write
+                {
+                    fitness_mcp::call_for_subject(
+                        &fitness,
+                        FitnessSurface::Write,
+                        dispatch_name,
+                        &domain_arguments,
+                        &subject_id,
+                    )
+                    .await
+                    .map_err(anyhow::Error::msg)
+                } else if hsm_read.iter().any(|tool| tool["name"] == dispatch_name) {
+                    if matches!(dispatch_name, "food_catalog" | "medication_catalog") {
+                        mcp::call(&hsm, HsmSurface::Read, dispatch_name, &domain_arguments).await
                     } else {
                         avatar_hsm::mcp::scoped_call(
                             &hsm.db,
                             HsmSurface::Read,
                             &subject_id,
-                            name,
+                            dispatch_name,
                             &domain_arguments,
                         )
                         .await
@@ -509,7 +609,7 @@ pub async fn handle(
                         &hsm.db,
                         HsmSurface::Control,
                         &subject_id,
-                        name,
+                        dispatch_name,
                         &domain_arguments,
                     )
                     .await
@@ -523,9 +623,13 @@ pub async fn handle(
                         result["status"] != "conflict",
                         "domain adapter rejected the write; follow-up was not created"
                     );
-                    let record_id =
-                        attached_followup_record_id(name, &domain_arguments, &result, intent)
-                            .context("attached follow-up needs a durable record ID")?;
+                    let record_id = attached_followup_record_id(
+                        dispatch_name,
+                        &domain_arguments,
+                        &result,
+                        intent,
+                    )
+                    .context("attached follow-up needs a durable record ID")?;
                     let request = watch_tower_core::followups::FollowupRequest {
                         idempotency_key: attached_followup_idempotency_key(
                             &subject_id,
@@ -820,6 +924,17 @@ fn record_write_envelope(
                 format!("workout-set-change:{id}:{expected_revision}"),
             )
         }
+        "change_workout_session" => {
+            let id = args["id"].as_str()?;
+            let expected_revision = args["expected_revision"].as_i64()?;
+            (
+                "fitness",
+                "watch-tower-mcp",
+                id.to_owned(),
+                expected_revision.checked_add(1)?,
+                format!("workout-session-change:{id}:{expected_revision}"),
+            )
+        }
         "create_training_plan" => {
             let key = args["request_key"].as_str()?;
             (
@@ -839,6 +954,30 @@ fn record_write_envelope(
                 id.to_owned(),
                 expected_revision.checked_add(1)?,
                 format!("training-plan-revision:{id}:{expected_revision}"),
+            )
+        }
+        "delete_training_plan" => {
+            let id = args["plan_id"].as_str()?;
+            let expected_revision = args["expected_revision"].as_i64()?;
+            (
+                "fitness",
+                "watch-tower-mcp",
+                id.to_owned(),
+                expected_revision.checked_add(1)?,
+                format!("training-plan-delete:{id}:{expected_revision}"),
+            )
+        }
+        "link_training_execution" => {
+            let id = args["plan_id"].as_str()?;
+            let expected_revision = args["expected_revision"].as_i64()?;
+            let position = args["target_position"].as_i64()?;
+            let set_id = args["set_id"].as_str().unwrap_or("unlink");
+            (
+                "fitness",
+                "watch-tower-mcp",
+                id.to_owned(),
+                expected_revision.checked_add(1)?,
+                format!("training-plan-link:{id}:{expected_revision}:{position}:{set_id}"),
             )
         }
         "record_medication_response_v1" => {
@@ -870,6 +1009,17 @@ fn record_write_envelope(
                 id.to_owned(),
                 current_revision.checked_add(1)?,
                 format!("diary-change:{id}:{current_revision}"),
+            )
+        }
+        "change_personal_health_record" => {
+            let id = args["id"].as_str()?;
+            let current_revision = args["expected_revision"].as_i64()?;
+            (
+                "hsm",
+                "watch-tower-mcp",
+                id.to_owned(),
+                current_revision.checked_add(1)?,
+                format!("personal-record-change:{id}:{current_revision}"),
             )
         }
         "store_sleep_session" => {
@@ -965,6 +1115,260 @@ async fn get_plan_actual_timeline(
     Ok(json!({"items":links,"start":start,"end":end,"adapters":
         if requested_adapter.is_some() { vec![requested_adapter.unwrap()] } else { vec!["hsm","fitness"] }
     }))
+}
+
+async fn get_personal_health_timeline(
+    policy_pool: &Pool,
+    hsm: &HsmApp,
+    fitness: &FitnessApp,
+    subject_id: &str,
+    arguments: &Value,
+) -> anyhow::Result<Value> {
+    let start =
+        chrono::DateTime::parse_from_rfc3339(arguments["start"].as_str().unwrap_or_default())?
+            .with_timezone(&chrono::Utc);
+    let end = chrono::DateTime::parse_from_rfc3339(arguments["end"].as_str().unwrap_or_default())?
+        .with_timezone(&chrono::Utc);
+    anyhow::ensure!(
+        start < end && end - start <= chrono::Duration::days(7),
+        "select a range of up to 7 days"
+    );
+
+    let common_client = policy_pool.get().await?;
+    let common_records = common_client.query(
+        "SELECT id,record_type,occurred_at,recorded_at,scheduled_at,started_at,ended_at,timezone,
+                source,revision,payload,source_record_id
+         FROM watch_tower.personal_health_record
+         WHERE subject_id=$1 AND deleted_at IS NULL AND occurred_at >= $2 AND occurred_at < $3
+         ORDER BY occurred_at,id LIMIT 201",
+        &[&subject_id,&start,&end],
+    ).await?;
+    let mut items = Vec::new();
+    let clinical =
+        crate::clinical::list_records_in_range(policy_pool, subject_id, start, end, 100).await?;
+    for record in clinical["records"]
+        .as_array()
+        .context("Watch Tower returned an invalid FHIR timeline")?
+    {
+        items.push(json!({
+            "type":"clinical",
+            "occurred_at":record["occurred_at"],
+            "recorded_at":record["imported_at"],
+            "status":"current",
+            "source":{"adapter_id":"watch_tower","record_id":record["record_id"],"source_system":record["source_system"],"source_record_id":record["source_record_id"],"source_version":record["source_version"]},
+            "details":{"resource_type":record["resource_type"],"fact":record["fact"]}
+        }));
+    }
+    for record in common_records.iter().take(200) {
+        let record_type: String = record.get(1);
+        items.push(json!({
+            "type":record_type,
+            "occurred_at":record.get::<_,chrono::DateTime<chrono::Utc>>(2),
+            "recorded_at":record.get::<_,chrono::DateTime<chrono::Utc>>(3),
+            "scheduled_at":record.get::<_,Option<chrono::DateTime<chrono::Utc>>>(4),
+            "started_at":record.get::<_,Option<chrono::DateTime<chrono::Utc>>>(5),
+            "ended_at":record.get::<_,Option<chrono::DateTime<chrono::Utc>>>(6),
+            "status":"confirmed",
+            "source":{"adapter_id":"watch_tower","record_id":record.get::<_,String>(0),
+                "source":record.get::<_,String>(8),"revision":record.get::<_,i64>(9),
+                "source_record_id":record.get::<_,Option<String>>(11)},
+            "details":record.get::<_,Value>(10)
+        }));
+    }
+
+    let mut series_truncated = false;
+    for kind in ["heart_rate", "hrv", "gps"] {
+        let summaries = avatar_hsm::wearable_series::query(
+            &hsm.db,
+            subject_id,
+            avatar_hsm::wearable_series::SeriesQuery {
+                kind: kind.to_owned(),
+                start,
+                end,
+                provider: None,
+                source: None,
+                source_id: None,
+                details: false,
+                offset: 0,
+                limit: Some(1000),
+            },
+        )
+        .await?;
+        let records = summaries["records"]
+            .as_array()
+            .context("HSM returned invalid wearable series summaries")?;
+        series_truncated |= summaries["truncated"].as_bool().unwrap_or(false);
+        for record in records {
+            items.push(json!({
+                "type":"wearable_series_summary",
+                "occurred_at":record["bucket_start"],
+                "started_at":record["first_sample_at"],
+                "ended_at":record["last_sample_at"],
+                "status":"aggregated",
+                "source":{"adapter_id":"hsm","provider":record["provider"],"source":record["source"],"record_id":record["source_id"],"revision":record["revision"]},
+                "details":record
+            }));
+        }
+    }
+
+    let fitness_workouts = fitness
+        .store
+        .timeline_for(&fitness.owner_id, start, end)
+        .await?;
+    let workouts = fitness_workouts["workouts"]
+        .as_array()
+        .context("Fitness returned an invalid workout timeline")?;
+    for workout in workouts {
+        if let Some(item) = items
+            .iter_mut()
+            .find(|item| item["source"]["record_id"] == workout["id"])
+        {
+            item["details"] = json!({
+                "timezone":workout["timezone"],
+                "sets":workout["sets"],
+                "request_key":workout["request_key"]
+            });
+        }
+    }
+
+    let mut wearable_truncated = false;
+    for kind in ["sleep", "workout"] {
+        let records = avatar_hsm::mcp::scoped_call(
+            &hsm.db,
+            HsmSurface::Read,
+            subject_id,
+            "wearable_sessions",
+            &json!({"kind":kind,"start":start,"end":end,"offset":0}),
+        )
+        .await?;
+        let sessions = records["records"]
+            .as_array()
+            .context("HSM returned an invalid wearable timeline")?;
+        wearable_truncated |= records["next_offset"].as_i64().is_some();
+        for session in sessions {
+            let Some(started_at) = session["started_at"].as_str() else {
+                continue;
+            };
+            if let Some(item) = items.iter_mut().find(|item| {
+                item["source"]["source_record_id"] == session["source_id"]
+                    && item["details"]["provider"] == session["provider"]
+                    && item["details"]["provider_kind"] == kind
+            }) {
+                item["details"]["wearable_detail"] = session.clone();
+                continue;
+            }
+            items.push(json!({
+                "type":if kind == "sleep" { "sleep" } else { "workout" },
+                "occurred_at":started_at,
+                "ended_at":session["ended_at"],
+                "status":"completed",
+                "source":{
+                    "adapter_id":"hsm",
+                    "provider":session["provider"],
+                    "source":session["source"],
+                    "record_id":session["source_id"]
+                }
+            }));
+        }
+    }
+
+    let plan_actual =
+        get_plan_actual_timeline(hsm, fitness, subject_id, &json!({"start":start,"end":end}))
+            .await?;
+    let links = plan_actual["items"]
+        .as_array()
+        .context("plan/actual projection is invalid")?;
+    for link in links {
+        let planned = &link["planned"];
+        let adapter_id = planned["adapter_id"].as_str().unwrap_or_default();
+        let actual = &link["actual"];
+        if attach_plan_link(&mut items, link, adapter_id) {
+            continue;
+        }
+        let event_type = if adapter_id == "hsm" {
+            "medication"
+        } else {
+            "planned_workout"
+        };
+        let occurred_at = actual["occurred_at_unix"]
+            .as_i64()
+            .or_else(|| planned["planned_at_unix"].as_i64());
+        let Some(occurred_at) = occurred_at else {
+            continue;
+        };
+        let instant = chrono::DateTime::<chrono::Utc>::from_timestamp(occurred_at, 0)
+            .context("plan/actual reference has an invalid timestamp")?;
+        if instant < start || instant >= end {
+            continue;
+        }
+        items.push(json!({
+            "type":event_type,
+            "occurred_at":instant,
+            "scheduled_at":planned["planned_at_unix"].as_i64().and_then(|value|
+                chrono::DateTime::<chrono::Utc>::from_timestamp(value,0)).map(|value| value.to_rfc3339()),
+            "status":link["state"],
+            "source":{
+                "adapter_id":actual["adapter_id"].as_str().unwrap_or(adapter_id),
+                "record_id":actual["record_id"].as_str().unwrap_or_else(|| planned["plan_id"].as_str().unwrap_or_default()),
+                "revision":actual["revision"].as_i64().unwrap_or(planned["revision"].as_i64().unwrap_or_default())
+            },
+                "details":{"target_key":link["target_key"]}
+        }));
+    }
+
+    items.sort_by(|left, right| {
+        let timestamp = |item: &Value| {
+            item["occurred_at"]
+                .as_str()
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.timestamp_millis())
+                .or_else(|| item["occurred_at"].as_i64().map(|value| value * 1_000))
+                .unwrap_or_default()
+        };
+        timestamp(left).cmp(&timestamp(right))
+    });
+    Ok(json!({
+        "items":items,
+        "start":start,
+        "end":end,
+        "time_basis":"occurred_at",
+        "truncated":common_records.len() > 200
+            || clinical["truncated"].as_bool().unwrap_or(false)
+            || fitness_workouts["truncated"].as_bool().unwrap_or(false)
+            || wearable_truncated || series_truncated,
+        "sources":["watch_tower.personal_health_record","avatar_hsm.heart_rate_sample","avatar_hsm.hrv_sample","avatar_hsm.gps_point","avatar_hsm.wearable_series_summary","fitness.workout_sets","watch_tower.clinical_record"],
+        "note":"The common personal health record is the source for exercise, meal, medication, and sleep; Fitness contributes only linked set detail."
+    }))
+}
+
+fn attach_plan_link(items: &mut [Value], link: &Value, adapter_id: &str) -> bool {
+    let actual = &link["actual"];
+    let Some(actual_id) = actual["record_id"].as_str() else {
+        return false;
+    };
+    let Some(item) = items.iter_mut().find(|item| {
+        item["source"]["record_id"] == actual_id
+            || item["details"]["sets"]
+                .as_array()
+                .is_some_and(|sets| sets.iter().any(|set| set["id"] == actual_id))
+    }) else {
+        return false;
+    };
+    let Some(details) = item["details"].as_object_mut() else {
+        return false;
+    };
+    let plan_links = details.entry("plan_links").or_insert_with(|| json!([]));
+    let Some(plan_links) = plan_links.as_array_mut() else {
+        return false;
+    };
+    plan_links.push(json!({
+        "adapter_id":adapter_id,
+        "plan_id":link["planned"]["plan_id"],
+        "revision":link["planned"]["revision"],
+        "target_key":link["target_key"],
+        "state":link["state"]
+    }));
+    true
 }
 
 fn append_plan_links(
@@ -1115,6 +1519,7 @@ fn attached_followup_record_id(
             "record_confirmed_workout" | "record_manual_workout" => {
                 result["workout_id"].as_str().map(str::to_owned)
             }
+            "change_workout_session" => arguments["id"].as_str().map(str::to_owned),
             "replace_workout_set" | "delete_workout_set" => {
                 arguments["set_id"].as_str().map(str::to_owned)
             }
@@ -1124,9 +1529,10 @@ fn attached_followup_record_id(
                 .or_else(|| arguments["request_key"].as_str())
                 .map(str::to_owned),
             "revise_training_plan" => arguments["plan_id"].as_str().map(str::to_owned),
-            "confirm_diary_entry" | "change_diary_entry" | "store_sleep_session" => {
-                arguments["id"].as_str().map(str::to_owned)
-            }
+            "confirm_diary_entry"
+            | "change_diary_entry"
+            | "change_personal_health_record"
+            | "store_sleep_session" => arguments["id"].as_str().map(str::to_owned),
             "record_medication_response_v1" => arguments["dose_id"].as_str().map(str::to_owned),
             // Batch imports and wearable snapshots may contain many records;
             // the caller must choose the specific record for human review.
@@ -1201,6 +1607,7 @@ fn hsm_tool_is_subject_scoped(surface: HsmSurface, name: &str) -> bool {
                 | "food_catalog"
                 | "medication_catalog"
                 | "wearable_samples"
+                | "wearable_series"
                 | "wearable_daily"
                 | "wearable_sessions"
                 | "wearable_fit_details"
@@ -1220,6 +1627,7 @@ fn hsm_tool_is_subject_scoped(surface: HsmSurface, name: &str) -> bool {
                 | "revoke_health_connect"
                 | "confirm_diary_entry"
                 | "change_diary_entry"
+                | "change_personal_health_record"
                 | "record_medication_response_v1"
                 | "store_sleep_session"
         ),
@@ -1229,16 +1637,19 @@ fn hsm_tool_is_subject_scoped(surface: HsmSurface, name: &str) -> bool {
 fn supports_followup_attachment(name: &str) -> bool {
     matches!(
         name,
-        "record_confirmed_workout"
+        "timetable_write"
+            | "record_confirmed_workout"
             | "record_manual_workout"
             | "import_workout_csv"
             | "replace_workout_set"
             | "delete_workout_set"
+            | "change_workout_session"
             | "create_training_plan"
             | "revise_training_plan"
             | "commit_health_connect_snapshot"
             | "confirm_diary_entry"
             | "change_diary_entry"
+            | "change_personal_health_record"
             | "record_medication_response_v1"
             | "store_sleep_session"
     )
@@ -1251,7 +1662,11 @@ fn attach_followup_attachment(tool: &mut Value) {
     {
         return;
     }
-    tool["inputSchema"]["properties"]["follow_up"] = json!({
+    tool["inputSchema"]["properties"]["follow_up"] = followup_attachment_schema();
+}
+
+fn followup_attachment_schema() -> Value {
+    json!({
         "type":"object",
         "description":"Attach an owner-requested cross-domain review to this validated write. Watch Tower verifies the saved record and assigns an authorized reviewer; response and deadline remain in OpenHuman Workflow.",
         "properties":{
@@ -1262,7 +1677,7 @@ fn attach_followup_attachment(tool: &mut Value) {
         },
         "required":["reason_code","role","urgency"],
         "additionalProperties":false
-    });
+    })
 }
 
 fn followup_write_tools() -> Vec<Value> {
@@ -1289,14 +1704,13 @@ fn followup_write_tools() -> Vec<Value> {
 fn common_read_tools() -> Vec<Value> {
     vec![
         json!({
-            "name":"get_plan_actual_timeline",
-            "description":"Return one subject's common plan-to-actual references across registered adapters. Owner adapters keep all plan rules and record payloads.",
+            "name":"get_personal_health_timeline",
+            "description":"Return one person's current FHIR clinical records, confirmed meal/water/strength entries, sleep and wearable sessions, medication outcomes, workout plans and Fitness sessions in occurrence-time order. Reads each source from its owning module in the shared Watch Tower PostgreSQL database and returns a read-only projection; range is limited to 7 days and the response reports truncation.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
                     "start":{"type":"string","format":"date-time"},
-                    "end":{"type":"string","format":"date-time"},
-                    "adapter_id":{"type":"string","enum":["hsm","fitness"]}
+                    "end":{"type":"string","format":"date-time"}
                 },
                 "required":["start","end"],
                 "additionalProperties":false
@@ -1305,6 +1719,104 @@ fn common_read_tools() -> Vec<Value> {
         }),
         crate::clinical::read_tool(),
     ]
+}
+
+fn timetable_write_tools(hsm_write: &[Value], fitness_write: &[Value]) -> Vec<Value> {
+    let operations = hsm_write
+        .iter()
+        .chain(fitness_write.iter())
+        .filter(|tool| is_timetable_managed_write(tool["name"].as_str().unwrap_or_default()))
+        .filter_map(|tool| {
+            let operation = tool["name"].as_str()?;
+            let mut arguments = tool["inputSchema"].clone();
+            if let Some(properties) = arguments["properties"].as_object_mut() {
+                properties.remove("follow_up");
+            }
+            Some(json!({
+                "type":"object",
+                "properties":{
+                    "operation":{"const":operation},
+                    "arguments":arguments,
+                    "follow_up":followup_attachment_schema()
+                },
+                "required":["operation","arguments"],
+                "additionalProperties":false
+            }))
+        })
+        .collect::<Vec<_>>();
+    vec![json!({
+        "name":"timetable_write",
+        "description":"Use the Timetable as the common write entry point for health plans and personal records. It validates the command and delegates domain-specific validation and persistence to the owning module.",
+        "inputSchema":{
+            "oneOf":operations
+        }
+    })]
+}
+
+fn is_timetable_managed_write(name: &str) -> bool {
+    matches!(
+        name,
+        "create_training_plan"
+            | "revise_training_plan"
+            | "delete_training_plan"
+            | "save_training_profile"
+            | "delete_training_profile"
+            | "link_training_execution"
+            | "import_workout_csv"
+            | "record_confirmed_workout"
+            | "record_manual_workout"
+            | "replace_workout_set"
+            | "delete_workout_set"
+            | "change_workout_session"
+            | "confirm_diary_entry"
+            | "change_diary_entry"
+            | "record_medication_response_v1"
+            | "store_sleep_session"
+            | "change_personal_health_record"
+    )
+}
+
+fn direct_tool_call_allowed(name: &str, known_tool: bool) -> bool {
+    known_tool && !is_timetable_managed_write(name)
+}
+
+struct TimetableCommand {
+    operation: String,
+    arguments: Value,
+}
+
+fn timetable_command(value: &Value) -> Result<TimetableCommand, String> {
+    const OPERATIONS: &[&str] = &[
+        "create_training_plan",
+        "revise_training_plan",
+        "delete_training_plan",
+        "save_training_profile",
+        "delete_training_profile",
+        "link_training_execution",
+        "import_workout_csv",
+        "record_confirmed_workout",
+        "record_manual_workout",
+        "replace_workout_set",
+        "delete_workout_set",
+        "change_workout_session",
+        "confirm_diary_entry",
+        "change_diary_entry",
+        "record_medication_response_v1",
+        "store_sleep_session",
+        "change_personal_health_record",
+    ];
+    let operation = value["operation"]
+        .as_str()
+        .filter(|operation| OPERATIONS.contains(operation))
+        .ok_or_else(|| "unsupported Timetable operation".to_owned())?;
+    let arguments = value["arguments"]
+        .as_object()
+        .map(|_| value["arguments"].clone())
+        .ok_or_else(|| "Timetable operation arguments must be an object".to_owned())?;
+    Ok(TimetableCommand {
+        operation: operation.to_owned(),
+        arguments,
+    })
 }
 
 fn followup_service_tools() -> Vec<Value> {
@@ -1376,6 +1888,66 @@ mod tests {
     }
 
     #[test]
+    fn plan_and_personal_record_writes_have_one_timetable_entry_point() {
+        let writes = mcp::list(HsmSurface::Control)
+            .into_iter()
+            .chain(fitness_mcp::tools(FitnessSurface::Write))
+            .filter(|tool| is_timetable_managed_write(tool["name"].as_str().unwrap_or_default()))
+            .collect::<Vec<_>>();
+        let timetable = timetable_write_tools(
+            &mcp::list(HsmSurface::Control),
+            &fitness_mcp::tools(FitnessSurface::Write),
+        );
+        let operations = timetable[0]["inputSchema"]["oneOf"]
+            .as_array()
+            .expect("Timetable exposes operation schemas")
+            .iter()
+            .filter_map(|schema| {
+                schema
+                    .pointer("/properties/operation/const")
+                    .and_then(Value::as_str)
+            })
+            .collect::<std::collections::HashSet<_>>();
+
+        for tool in &writes {
+            let name = tool["name"].as_str().expect("adapter tool has a name");
+            assert!(
+                operations.contains(name),
+                "Timetable does not accept {name}"
+            );
+        }
+        for name in [
+            "import_workout_csv",
+            "create_training_plan",
+            "save_training_profile",
+            "change_diary_entry",
+            "record_medication_response_v1",
+            "store_sleep_session",
+            "change_personal_health_record",
+        ] {
+            assert!(
+                is_timetable_managed_write(name),
+                "{name} bypasses Timetable"
+            );
+            assert!(
+                !direct_tool_call_allowed(name, true),
+                "{name} remains directly callable"
+            );
+        }
+        assert!(direct_tool_call_allowed("timetable_write", true));
+        assert!(timetable_command(&json!({
+            "operation":"change_diary_entry",
+            "arguments":{"id":"entry","revision":1}
+        }))
+        .is_ok());
+        assert!(timetable_command(&json!({
+            "operation":"change_workout_session",
+            "arguments":{"id":"0123456789abcdef0123456789abcdef","expected_revision":1,"deleted":true}
+        }))
+        .is_ok());
+    }
+
+    #[test]
     fn followup_attachment_is_only_advertised_on_supported_record_writes() {
         let mut workout = json!({"name":"record_manual_workout", "inputSchema":{"properties":{}}});
         let mut read = json!({"name":"health_status_v1", "inputSchema":{"properties":{}}});
@@ -1429,6 +2001,30 @@ mod tests {
             ),
             Some("plan-1".to_owned())
         );
+    }
+
+    #[test]
+    fn timeline_attaches_plan_revision_to_the_common_workout_record() {
+        let mut items = vec![json!({
+            "type":"exercise",
+            "source":{"adapter_id":"watch_tower","record_id":"workout-1"},
+            "details":{"sets":[{"id":"set-1","reps":8}]}
+        })];
+        let link = json!({
+            "planned":{"adapter_id":"fitness","plan_id":"plan-1","revision":3},
+            "actual":{"adapter_id":"fitness","record_id":"set-1","revision":1},
+            "target_key":"1",
+            "state":"completed"
+        });
+
+        assert!(attach_plan_link(&mut items, &link, "fitness"));
+        assert_eq!(items[0]["details"]["plan_links"][0]["plan_id"], "plan-1");
+        assert_eq!(items[0]["details"]["plan_links"][0]["revision"], 3);
+        assert!(!attach_plan_link(
+            &mut items,
+            &json!({"actual":null}),
+            "fitness"
+        ));
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub mod store;
 mod wearable_fit;
 mod wearable_fit_details;
 mod wearable_oauth;
+pub mod wearable_series;
 mod wearable_sync;
 mod wearable_webhook_documents;
 mod wearable_webhooks;
@@ -631,6 +632,23 @@ pub mod etl_adapter {
             sha256: row.get(4),
             bytes: row.get(5),
         }))
+    }
+
+    /// Commit already-normalized, timestamped HRV or other sensor series from
+    /// Watch Tower ETL. Raw provider payloads and credentials do not cross here.
+    pub async fn commit_wearable_series(
+        pool: &Pool,
+        subject_id: &str,
+        kind: &str,
+        provider: &str,
+        source: &str,
+        source_id: &str,
+        samples: &[Value],
+    ) -> Result<usize> {
+        super::wearable_series::replace_source(
+            pool, subject_id, kind, provider, source, source_id, samples,
+        )
+        .await
     }
 
     pub async fn save_fit_detail(

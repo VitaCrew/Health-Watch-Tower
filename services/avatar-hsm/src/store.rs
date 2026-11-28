@@ -331,6 +331,15 @@ pub async fn connect(url: &str) -> Result<Pool> {
             include_str!("../../watch-tower-api/migrations/011-wearable-etl-queues.sql"),
         ),
         (98, include_str!("../migrations/098-hsm-state-journal.sql")),
+        (
+            99,
+            include_str!("../migrations/099-personal-health-record.sql"),
+        ),
+        (100, include_str!("../migrations/100-wearable-series.sql")),
+        (
+            101,
+            include_str!("../migrations/101-common-record-trigger-conflict.sql"),
+        ),
     ] {
         if known.contains(&version) {
             continue;
@@ -532,11 +541,12 @@ pub async fn reminders(db: &Client, now: DateTime<Utc>) -> Result<Value> {
                'dose_id', d.id, 'item_seq', p.item_seq, 'name', p.display_name,
                'scheduled_at', d.scheduled_at, 'expires_at', d.expires_at,
                'timezone', s.timezone,
-               'state', COALESCE(d.response, CASE WHEN d.expires_at <= $1
-                    THEN 'unconfirmed' ELSE 'awaiting_response' END)
+               'state', COALESCE(r.payload->>'response','awaiting_workflow')
            ) AS entry
            FROM avatar_hsm.dose d JOIN avatar_hsm.product p USING (item_seq)
            JOIN avatar_hsm.subject s ON s.id = d.subject_id
+           LEFT JOIN watch_tower.personal_health_record r
+             ON r.subject_id=d.subject_id AND r.id=d.id AND r.record_type='medication' AND r.deleted_at IS NULL
            WHERE d.subject_id = $2 AND (d.requested_at IS NOT NULL OR d.expires_at <= $1)
            ORDER BY d.scheduled_at DESC, d.id LIMIT 30
          ) entries",
@@ -566,10 +576,12 @@ pub async fn health_status_v1_for(
                'dose_id', d.id, 'item_seq', p.item_seq, 'name', p.display_name,
                'scheduled_at', d.scheduled_at, 'eligible_at', d.eligible_at,
                'expires_at', d.expires_at, 'timezone', s.timezone,
-               'response', d.response, 'responded_at', d.responded_at
+               'response', r.payload->>'response', 'responded_at', r.payload->>'responded_at'
            ) AS entry
            FROM avatar_hsm.dose d JOIN avatar_hsm.product p USING (item_seq)
            JOIN avatar_hsm.subject s ON s.id = d.subject_id
+           LEFT JOIN watch_tower.personal_health_record r
+             ON r.subject_id=d.subject_id AND r.id=d.id AND r.record_type='medication' AND r.deleted_at IS NULL
            WHERE d.subject_id = $2
               AND d.scheduled_at <= $1::timestamptz + interval '24 hours'
               AND d.expires_at > $1::timestamptz - interval '24 hours'
@@ -600,9 +612,12 @@ pub async fn plan_actual_links_for(
     );
     let rows = db
         .query(
-            "SELECT id,scheduled_at,response,responded_at FROM avatar_hsm.dose
-         WHERE subject_id=$1 AND scheduled_at >= $2 AND scheduled_at < $3
-         ORDER BY scheduled_at,id",
+            "SELECT d.id,d.scheduled_at,r.payload->>'response',
+                    NULLIF(r.payload->>'responded_at','')::timestamptz
+         FROM avatar_hsm.dose d LEFT JOIN watch_tower.personal_health_record r
+           ON r.subject_id=d.subject_id AND r.id=d.id AND r.record_type='medication' AND r.deleted_at IS NULL
+         WHERE d.subject_id=$1 AND d.scheduled_at >= $2 AND d.scheduled_at < $3
+         ORDER BY d.scheduled_at,d.id",
             &[&subject_id, &start, &end],
         )
         .await?;
@@ -664,31 +679,6 @@ pub async fn plan_actual_links_for(
     Ok(serde_json::json!({"links":links}))
 }
 
-pub async fn respond(db: &Client, id: &str, response: &str, now: DateTime<Utc>) -> Result<Value> {
-    if !matches!(response, "taken" | "not_yet" | "skipped") {
-        bail!("invalid medication response");
-    }
-    let row = db
-        .query_opt(
-            "UPDATE avatar_hsm.dose SET response = $1,
-             requested_at = COALESCE(requested_at, $2),
-             responded_at = COALESCE(responded_at, $2)
-         WHERE id = $3 AND subject_id = $4 AND requested_at IS NOT NULL
-           AND ((response IS NULL AND expires_at > $2) OR response = $1)
-         RETURNING response, responded_at",
-            &[&response, &now, &id, &SUBJECT],
-        )
-        .await?;
-    let Some(row) = row else {
-        bail!("the dose request is missing, closed, or already answered")
-    };
-    Ok(json!({
-        "dose_id": id,
-        "response": row.get::<_, String>(0),
-        "responded_at": row.get::<_, DateTime<Utc>>(1)
-    }))
-}
-
 /// Store a user-confirmed medication fact. `not_yet` is intentionally not a
 /// health fact: OpenHuman stores that snooze against its own reminder row.
 pub async fn respond_v1(
@@ -730,41 +720,77 @@ pub async fn respond_v1_for_at(
     let tx = db.transaction().await?;
     let row = tx
         .query_opt(
-            "UPDATE avatar_hsm.dose SET response = $1,
-             requested_at = COALESCE(requested_at, $2),
-             responded_at = COALESCE(responded_at, $2)
-         WHERE id = $3 AND subject_id = $4 AND eligible_at <= $2
-           AND ((response IS NULL AND expires_at > $2) OR response = $1)
-         RETURNING response, responded_at",
-            &[&response, &accepted_at, &id, &subject_id],
+            "SELECT scheduled_at FROM avatar_hsm.dose
+         WHERE id=$1 AND subject_id=$2 AND eligible_at <= $3 AND expires_at > $3
+         FOR UPDATE",
+            &[&id, &subject_id, &accepted_at],
         )
         .await?;
     let Some(row) = row else {
-        bail!("the dose record is missing, not due, closed, or has a conflicting response")
+        bail!("the dose is missing, not due, or outside its Workflow response deadline")
     };
+    let scheduled_at: DateTime<Utc> = row.get(0);
+    let requested_payload = json!({"dose_id":id,"response":response,"responded_at":accepted_at});
+    let canonical = tx.query_opt(
+        "INSERT INTO watch_tower.personal_health_record
+             (id,subject_id,record_type,occurred_at,scheduled_at,source,idempotency_key,payload)
+         VALUES($1,$2,'medication',$3,$4,'openhuman-workflow','medication:' || $1,$5)
+         ON CONFLICT(subject_id,id) DO UPDATE SET payload=watch_tower.personal_health_record.payload
+           WHERE watch_tower.personal_health_record.record_type='medication'
+             AND watch_tower.personal_health_record.payload->>'response'=excluded.payload->>'response'
+             AND watch_tower.personal_health_record.deleted_at IS NULL
+         RETURNING occurred_at,payload",
+        &[&id,&subject_id,&accepted_at,&scheduled_at,&requested_payload],
+    ).await?;
+    let Some(canonical) = canonical else {
+        bail!("medication response record conflicts with a different confirmed fact");
+    };
+    let responded_at: DateTime<Utc> = canonical.get(0);
+    let medication_payload: Value = canonical.get(1);
+    tx.execute(
+        "INSERT INTO watch_tower.personal_health_record_revision(subject_id,record_id,revision,actor_id,operation,snapshot)
+         VALUES($2,$1,1,'service:hsm-medication-response','created',(SELECT to_jsonb(r) FROM watch_tower.personal_health_record r WHERE r.subject_id=$2 AND r.id=$1))
+         ON CONFLICT(subject_id,record_id,revision) DO NOTHING",
+        &[&id,&subject_id],
+    ).await?;
     let result = json!({
         "dose_id": id,
-        "response": row.get::<_, String>(0),
-        "responded_at": row.get::<_, DateTime<Utc>>(1),
+        "response": medication_payload["response"],
+        "responded_at": responded_at,
         "synthetic": subject_id == SUBJECT,
     });
     crate::state_machine::append(
         &tx,
         subject_id,
         &crate::state_machine::StateEvent {
-            event_id: format!("medication-response:{id}:{}", response),
+            event_id: format!(
+                "medication-response:{id}:{}",
+                medication_payload["response"].as_str().unwrap_or_default()
+            ),
             event_type: "medication_response_confirmed".into(),
             event_version: 1,
             actor_id: "service:hsm-medication-response".into(),
-            occurred_at: row.get(1),
+            occurred_at: responded_at,
             source_ref: Some(format!("dose:{id}")),
             correlation_id: None,
             causation_id: None,
             consent_version: None,
             rule_version: None,
-            payload: json!({"response": response}),
+            payload: json!({"response": medication_payload["response"]}),
         },
         None,
+    )
+    .await?;
+    crate::state_machine::append_personal_record_change(
+        &tx,
+        subject_id,
+        id,
+        "medication",
+        1,
+        false,
+        medication_payload.clone(),
+        responded_at,
+        "service:hsm-medication-response",
     )
     .await?;
     tx.commit().await?;
@@ -792,20 +818,28 @@ pub async fn save_sleep_for(
     }
     let mut db = pool.get().await?;
     let tx = db.transaction().await?;
-    let stored = tx
-        .query_opt(
-            "INSERT INTO avatar_hsm.sleep_session (id, subject_id, started_at, completed_at)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (subject_id, id) DO UPDATE SET id = EXCLUDED.id
-         WHERE sleep_session.started_at = EXCLUDED.started_at
-           AND sleep_session.completed_at = EXCLUDED.completed_at
+    let payload = json!({"started_at":start,"completed_at":complete});
+    let stored = tx.query_opt(
+            "INSERT INTO watch_tower.personal_health_record
+             (id,subject_id,record_type,occurred_at,started_at,ended_at,source,idempotency_key,payload)
+         VALUES ($1,$2,'sleep',$3,$4,$5,'hsm-sleep','sleep:' || $1,$6)
+         ON CONFLICT(subject_id,id) DO UPDATE SET payload=watch_tower.personal_health_record.payload
+           WHERE watch_tower.personal_health_record.started_at=excluded.started_at
+             AND watch_tower.personal_health_record.ended_at=excluded.ended_at
+             AND watch_tower.personal_health_record.deleted_at IS NULL
          RETURNING id",
-            &[&id, &subject_id, &start, &complete],
+            &[&id,&subject_id,&complete,&start,&complete,&payload],
         )
         .await?;
     if stored.is_none() {
         bail!("sleep session ID already has different timestamps");
     }
+    tx.execute(
+        "INSERT INTO watch_tower.personal_health_record_revision(subject_id,record_id,revision,actor_id,operation,snapshot)
+         VALUES($2,$1,1,'service:hsm-sleep','created',(SELECT to_jsonb(r) FROM watch_tower.personal_health_record r WHERE r.subject_id=$2 AND r.id=$1))
+         ON CONFLICT(subject_id,record_id,revision) DO NOTHING",
+        &[&id,&subject_id],
+    ).await?;
     crate::state_machine::append(
         &tx,
         subject_id,
@@ -823,6 +857,18 @@ pub async fn save_sleep_for(
             payload: json!({"started_at": start, "completed_at": complete}),
         },
         None,
+    )
+    .await?;
+    crate::state_machine::append_personal_record_change(
+        &tx,
+        subject_id,
+        id,
+        "sleep",
+        1,
+        false,
+        payload.clone(),
+        complete,
+        "service:hsm-sleep",
     )
     .await?;
     tx.commit().await?;
