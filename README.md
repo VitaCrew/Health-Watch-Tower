@@ -4,10 +4,10 @@
 
 <h1 align="center">Health Watch Tower</h1>
 
-<p align="center"><strong>Personal Health Management Platform</strong></p>
+<p align="center"><strong>An All-in-One Platform for Personal Healthcare</strong></p>
 
 <p align="center">
-  AI can read health plans and log what you actually did, then follow up or request a review.
+  Bring your health records, daily routines, and care plans together. Connect your AI assistant to track what you do and follow up when it matters.
 </p>
 
 <p align="center">
