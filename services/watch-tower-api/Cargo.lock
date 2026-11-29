@@ -5639,12 +5639,16 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "watch-tower-core",
+ "zen-engine",
  "zip",
 ]
 
 [[package]]
 name = "watch-tower-core"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+]
 
 [[package]]
 name = "web-push-native"

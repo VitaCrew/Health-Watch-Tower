@@ -326,6 +326,14 @@ pub async fn handle(
                 .map(|command| command.arguments.clone())
                 .unwrap_or_else(|| raw_arguments.clone());
             let service_tool = followup_service.iter().any(|tool| tool["name"] == name);
+            let erasure_hold = if service_tool {
+                false
+            } else {
+                match store::subject_has_pending_record_erasure(&policy_pool, &subject_id).await {
+                    Ok(pending) => pending,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                }
+            };
             let required_action = if fitness_write.iter().any(|tool| tool["name"] == name)
                 || hsm_write.iter().any(|tool| tool["name"] == name)
                 || timetable_write.iter().any(|tool| tool["name"] == name)
@@ -371,7 +379,7 @@ pub async fn handle(
             };
             let (policy_allowed, consent_version) =
                 policy_result.as_ref().copied().unwrap_or((false, None));
-            let allowed = known_tool && tier_allows && policy_allowed;
+            let allowed = known_tool && tier_allows && policy_allowed && !erasure_hold;
             let event = AuditEvent {
                 actor_id: principal.actor_id.clone(),
                 subject_id: Some(subject_id.clone()),
@@ -442,6 +450,20 @@ pub async fn handle(
                     };
                     dispatch_followup_request(&policy_pool, &authenticator, &hsm, &fitness, request)
                         .await
+                } else if name == "review_record_overlap" {
+                    let args = &params["arguments"];
+                    store::review_record_overlap(
+                        &policy_pool,
+                        &subject_id,
+                        &arg_string(args, "idempotency_key"),
+                        &arg_string(args, "canonical_record_id"),
+                        args["canonical_revision"].as_i64().unwrap_or_default(),
+                        &arg_string(args, "candidate_record_id"),
+                        args["candidate_revision"].as_i64().unwrap_or_default(),
+                        &arg_string(args, "decision"),
+                        &principal.actor_id,
+                    )
+                    .await
                 } else if dispatch_name == "get_plan_actual_timeline" {
                     get_plan_actual_timeline(&hsm, &fitness, &subject_id, &domain_arguments).await
                 } else if dispatch_name == "get_personal_health_timeline" {
@@ -465,11 +487,19 @@ pub async fn handle(
                     }
                 } else if name == "bind_followup_workflow" {
                     let args = &params["arguments"];
+                    let deadline_at = match args["deadline_at"].as_str() {
+                        Some(value) => Some(
+                            chrono::DateTime::parse_from_rfc3339(value)?
+                                .with_timezone(&chrono::Utc),
+                        ),
+                        None => None,
+                    };
                     let workflow = watch_tower_core::followups::WorkflowExecutionRef {
                         workflow_id: args["workflow_id"].as_str().map(str::to_owned),
                         run_id: arg_string(args, "run_id"),
                         task_key: arg_string(args, "task_key"),
                         assignee_id: args["assignee_id"].as_str().map(str::to_owned),
+                        deadline_at,
                     };
                     store::bind_followup_workflow(
                         &policy_pool,
@@ -494,6 +524,27 @@ pub async fn handle(
                     store::finish_followup_workflow(&policy_pool, &key, &run_id)
                         .await
                         .map(|finished| json!({"finished": finished}))
+                } else if name == "heartbeat_followup_workflow" {
+                    let args = &params["arguments"];
+                    store::heartbeat_followup_workflow(
+                        &policy_pool,
+                        &arg_string(args, "idempotency_key"),
+                        &arg_string(args, "workflow_run_id"),
+                    )
+                    .await
+                    .map(|accepted| json!({"heartbeat_accepted":accepted}))
+                } else if name == "ack_followup_cancellation" {
+                    let args = &params["arguments"];
+                    store::acknowledge_followup_cancellation(
+                        &policy_pool,
+                        &arg_string(args, "idempotency_key"),
+                        args["workflow_run_id"].as_str(),
+                        &arg_string(args, "outcome"),
+                    )
+                    .await
+                    .map(|acknowledged| json!({"acknowledged":acknowledged}))
+                } else if name == "get_followup_delivery_alerts" {
+                    store::list_followup_delivery_alerts(&policy_pool).await
                 } else if name == "bind_fhir_patient" {
                     match consent_version {
                         Some(version) => {
@@ -1136,11 +1187,145 @@ async fn get_personal_health_timeline(
 
     let common_client = policy_pool.get().await?;
     let common_records = common_client.query(
-        "SELECT id,record_type,occurred_at,recorded_at,scheduled_at,started_at,ended_at,timezone,
-                source,revision,payload,source_record_id
-         FROM watch_tower.personal_health_record
-         WHERE subject_id=$1 AND deleted_at IS NULL AND occurred_at >= $2 AND occurred_at < $3
-         ORDER BY occurred_at,id LIMIT 201",
+        "WITH eligible AS (
+             SELECT r.*,
+                    CASE WHEN record_type IN ('exercise','sleep') AND source_record_id IS NOT NULL
+                               AND started_at IS NOT NULL AND ended_at IS NOT NULL
+                         THEN record_type||':'||started_at::text||':'||ended_at::text
+                         ELSE 'record:'||id END AS identity_key
+               FROM watch_tower.personal_health_record r
+              WHERE subject_id=$1 AND deleted_at IS NULL AND erasure_requested_at IS NULL
+                AND occurred_at >= $2 AND occurred_at < $3
+         ), source_groups AS (
+             SELECT identity_key,
+                    array_agg(source ORDER BY source) AS reported_sources,
+                    array_agg(source_record_id ORDER BY source,source_record_id) AS reported_source_ids
+               FROM eligible
+              GROUP BY identity_key
+         ), ranked AS (
+             SELECT e.*,
+                    row_number() OVER (PARTITION BY identity_key ORDER BY
+                        CASE WHEN EXISTS (
+                            SELECT 1 FROM watch_tower.record_overlap_review review
+                             WHERE review.subject_id=e.subject_id AND review.decision='duplicate'
+                               AND review.canonical_record_id=e.id AND review.canonical_revision=e.revision
+                               AND EXISTS (SELECT 1 FROM watch_tower.personal_health_record candidate
+                                            WHERE candidate.subject_id=review.subject_id
+                                              AND candidate.id=review.candidate_record_id
+                                              AND candidate.revision=review.candidate_revision
+                                              AND candidate.deleted_at IS NULL
+                                              AND candidate.erasure_requested_at IS NULL)
+                               AND review.review_id=(SELECT max(latest.review_id)
+                                   FROM watch_tower.record_overlap_review latest
+                                  WHERE latest.subject_id=review.subject_id
+                                    AND ((latest.canonical_record_id=review.canonical_record_id
+                                          AND latest.canonical_revision=review.canonical_revision
+                                          AND latest.candidate_record_id=review.candidate_record_id
+                                          AND latest.candidate_revision=review.candidate_revision)
+                                      OR (latest.canonical_record_id=review.candidate_record_id
+                                          AND latest.canonical_revision=review.candidate_revision
+                                          AND latest.candidate_record_id=review.canonical_record_id
+                                          AND latest.candidate_revision=review.canonical_revision)))
+                        ) THEN 0 ELSE 1 END,
+                        coalesce((SELECT priority FROM watch_tower.record_source_priority p
+                                   WHERE p.source_prefix=split_part(e.source,':',1)),50),
+                        e.source,e.id) AS canonical_rank,
+                    coalesce((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'record_id',candidate.id,
+                            'source',candidate.source,
+                            'source_record_id',candidate.source_record_id,
+                            'started_at',candidate.started_at,
+                            'ended_at',candidate.ended_at,
+                            'overlap_seconds',candidate.overlap_seconds,
+                            'shorter_interval_overlap_ratio',candidate.overlap_ratio,
+                            'review',candidate.review
+                        ) ORDER BY candidate.overlap_seconds DESC,candidate.id)
+                          FROM (
+                                SELECT other.id,other.source,other.source_record_id,other.started_at,other.ended_at,
+                                       floor(extract(epoch FROM least(e.ended_at,other.ended_at)-greatest(e.started_at,other.started_at)))::bigint AS overlap_seconds,
+                                       round(
+                                           extract(epoch FROM least(e.ended_at,other.ended_at)-greatest(e.started_at,other.started_at)) /
+                                           nullif(least(extract(epoch FROM e.ended_at-e.started_at),extract(epoch FROM other.ended_at-other.started_at)),0),
+                                           3
+                                       ) AS overlap_ratio,
+                                       (SELECT jsonb_build_object(
+                                           'decision',review.decision,
+                                           'actor_identity',review.actor_identity,
+                                           'reviewed_at',review.reviewed_at
+                                        )
+                                          FROM watch_tower.record_overlap_review review
+                                         WHERE review.subject_id=e.subject_id
+                                           AND ((review.canonical_record_id=e.id AND review.canonical_revision=e.revision
+                                                 AND review.candidate_record_id=other.id AND review.candidate_revision=other.revision)
+                                             OR (review.canonical_record_id=other.id AND review.canonical_revision=other.revision
+                                                 AND review.candidate_record_id=e.id AND review.candidate_revision=e.revision))
+                                         ORDER BY review.review_id DESC LIMIT 1) AS review
+                                  FROM watch_tower.personal_health_record other
+                                 WHERE other.subject_id=e.subject_id AND other.deleted_at IS NULL
+                                   AND other.erasure_requested_at IS NULL
+                                   AND other.record_type=e.record_type AND e.record_type IN ('exercise','sleep')
+                                   AND e.source_record_id IS NOT NULL AND other.source_record_id IS NOT NULL
+                                   AND other.id<>e.id
+                                   AND other.started_at IS NOT NULL AND other.ended_at IS NOT NULL
+                                   AND (other.started_at,other.ended_at) IS DISTINCT FROM (e.started_at,e.ended_at)
+                                   AND other.started_at<e.ended_at AND e.started_at<other.ended_at
+                                 ORDER BY overlap_seconds DESC,other.id
+                                 LIMIT 5
+                          ) candidate
+                    ),'[]'::jsonb) AS possible_overlap_candidates
+               FROM eligible e
+         )
+         SELECT id,record_type,occurred_at,recorded_at,scheduled_at,started_at,ended_at,timezone,
+                source,revision,payload,source_record_id,p.reported_sources,p.reported_source_ids,r.possible_overlap_candidates
+                ,coalesce((SELECT jsonb_agg(jsonb_build_object(
+                    'record_id',duplicate.id,'source',duplicate.source,
+                    'source_record_id',duplicate.source_record_id,'revision',duplicate.revision,
+                    'reviewed_at',review.reviewed_at,'reviewer',review.actor_identity)
+                  ORDER BY duplicate.id)
+                  FROM watch_tower.record_overlap_review review
+                  JOIN watch_tower.personal_health_record duplicate
+                    ON duplicate.subject_id=review.subject_id AND duplicate.id=review.candidate_record_id
+                   AND duplicate.revision=review.candidate_revision
+                 WHERE review.subject_id=r.subject_id AND review.canonical_record_id=r.id
+                   AND review.canonical_revision=r.revision AND review.decision='duplicate'
+                   AND duplicate.deleted_at IS NULL AND duplicate.erasure_requested_at IS NULL
+                   AND review.review_id=(SELECT max(latest.review_id)
+                       FROM watch_tower.record_overlap_review latest
+                      WHERE latest.subject_id=review.subject_id
+                        AND ((latest.canonical_record_id=review.canonical_record_id
+                              AND latest.canonical_revision=review.canonical_revision
+                              AND latest.candidate_record_id=review.candidate_record_id
+                              AND latest.candidate_revision=review.candidate_revision)
+                          OR (latest.canonical_record_id=review.candidate_record_id
+                              AND latest.canonical_revision=review.candidate_revision
+                              AND latest.candidate_record_id=review.canonical_record_id
+                              AND latest.candidate_revision=review.canonical_revision)))),'[]'::jsonb) AS reviewed_duplicates
+           FROM ranked r JOIN source_groups p USING(identity_key)
+          WHERE canonical_rank=1
+            AND NOT EXISTS (
+                SELECT 1 FROM watch_tower.record_overlap_review review
+                 WHERE review.subject_id=r.subject_id AND review.candidate_record_id=r.id
+                   AND review.candidate_revision=r.revision AND review.decision='duplicate'
+                   AND review.review_id=(SELECT max(latest.review_id)
+                       FROM watch_tower.record_overlap_review latest
+                      WHERE latest.subject_id=review.subject_id
+                        AND ((latest.canonical_record_id=review.canonical_record_id
+                              AND latest.canonical_revision=review.canonical_revision
+                              AND latest.candidate_record_id=review.candidate_record_id
+                              AND latest.candidate_revision=review.candidate_revision)
+                          OR (latest.canonical_record_id=review.candidate_record_id
+                              AND latest.canonical_revision=review.candidate_revision
+                              AND latest.candidate_record_id=review.canonical_record_id
+                              AND latest.candidate_revision=review.canonical_revision)))
+                   AND EXISTS (SELECT 1 FROM watch_tower.personal_health_record canonical
+                                WHERE canonical.subject_id=review.subject_id
+                                  AND canonical.id=review.canonical_record_id
+                                  AND canonical.revision=review.canonical_revision
+                                  AND canonical.occurred_at >= $2 AND canonical.occurred_at < $3
+                                  AND canonical.deleted_at IS NULL AND canonical.erasure_requested_at IS NULL)
+            )
+          ORDER BY occurred_at,id LIMIT 201",
         &[&subject_id,&start,&end],
     ).await?;
     let mut items = Vec::new();
@@ -1161,6 +1346,13 @@ async fn get_personal_health_timeline(
     }
     for record in common_records.iter().take(200) {
         let record_type: String = record.get(1);
+        let overlap_candidates: Value = record.get(14);
+        let needs_duplicate_review = overlap_candidates.as_array().is_some_and(|candidates| {
+            candidates
+                .iter()
+                .any(|candidate| candidate["review"].is_null())
+        });
+        let reviewed_duplicates: Value = record.get(15);
         items.push(json!({
             "type":record_type,
             "occurred_at":record.get::<_,chrono::DateTime<chrono::Utc>>(2),
@@ -1169,9 +1361,14 @@ async fn get_personal_health_timeline(
             "started_at":record.get::<_,Option<chrono::DateTime<chrono::Utc>>>(5),
             "ended_at":record.get::<_,Option<chrono::DateTime<chrono::Utc>>>(6),
             "status":"confirmed",
+            "data_quality":{"possible_duplicate_review":needs_duplicate_review},
+            "possible_overlap_candidates":overlap_candidates,
+            "reviewed_duplicates":reviewed_duplicates,
             "source":{"adapter_id":"watch_tower","record_id":record.get::<_,String>(0),
                 "source":record.get::<_,String>(8),"revision":record.get::<_,i64>(9),
-                "source_record_id":record.get::<_,Option<String>>(11)},
+                "source_record_id":record.get::<_,Option<String>>(11),
+                "also_reported_by":record.get::<_,Vec<String>>(12),
+                "also_reported_source_record_ids":record.get::<_,Vec<Option<String>>>(13)},
             "details":record.get::<_,Value>(10)
         }));
     }
@@ -1681,31 +1878,50 @@ fn followup_attachment_schema() -> Value {
 }
 
 fn followup_write_tools() -> Vec<Value> {
-    vec![json!({
-        "name": "submit_followup",
-        "description": "Create an idempotent, domain-neutral review request linked to a record verified by its owning adapter. Response and deadline state remain in OpenHuman Workflow.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "idempotency_key": {"type":"string", "minLength":1, "maxLength":160},
-                "adapter_id": {"type":"string", "minLength":1, "maxLength":64},
-                "record_id": {"type":"string", "minLength":1, "maxLength":160},
-                "record_revision": {"type":"integer", "minimum":1},
-                "reason_code": {"type":"string", "pattern":"^[a-z0-9_]{1,64}$"},
-                "role": {"type":"string", "enum":["caregiver","clinician","trainer","nutritionist"]},
-                "urgency": {"type":"string", "enum":["routine","soon","urgent"]}
-            },
-            "required":["idempotency_key","adapter_id","record_id","record_revision","reason_code","role","urgency"],
-            "additionalProperties":false
-        }
-    })]
+    vec![
+        json!({
+            "name": "submit_followup",
+            "description": "Create an idempotent, domain-neutral review request linked to a record verified by its owning adapter. Response and deadline state remain in OpenHuman Workflow.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "idempotency_key": {"type":"string", "minLength":1, "maxLength":160},
+                    "adapter_id": {"type":"string", "minLength":1, "maxLength":64},
+                    "record_id": {"type":"string", "minLength":1, "maxLength":160},
+                    "record_revision": {"type":"integer", "minimum":1},
+                    "reason_code": {"type":"string", "pattern":"^[a-z0-9_]{1,64}$"},
+                    "role": {"type":"string", "enum":["caregiver","clinician","trainer","nutritionist"]},
+                    "urgency": {"type":"string", "enum":["routine","soon","urgent"]}
+                },
+                "required":["idempotency_key","adapter_id","record_id","record_revision","reason_code","role","urgency"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"review_record_overlap",
+            "description":"Persist an audited human decision for two current, approximately overlapping workout or sleep records. The first record remains canonical when decision is duplicate. Decisions are bound to both revisions; correcting either record makes the old decision inapplicable. A new idempotency key can append a superseding review decision. This does not alter either source record.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "idempotency_key":{"type":"string","minLength":1,"maxLength":160},
+                    "canonical_record_id":{"type":"string","minLength":1,"maxLength":160},
+                    "canonical_revision":{"type":"integer","minimum":1},
+                    "candidate_record_id":{"type":"string","minLength":1,"maxLength":160},
+                    "candidate_revision":{"type":"integer","minimum":1},
+                    "decision":{"type":"string","enum":["duplicate","distinct"]}
+                },
+                "required":["idempotency_key","canonical_record_id","canonical_revision","candidate_record_id","candidate_revision","decision"],
+                "additionalProperties":false
+            }
+        }),
+    ]
 }
 
 fn common_read_tools() -> Vec<Value> {
     vec![
         json!({
             "name":"get_personal_health_timeline",
-            "description":"Return one person's current FHIR clinical records, confirmed meal/water/strength entries, sleep and wearable sessions, medication outcomes, workout plans and Fitness sessions in occurrence-time order. Reads each source from its owning module in the shared Watch Tower PostgreSQL database and returns a read-only projection; range is limited to 7 days and the response reports truncation.",
+            "description":"Return one person's current FHIR clinical records, confirmed meal/water/strength entries, sleep and wearable sessions, medication outcomes, workout plans and Fitness sessions in occurrence-time order. Exact matches use source priority. Approximate workout/sleep overlaps include revision-bound review status; confirmed duplicates are folded into the chosen canonical record, while distinct records remain separate. Reads each owning module in the shared Watch Tower PostgreSQL database; range is limited to 7 days and the response reports truncation.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
@@ -1823,7 +2039,7 @@ fn followup_service_tools() -> Vec<Value> {
     vec![
         json!({
             "name":"claim_followups",
-            "description":"Claim eligible generic follow-up dispatches for the OpenHuman Workflow scheduler. Claims contain references only; Workflow owns responses and deadlines.",
+            "description":"Claim eligible generic follow-up dispatches for the AI Agent Workflow scheduler. Claims contain references only; Workflow owns responses and deadlines.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
@@ -1836,7 +2052,7 @@ fn followup_service_tools() -> Vec<Value> {
         }),
         json!({
             "name":"bind_followup_workflow",
-            "description":"Link a claimed follow-up request to its already-started OpenHuman Workflow execution.",
+            "description":"Link a claimed follow-up request to its already-started AI Agent Workflow execution. Pass deadline_at when the user-response workflow has a due time. The separate heartbeat lease is always started and monitored.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
@@ -1845,7 +2061,8 @@ fn followup_service_tools() -> Vec<Value> {
                     "workflow_id":{"type":"string","minLength":1},
                     "run_id":{"type":"string","minLength":1},
                     "task_key":{"type":"string","minLength":1},
-                    "assignee_id":{"type":"string"}
+                    "assignee_id":{"type":"string"},
+                    "deadline_at":{"type":"string","format":"date-time"}
                 },
                 "required":["idempotency_key","worker_id","workflow_id","run_id","task_key"],
                 "additionalProperties":false
@@ -1853,7 +2070,7 @@ fn followup_service_tools() -> Vec<Value> {
         }),
         json!({
             "name":"finish_followup_workflow",
-            "description":"Record that OpenHuman observed the linked Workflow run reach a terminal state. The response and deadline outcome remain in Workflow.",
+            "description":"Record that the AI Agent observed the linked Workflow run reach a terminal state. The response and deadline outcome remain in Workflow.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
@@ -1861,6 +2078,38 @@ fn followup_service_tools() -> Vec<Value> {
                     "workflow_run_id":{"type":"string","minLength":1}
                 },
                 "required":["idempotency_key","workflow_run_id"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"heartbeat_followup_workflow",
+            "description":"Signal that the linked AI Agent Workflow run is alive. Call at least once before the Watch Tower heartbeat timeout; this changes only liveness metadata and never extends a user-response deadline or stores a response.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "idempotency_key":{"type":"string","minLength":1},
+                    "workflow_run_id":{"type":"string","minLength":1}
+                },
+                "required":["idempotency_key","workflow_run_id"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"get_followup_delivery_alerts",
+            "description":"List pending, overdue, stalled, or superseded follow-up Workflows and rule evaluations that failed, remained pending too long, or lost their worker lease. Record corrections, erasure requests, and changed rule versions may require stopping stale work and reporting cancellation or compensation.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
+        }),
+        json!({
+            "name":"ack_followup_cancellation",
+            "description":"Acknowledge a record-correction, erasure, or superseded-rule Workflow request after stopping stale work, removing erased record data when applicable, and assessing side effects. Keep compensation_required alerts open until compensation is complete.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "idempotency_key":{"type":"string","minLength":1},
+                    "workflow_run_id":{"type":"string","minLength":1},
+                    "outcome":{"type":"string","enum":["cancelled","completed_without_effect","compensation_required","compensation_completed"]}
+                },
+                "required":["idempotency_key","outcome"],
                 "additionalProperties":false
             }
         }),

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 
-pub const REDUCER_VERSION: i32 = 4;
+pub const REDUCER_VERSION: i32 = 6;
 const SNAPSHOT_INTERVAL: i64 = 100;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -43,6 +43,12 @@ pub fn reduce(mut state: Value, sequence: i64, event: &StateEvent) -> Result<Val
             | "personal_health_record_changed"
             | "wearable_series_summary_changed"
             | "clinical_record_committed"
+            | "rule_decision_recorded"
+            | "rule_decision_redacted"
+            | "personal_health_record_redacted"
+            | "diary_entry_redacted"
+            | "sleep_session_redacted"
+            | "fitness_record_redacted"
     ) {
         bail!("unsupported HSM state event type");
     }
@@ -110,7 +116,87 @@ pub fn reduce(mut state: Value, sequence: i64, event: &StateEvent) -> Result<Val
                     "sequence": sequence,
                 }),
             );
+            let decisions = root.entry("rule_decisions").or_insert_with(|| json!({}));
+            let decisions = decisions
+                .as_object_mut()
+                .context("HSM rule decisions must be an object")?;
+            for decision in decisions.values_mut() {
+                if decision["input_record_ref"].as_str() == Some(source_ref)
+                    && decision["status"].as_str() == Some("active")
+                    && decision["input_revision"].as_i64().unwrap_or_default() < revision
+                {
+                    decision["status"] = json!("superseded");
+                    decision["superseded_by_revision"] = json!(revision);
+                    decision["superseded_at_sequence"] = json!(sequence);
+                }
+            }
         }
+    }
+    if event.event_type == "rule_decision_recorded" {
+        let decision_id = event
+            .source_ref
+            .as_deref()
+            .and_then(|reference| reference.strip_prefix("rule-decision:"))
+            .context("rule decision event requires a decision source reference")?;
+        let input_record_ref = event.payload["input_record_ref"]
+            .as_str()
+            .context("rule decision event requires its source record reference")?;
+        let input_revision = event.payload["input_revision"]
+            .as_i64()
+            .filter(|revision| *revision > 0)
+            .context("rule decision event requires a positive input revision")?;
+        let current = root["personal_health_records"]
+            .as_object()
+            .and_then(|records| {
+                input_record_ref
+                    .strip_prefix("health-record:")
+                    .and_then(|record_id| records.get(record_id))
+            });
+        let current_revision = current
+            .and_then(|record| record["revision"].as_i64())
+            .unwrap_or_default();
+        let status = if current_revision == input_revision
+            && !current.is_some_and(|record| record["deleted"].as_bool().unwrap_or(false))
+        {
+            "active"
+        } else {
+            "superseded"
+        };
+        let decisions = root.entry("rule_decisions").or_insert_with(|| json!({}));
+        let decisions = decisions
+            .as_object_mut()
+            .context("HSM rule decisions must be an object")?;
+        if status == "active" {
+            let rule_id = event.payload["rule_id"].as_str().unwrap_or_default();
+            for decision in decisions.values_mut() {
+                if decision["input_record_ref"].as_str() == Some(input_record_ref)
+                    && decision["rule_id"].as_str() == Some(rule_id)
+                    && decision["status"].as_str() == Some("active")
+                {
+                    decision["status"] = json!("superseded");
+                    decision["superseded_by_decision_id"] = json!(decision_id);
+                    decision["superseded_by_rule_version"] = json!(event.rule_version);
+                    decision["superseded_at_sequence"] = json!(sequence);
+                }
+            }
+        }
+        decisions.insert(
+            decision_id.to_owned(),
+            json!({
+                "sequence":sequence,
+                "event_id":event.event_id,
+                "rule_id":event.payload["rule_id"],
+                "rule_version":event.rule_version,
+                "model_sha256":event.payload["model_sha256"],
+                "engine_version":event.payload["engine_version"],
+                "input_record_ref":input_record_ref,
+                "input_revision":input_revision,
+                "input_sha256":event.payload["input_sha256"],
+                "result":event.payload["result"],
+                "status":status,
+                "superseded_by_revision":(status == "superseded").then_some(current_revision),
+            }),
+        );
     }
     if event.event_type == "clinical_record_committed" {
         let reference = event.payload["record_ref"]
@@ -199,12 +285,14 @@ pub async fn append_personal_record_change(
             occurred_at,
             source_ref: Some(format!("health-record:{record_id}")),
             correlation_id: Some(record_id.to_owned()),
-            causation_id: None,
+            causation_id: (revision > 1)
+                .then(|| format!("health-record:{record_id}:{}", revision - 1)),
             consent_version: None,
             rule_version: None,
             payload: json!({
                 "record_type":record_type,
                 "revision":revision,
+                "supersedes_revision":(revision > 1).then_some(revision - 1),
                 "deleted":deleted,
                 "fact":fact
             }),
@@ -212,6 +300,60 @@ pub async fn append_personal_record_change(
         None,
     )
     .await
+}
+
+/// Journal a rule decision against the exact record revision it evaluated.
+/// The HSM reducer makes late decisions for superseded revisions inactive.
+pub async fn append_rule_decision(
+    tx: &Transaction<'_>,
+    subject_id: &str,
+    decision_id: &str,
+    rule_id: &str,
+    rule_version: &str,
+    model_sha256: &str,
+    engine_version: &str,
+    record_id: &str,
+    input_revision: i64,
+    input_sha256: &str,
+    result: Value,
+    occurred_at: chrono::DateTime<chrono::Utc>,
+) -> Result<i64> {
+    anyhow::ensure!(
+        !subject_id.trim().is_empty()
+            && !decision_id.trim().is_empty()
+            && !rule_id.trim().is_empty()
+            && !rule_version.trim().is_empty()
+            && model_sha256.len() == 64
+            && model_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && !engine_version.trim().is_empty()
+            && !record_id.trim().is_empty()
+            && input_revision > 0
+            && input_sha256.len() == 64
+            && input_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "invalid rule decision provenance"
+    );
+    let event = StateEvent {
+        event_id: format!("rule-decision:{decision_id}"),
+        event_type: "rule_decision_recorded".into(),
+        event_version: 1,
+        actor_id: "service:watch-tower-rule-evaluator".into(),
+        occurred_at,
+        source_ref: Some(format!("rule-decision:{decision_id}")),
+        correlation_id: Some(decision_id.to_owned()),
+        causation_id: Some(format!("health-record:{record_id}:{input_revision}")),
+        consent_version: None,
+        rule_version: Some(rule_version.to_owned()),
+        payload: json!({
+            "rule_id":rule_id,
+            "model_sha256":model_sha256.to_ascii_lowercase(),
+            "engine_version":engine_version,
+            "input_record_ref":format!("health-record:{record_id}"),
+            "input_revision":input_revision,
+            "input_sha256":input_sha256.to_ascii_lowercase(),
+            "result":result,
+        }),
+    };
+    append(tx, subject_id, &event, None).await
 }
 
 /// Append with optional optimistic sequence check and per-subject row locking.

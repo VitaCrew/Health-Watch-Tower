@@ -56,6 +56,7 @@ pub mod followups {
         pub run_id: String,
         pub task_key: String,
         pub assignee_id: Option<String>,
+        pub deadline_at: Option<chrono::DateTime<chrono::Utc>>,
     }
 
     impl WorkflowExecutionRef {

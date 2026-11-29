@@ -1574,10 +1574,12 @@ pub(crate) async fn upsert_records(
             .iter()
             .filter_map(|point| point["sample_key"].as_str().map(str::to_owned))
             .collect();
+        tx.execute("DELETE FROM avatar_hsm.heart_rate_sample s USING jsonb_to_recordset($5) p(sample_key text,sampled_at timestamptz) WHERE s.subject_id=$1 AND s.provider=$2 AND s.source=$3 AND s.source_id=$4 AND s.sample_key=p.sample_key AND s.sampled_at IS DISTINCT FROM p.sampled_at",
+            &[&subject,&provider,&source,&source_id,&json!(normalized)]).await?;
         tx.execute("INSERT INTO avatar_hsm.heart_rate_sample(subject_id,provider,source,source_id,sample_key,sampled_at,bpm)
                     SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.bpm FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,bpm smallint)
-                    ON CONFLICT(subject_id,provider,source,source_id,sample_key) DO UPDATE SET sampled_at=excluded.sampled_at,bpm=excluded.bpm
-                    WHERE (avatar_hsm.heart_rate_sample.sampled_at,avatar_hsm.heart_rate_sample.bpm) IS DISTINCT FROM (excluded.sampled_at,excluded.bpm)",
+                    ON CONFLICT DO UPDATE SET bpm=excluded.bpm
+                    WHERE avatar_hsm.heart_rate_sample.bpm IS DISTINCT FROM excluded.bpm",
             &[&subject,&provider,&source,&source_id,&json!(normalized)]).await?;
         tx.execute("DELETE FROM avatar_hsm.heart_rate_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND NOT(sample_key=ANY($5))",
             &[&subject,&provider,&source,&source_id,&keys]).await?;
@@ -1650,10 +1652,12 @@ async fn sync_hrv_record(
         .iter()
         .filter_map(|point| point["sample_key"].as_str().map(str::to_owned))
         .collect();
+    tx.execute("DELETE FROM avatar_hsm.hrv_sample s USING jsonb_to_recordset($5) p(sample_key text,sampled_at timestamptz) WHERE s.subject_id=$1 AND s.provider=$2 AND s.source=$3 AND s.source_id=$4 AND s.sample_key=p.sample_key AND s.sampled_at IS DISTINCT FROM p.sampled_at",
+        &[&subject,&provider,&source,&source_id,&json!(normalized)]).await?;
     tx.execute("INSERT INTO avatar_hsm.hrv_sample(subject_id,provider,source,source_id,sample_key,sampled_at,value_ms,metric)
                 SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.value_ms,p.metric FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,value_ms numeric,metric text)
-                ON CONFLICT(subject_id,provider,source,source_id,sample_key) DO UPDATE SET sampled_at=excluded.sampled_at,value_ms=excluded.value_ms,metric=excluded.metric
-                WHERE (avatar_hsm.hrv_sample.sampled_at,avatar_hsm.hrv_sample.value_ms,avatar_hsm.hrv_sample.metric) IS DISTINCT FROM (excluded.sampled_at,excluded.value_ms,excluded.metric)",
+                ON CONFLICT DO UPDATE SET value_ms=excluded.value_ms,metric=excluded.metric
+                WHERE (avatar_hsm.hrv_sample.value_ms,avatar_hsm.hrv_sample.metric) IS DISTINCT FROM (excluded.value_ms,excluded.metric)",
         &[&subject,&provider,&source,&source_id,&json!(normalized)]).await?;
     tx.execute("DELETE FROM avatar_hsm.hrv_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND NOT(sample_key=ANY($5))",
         &[&subject,&provider,&source,&source_id,&keys]).await?;

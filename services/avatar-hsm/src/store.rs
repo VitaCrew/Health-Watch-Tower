@@ -16,13 +16,15 @@ pub struct CloudSyncReceipt {
     pub observed_at_unix: i64,
 }
 
-/// Resolve a durable HSM-owned record reference for a single subject without
-/// returning its health payload to Watch Tower.
+/// Resolve a durable HSM or common-record reference without returning its
+/// health payload to the Watch Tower routing layer.
 pub async fn record_exists(db: &Client, subject_id: &str, record_id: &str) -> Result<bool> {
     let row = db
         .query_one(
             "SELECT EXISTS (
                 SELECT 1 FROM avatar_hsm.dose WHERE subject_id=$1 AND id=$2
+                UNION ALL SELECT 1 FROM watch_tower.personal_health_record
+                  WHERE subject_id=$1 AND id=$2 AND deleted_at IS NULL
                 UNION ALL SELECT 1 FROM avatar_hsm.sleep_session WHERE subject_id=$1 AND id=$2
                 UNION ALL SELECT 1 FROM avatar_hsm.diary_entry WHERE subject_id=$1 AND id=$2 AND deleted_at IS NULL
                 UNION ALL SELECT 1 FROM avatar_hsm.acute_decision WHERE subject_id=$1 AND event_id=$2
@@ -339,6 +341,23 @@ pub async fn connect(url: &str) -> Result<Pool> {
         (
             101,
             include_str!("../migrations/101-common-record-trigger-conflict.sql"),
+        ),
+        (
+            102,
+            include_str!("../migrations/102-wearable-series-reliability.sql"),
+        ),
+        (
+            103,
+            include_str!("../migrations/103-partition-wearable-series.sql"),
+        ),
+        (104, include_str!("../migrations/104-subject-lifecycle.sql")),
+        (
+            105,
+            include_str!("../migrations/105-partition-retention-lookback.sql"),
+        ),
+        (
+            106,
+            include_str!("../migrations/106-dirty-bucket-queue-index.sql"),
         ),
     ] {
         if known.contains(&version) {

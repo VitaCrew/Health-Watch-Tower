@@ -82,20 +82,22 @@ flowchart TD
     Access -->|"검토 요청 등록"| Followup["후속 업무와 담당자 배정"]
     Devices["기기 · 클라우드"] --> Collect["웨어러블 수집 · 정규화"]
 
-    subgraph DB["Watch Tower PostgreSQL · 배포당 1개"]
+    subgraph DB["DB"]
         PlanData[("Plan · 계획")]
         Original[("Record · 개인 건강 이벤트<br/>personal_health_record")]
+        Canonical[("교차 제공자 대표 기록 조회<br/>운동·수면 유형 · 시작·종료 시각 일치")]
         Revision[("기록 변경 이력")]
         StateEvent[("이벤트 저널 · 전달 대기열")]
         RuleData[("규칙 버전 · 평가 이력")]
         Wearable[("웨어러블 세션·제공자 요약<br/>wearable_record · 상세")]
-        Series[("전용 고빈도 시계열 원본<br/>heart_rate_sample · hrv_sample · gps_point")]
+        Series[("월 파티션 시계열 원본<br/>heart_rate_sample · hrv_sample · gps_point")]
         Summary[("시간 구간별 집계<br/>wearable_series_summary · revision")]
     end
 
     Timetable -->|"계획 조회·등록·변경"| PlanData
     PlanData ---|"계획 ID · 버전"| Original
     Timetable -->|"기록 조회·저장·정정·삭제"| Original
+    Original -->|"중복 대표 행 선택, 출처 보존"| Canonical
     Timetable -->|"버전과 삭제 여부 보관"| Revision
     Timetable -->|"같은 트랜잭션에서 변경 이벤트 기록"| StateEvent
     StateEvent -->|"상태 이벤트 적용 · 전달 재시도"| HSM["HSM · 개인 건강 상태 갱신"]
@@ -106,7 +108,8 @@ flowchart TD
     Wearable -->|"수면·운동 세션 상세"| Timetable
 
     Collect -->|"고빈도 표본 정규화·분리 저장"| Series
-    Series -->|"늦은 수집·정정·삭제 시 해당 구간 재집계"| Summary
+    Series -->|"dirty bucket 큐로 변경 합치기"| Summary
+    Summary -->|"버킷별 재집계 · 단조 revision"| StateEvent
     Summary -->|"기간 요약 조회"| Timetable
     Summary -->|"멱등 요약 변경 outbox"| StateEvent
     Access -->|"동의 확인 후 지정 구간 상세 조회"| Series
@@ -119,7 +122,7 @@ flowchart TD
     RuleData -.->|"평가에서 생성한 검토 요청"| Followup
 ```
 
-AI Agent는 기존 Workflow로 결과를 확정하고 MCP를 통해 Health Watch Tower에 기록합니다. Watch Tower는 개인 건강 기록·수정 이력·시계열 표본·집계·HSM 이벤트를 자체 PostgreSQL에 저장합니다. 기록 쓰기는 멱등 키로 같은 Workflow 실행의 재호출을 중복 저장하지 않습니다. AI Agent 쪽 별도 전달 대기열과 재조정 배치는 현재 구현에 포함되지 않습니다.
+AI Agent는 기존 Workflow로 결과를 확정하고 MCP를 통해 Health Watch Tower에 기록합니다. Watch Tower는 개인 건강 기록·수정 이력·시계열 표본·집계·HSM 이벤트를 자체 PostgreSQL에 저장합니다. 기록 쓰기는 멱등 키로 같은 Workflow 실행의 재호출을 중복 저장하지 않습니다. Watch Tower는 검토 요청의 전달 대기, Workflow가 전달한 업무 기한, 실행 heartbeat timeout을 감시하고 미전달·기한 초과·실행 중단 참조를 MCP로 노출합니다. 실행 중인 AI Agent는 설정된 timeout보다 자주 `heartbeat_followup_workflow`를 호출해야 합니다. 기본 timeout은 5분이며 `watch_tower.workflow_delivery_policy`에서 1분~1시간 범위로 조정합니다. 원본 기록이 정정되면 이전 revision에 연결된 후속 Workflow를 취소 상태로 만들고 `get_followup_delivery_alerts`에서 AI Agent에 전달합니다. AI Agent는 실제 실행을 멈추고 부수효과를 확인해 `ack_followup_cancellation`으로 결과를 남기며, 보상이 필요한 요청은 완료될 때까지 알림에 남습니다. Heartbeat 경보는 실행이 살아 있지 않음을 나타내며 사람의 응답 기한을 연장하거나 변경하지 않습니다.
 
 **Timetable**은 날짜별 계획과 실제 기록을 함께 조회하고 관리하는 공통 MCP 모듈입니다. `get_personal_health_timeline`이 계획과 기록을 한 흐름으로 읽고, `timetable_write`가 계획 변경과 기록 입력·정정·삭제를 받습니다. 기록은 저장 전에 계획 ID와 버전을 확인해 연결하며, 각 기록 유형의 세부 검증·저장은 소유 모듈에 위임합니다.
 
@@ -135,28 +138,58 @@ AI Agent는 기존 Workflow로 결과를 확정하고 MCP를 통해 Health Watch
 
 식사·복약 결과·운동 실적과 수면·운동 세션은 발생 시각이나 시작·종료 시각을 가진 공통 개인 건강 이벤트로 조회합니다. `avatar_hsm.wearable_record`는 제공자별 웨어러블 세션과 요약을 유지하고, 고빈도 표본은 아래 전용 테이블에 둡니다. Timetable은 건강 이벤트·세션·시계열 구간 요약을 함께 조회합니다.
 
-심박 표본, 타임스탬프가 있는 정규화 HRV 표본, GPS 좌표는 같은 PostgreSQL의 `avatar_hsm.heart_rate_sample`, `avatar_hsm.hrv_sample`, `avatar_hsm.gps_point` 전용 테이블에 저장합니다. 제공자·출처·원본 식별자를 유지하며, 기존 웨어러블 세션 행은 세션 메타데이터와 제공자 상세의 원본으로 남습니다. 현재 기본 보존 기간은 심박 90일, HRV 365일, GPS 30일이며 HSM worker가 주기적으로 만료 표본을 삭제합니다. 값은 `avatar_hsm.wearable_series_retention`에서 유형별로 조정합니다.
+심박 표본, 타임스탬프가 있는 정규화 HRV 표본, GPS 좌표는 같은 PostgreSQL의 `avatar_hsm.heart_rate_sample`, `avatar_hsm.hrv_sample`, `avatar_hsm.gps_point` 월별 RANGE 파티션에 저장합니다. 제공자·출처·원본 식별자를 유지하며, 기존 웨어러블 세션 행은 세션 메타데이터와 제공자 상세의 원본으로 남습니다. 현재 기본 보존 기간은 심박 90일, HRV 365일, GPS 30일입니다. 기존 설치의 초기 전환은 원본 테이블을 계속 서비스하면서 원본 변경을 새 파티션 테이블에 복제하고, HSM worker가 유형별 1,000행씩 반복 백필합니다. 데이터가 따라잡히면 worker가 짧은 `ACCESS EXCLUSIVE NOWAIT` 이름 교체를 시도하고, 읽기·쓰기 중이면 다음 주기에 재시도합니다. 전환 중에는 기존 테이블을 계속 사용합니다. 백필은 유효 보존기간 안의 표본만 옮기며, 만료된 행은 설정된 보존 정책대로 정리합니다. 전환 후 HSM worker는 UTC 기준 보존기간 시작 월부터 미래 25개월까지 파티션을 유지하고, 보존기간이 지난 완전한 월 파티션은 제거합니다. 해당 월의 자료가 이미 DEFAULT 파티션에 있으면 새 파티션 생성을 건너뛰고 기존 행은 그대로 조회되며 보존 만료 후 최대 2,000개씩 정리합니다. 1일을 초과한 미래 표본 시각은 거부해 DEFAULT에 장기 미래 데이터가 쌓이고 이후 파티션 생성이 막히는 것을 예방합니다. 값은 `avatar_hsm.wearable_series_retention`에서 유형별로 조정합니다.
 
-기존 심박 envelope의 원본 표본은 전용 테이블로 옮긴 뒤 `wearable_record.payload`에서 제거합니다. Samsung/Health Connect/HealthKit, Apple Health export, Google Health route의 GPS도 전용 표본 테이블에 동기화됩니다. 표본 upsert·정정·삭제 때 해당 5분(심박·GPS) 또는 1시간(HRV) bucket을 다시 계산하며, GPS 거리는 인접 좌표로 계산합니다. 집계 revision과 HSM outbox는 같은 PostgreSQL 트랜잭션에서 갱신됩니다. HSM worker는 outbox를 bucket별 현재 상태 projection과 상태 저널에 멱등 적용하고, 재시작 후 미전달 항목을 이어 처리합니다.
+기존 심박 envelope의 원본 표본은 전용 테이블로 옮긴 뒤 `wearable_record.payload`에서 제거합니다. Samsung/Health Connect/HealthKit, Apple Health export, Google Health, FIT 및 Garmin 상세 경로도 전용 저장소와 연결해 보존기간이 끝난 원본 경로를 정리합니다. 심박·HRV 정규화 표본은 각자의 90일·365일 보존기간을 따릅니다. 표본 변경은 dirty bucket에 합쳐지고 HSM worker가 500개씩 최대 10회(한 주기 최대 5,000개) 재계산해 대량 가져오기에서 행마다 같은 집계를 반복하지 않습니다. 각 배치는 별도 DB 호출로 끝나며 5분(심박·GPS) 또는 1시간(HRV) 단위 집계 revision과 HSM outbox는 같은 트랜잭션에서 갱신됩니다. 대기열은 `queued_at` 인덱스로 오래된 항목부터 처리하며, 5,000개 이상이거나 가장 오래된 항목이 5분 이상 대기하면 HSM worker가 경고 로그를 남깁니다. GPS 거리는 첫 좌표를 제외하고, 정확도가 있을 때 최대 50m, 점 간격 최대 120초, 이동량은 5m 또는 두 점 정확도 합보다 커야 하며, 최대 속도는 15m/s로 제한합니다. 정확도 정보가 없는 구간에는 정확도 필터를 적용할 수 없고 나머지 필터만 적용합니다. HSM worker는 outbox를 bucket별 현재 상태 projection과 상태 저널에 멱등 적용하고, 재시작 후 미전달 항목을 이어 처리합니다. Bucket revision은 삭제·재삽입 뒤에도 단조 증가하며 이벤트 키에 subject ID를 포함합니다.
+
+Timetable은 운동·수면 기록 중 유형과 시작·종료 시각이 정확히 같은 행을 원본 ID가 달라도 한 그룹으로 묶습니다. 대표 행은 `watch_tower.record_source_priority`의 공급자 우선순위로 선택하고 `also_reported_by`와 `also_reported_source_record_ids`에 모든 출처 ID를 남깁니다. 우선순위는 `set-record-source-priority` 운영자 CLI로 바꾸며 변경 행위자와 이전·새 우선순위가 append-only 감사 테이블에 기록됩니다. 시간 구간이 겹치지만 정확히 같지 않은 운동·수면은 최대 5개 후보와 겹친 초·짧은 구간 대비 비율을 노출합니다. 담당자가 `review_record_overlap` MCP 쓰기로 `duplicate` 또는 `distinct`를 판정하면 두 기록 ID와 revision, 검토자, 시각이 `watch_tower.record_overlap_review`에 append-only로 저장됩니다. `duplicate`는 선택된 대표 기록에 검토된 원본으로 표시하고 중복 후보 행은 Timetable에서 접습니다. `distinct`는 둘 다 계속 표시하지만 재검토 후보에서 제외합니다. 어느 기록이 정정되면 이전 revision에 매인 결정은 더 이상 적용되지 않고 새 후보 검토가 필요합니다. 자동 시간 근접 병합은 하지 않습니다.
 
 `get_personal_health_timeline`은 기간별 집계를 공통 타임라인에 포함합니다. MCP `wearable_series`는 최대 7일 구간의 집계와 세션을 지정한 원본 표본 페이지를 제공하며, 기기 연결·해당 데이터 grant와 Google 위치 동의를 확인합니다. 기존 FIT의 타임스탬프 없는 RR 간격은 기존 FIT 상세 원본으로 조회합니다. 시계열 HRV 표본에는 실제 타임스탬프가 있는 정규화 입력만 저장합니다.
 
 ### 규칙 관리와 평가
 
-앞으로는 검증을 마친 건강 기록을 미리 정한 기준에 따라 살펴봅니다. 그 결과를 개인 건강 상태에 반영하고, 추가 확인이 필요하면 담당자 검토로 연결합니다.
+규칙은 ZEN decision model의 불변 버전으로 저장합니다. `stage-rule`은 검증된 후보를 draft로 저장하고, `simulate-rule`은 후보와 운영 버전을 입력 스냅샷으로 각각 시험합니다. `publish-rule`은 이전 활성 버전을 retired 처리하고 새 버전을 활성화합니다. 운영자는 MCP 서버 호스트의 로컬 CLI로만 배포하며 MCP 클라이언트가 임의로 운영 규칙을 바꾸지는 않습니다.
 
 | 단계 | 작동 방식 |
 | --- | --- |
-| 규칙 배포 | 같은 입력으로 후보 규칙과 운영 규칙을 비교한 뒤 승인된 버전을 활성화합니다. 롤백할 때는 보관한 이전 버전을 다시 활성화합니다. |
-| 운영 판정 | 평가를 시작할 때 규칙 버전과 입력 기록의 버전을 고정합니다. 판정 ID와 이유, 상태 이벤트, 검토 전달을 위한 outbox 항목을 PostgreSQL의 한 트랜잭션에 저장합니다. 같은 이벤트를 재시도하면 기존 판정 ID를 사용합니다. |
-| 상태 갱신과 후속 확인 | 커밋된 상태 이벤트를 HSM에 반영합니다. 검토가 필요한 건은 같은 판정에서 중복 업무가 생기지 않도록 등록하고, 전달 직전에 동의와 권한을 확인합니다. 후속 확인은 AI의 Workflow에서 실행합니다. |
-| 과거 재현과 후보 시험 | 당시 입력·기준 시각·엔진 빌드·규칙 버전으로 판정을 재현하거나, 같은 입력으로 후보 버전의 결과와 이유를 비교합니다. 두 평가 모두 운영 흐름과 격리된 환경에서 실행합니다. HSM 상태를 재구성할 때는 이미 저장한 상태 이벤트를 사용합니다. |
+| 규칙 배포 | `stage-rule`로 draft를 등록하고 입력 샘플로 시험한 뒤 `publish-rule`로 활성화합니다. 활성화와 이전 버전 retired 처리는 한 DB 트랜잭션입니다. 공개된 버전은 편집하거나 재활성화하지 않고 새 버전을 배포합니다. |
+| 운영 판정 | 개인 건강 기록 revision 트리거가 활성 규칙 평가를 durable queue에 넣습니다. worker는 불변 revision snapshot과 고정된 규칙 버전으로 평가하고, 결정 ID·입력 hash·결과·HSM 이벤트·queue 완료를 같은 PostgreSQL 트랜잭션에서 기록합니다. 네 worker가 `SKIP LOCKED`로 작업을 나누고 재시도는 결정 ID가 같아 중복 HSM 이벤트를 만들지 않습니다. 실패·장기대기·만료 lease는 `get_followup_delivery_alerts`에 별도 규칙 평가 경보로 노출됩니다. |
+| 정정과 상태 갱신 | 새 revision은 미처리 이전 평가를 supersede하고 현재 활성 규칙의 새 평가를 큐에 넣습니다. 같은 rule ID의 새 버전 판정은 이전 버전의 활성 판정을 `superseded`로 바꾸고, 검토 의도가 바뀌면 기존 Workflow 취소 요청과 새 revision/규칙 버전 연결을 기록합니다. 같은 검토 의도면 기존 Workflow를 중복 생성하지 않고 새 판정에 연결합니다. 늦게 도착한 과거 revision 판정은 활성 상태가 되지 않습니다. `replay-rule-decision`은 과거 snapshot과 당시 버전으로 재현만 하며 운영 side effect는 실행하지 않습니다. |
+| 후보 시험과 안전 경계 | `simulate-rule`은 저장된 draft/active/retired 버전으로 주어진 입력을 평가하고 HSM이나 Workflow를 변경하지 않습니다. 판정 결과는 자동 진단이나 치료 지시가 아닙니다. 유효한 `follow_up`(reason_code, role, urgency)은 판정과 같은 트랜잭션에 Workflow 전달 대기로 기록합니다. AI Agent가 실제 Workflow로 전달하기 직전에 OpenFGA 관계와 identity mapping을 다시 확인합니다. 권한 있는 담당자가 없으면 pending 요청을 전달 경보에 남깁니다. |
+
+운영자 CLI는 Watch Tower 호스트에서 `AVATAR_HSM_DATABASE_URL`을 설정하고 JSON을 stdin으로 전달합니다. 규칙 배포는 `stage-rule`/`publish-rule`을 사용합니다. 기록 유형, ZEN `decision_model`, `actor`를 입력하며, 후보 평가는 `simulate-rule`, 저장된 기록 재현은 `replay-rule-decision`을 사용합니다. 대표 출처 우선순위 변경은 `set-record-source-priority`에 `{"source_prefix":"garmin","priority":20,"actor_identity":"operator-id"}`를 전달합니다. 같은 우선순위를 다시 지정하면 변경 없이 반환합니다. 변경 이력은 `watch_tower.record_source_priority_audit`에 남습니다. Timetable의 시간 구간 겹침 검토는 `review_record_overlap`으로 idempotency key, 두 record ID/revision과 `duplicate` 또는 `distinct`를 제출합니다. 쓰기 정책·동의·OpenFGA 관계와 MCP 감사 로그를 통과하며, 같은 key 재시도는 한 번만 기록되고 새 key로 남긴 최신 결정이 이전 결정을 대체합니다.
 
 ## 데이터와 권한
 
 - AI는 사용자가 허용한 범위에서 기록을 읽거나 남길 수 있습니다.
 - AI가 제출한 검토 요청은 저장된 기록에 연결되며, Health Watch Tower는 현재 권한을 확인해 담당자를 배정합니다.
 - 동의를 철회하면 해당 범위에서 AI가 새로 요청하는 접근이 차단됩니다. [AI 접근 권한과 동의 철회](example/ai-access-and-consent.md)
+- [아키텍처 평가 개선 현황](docs/assessment-remediation.md)에서 반영된 항목과 남은 기술 게이트를 확인할 수 있습니다.
+- subject 및 단일 건강 기록 파기와 백업 복원 후 재파기 절차는 [개인정보 파기·복원 runbook](docs/privacy-erasure-and-backup-restore.md)을 따릅니다. subject·record hash tombstone manifest는 별도 암호화 저장소에 보관하고, 복구 후 MCP를 열기 전에 재적용합니다.
+- 일반 기록 정정·삭제는 revision 이력을 보존하는 논리 삭제입니다. 별도의 `erase-subject` 운영 명령은 Health Watch Tower DB와 OpenFGA 관계를 물리 파기합니다. 외부 웨어러블 제공자, AI Agent Workflow 복사본, DB 백업 파기는 각 시스템의 절차가 필요합니다.
+- HSM 재생은 수정된 원본 사실과 인과관계가 연결된 판정 이벤트로 현재 상태 projection을 다시 만듭니다. 판정에는 입력 기록·revision·hash와 rule version이 붙고, 기록이 정정되거나 늦은 과거 revision 판정이 도착하면 projection에서 `superseded` 처리됩니다. rule worker는 정정된 현재 revision을 자동 평가하지만 이미 취소 요청된 외부 Workflow를 새 판정에서 자동 재배정하지는 않습니다. 상세 경계는 [아키텍처 평가 개선 현황](docs/assessment-remediation.md)을 따릅니다.
+
+### 개인 기록 물리 파기
+
+보존 의무가 없고 삭제 요청이 확인된 공통 개인 기록은 운영자가 `erase-personal-record` 명령으로 파기할 수 있습니다. 운동·식사·복약·수면·수분·근력 기록을 지원하며, 운동을 파기하면 Fitness 세트와 계획 연결도 공통 기록의 FK cascade로 함께 삭제합니다. 연결된 AI Agent Workflow가 있으면 요청 즉시 해당 개인의 일반 MCP 건강 조회·기록 변경을 일시 차단하고 대기 중 규칙 평가를 중단합니다. 취소·보상 확인 도구만 hold 중에도 사용할 수 있습니다. 모든 Workflow가 중지·정리됐다는 ACK를 받을 때까지 명령은 `erased:false`를 반환하며 원본 삭제를 보류합니다. ACK 후 같은 명령을 다시 실행하면 revision snapshot, HSM 규칙 판정, Fitness 연결도 파기하고 저널을 재생합니다. 웨어러블 원본과 FHIR 진료 원본은 소유 모듈의 파기 절차를 사용합니다. `watch_tower.record_retention_hold`에 유효한 법적·운영 보존 근거가 있으면 파기를 거부합니다. 명령 자체는 Watch Tower 감사 로그에 행위자와 subject를 남깁니다.
+
+```powershell
+@'
+{"subject_id":"SUBJECT_ID","record_id":"RECORD_ID","actor_identity":"OPERATOR_ID","confirmation":"ERASE SUBJECT_ID/RECORD_ID"}
+'@ | cargo run --manifest-path services/watch-tower-api/Cargo.toml -- erase-personal-record
+```
+
+계정 전체의 Watch Tower 내부 파기는 `erase-subject`로 요청합니다. 이 경로는 활성 보존 hold가 없는지 검사한 다음 subject 상태를 `active → erasing`으로 전환하고, subject ID의 SHA-256 tombstone을 먼저 커밋합니다. 이 동안 기존 MCP identity 해석·담당자 매핑·역할 부여·계정 재연결은 차단됩니다. tombstone은 재시도 가능한 파기 상태를 유지하고 동일 subject ID가 새 계정으로 다시 생성되는 일을 막습니다. 그 뒤 OpenFGA에서 해당 개인 객체와 연동 identity가 가진 관계 tuple을 제거합니다. 검토 Workflow가 대기·실행 중이거나 이미 끝났으면 그 취소와 보상/데이터 제거 ACK를 기다린 뒤 실제 DB 파기를 수행합니다. 첫 실행이 `erased:false`와 `awaiting_workflow_cancellation:true`를 반환하면 AI Agent가 `get_followup_delivery_alerts`를 조회하고 실행을 중단하며, 기록 파기 사유이면 Workflow 저장 데이터에서 해당 기록도 제거한 뒤 `ack_followup_cancellation`을 호출해야 합니다. 보상이 필요하면 완료 후 `compensation_completed`로 ACK합니다. 모든 ACK가 끝난 뒤 같은 `erase-subject` 입력을 다시 실행합니다. 그 다음 HSM·공통 기록·FHIR·웨어러블·후속 업무·Fitness 소유 스키마의 subject 행을 FK 자식부터 삭제합니다. Fitness의 owner ID는 identity link와 건강 기록 provenance에서 해석하며, 다른 subject와 공유된 owner ID가 발견되면 파기를 거부합니다. 감사 행은 subject 연결자를 비우고 최소 행위 기록만 남깁니다. OpenFGA 또는 DB 작업이 실패해도 `erasing` 상태와 해시 tombstone이 남으므로 같은 요청으로 재시도할 수 있습니다. 외부 tuple을 먼저 차단하므로 실패 중 접근은 제한된 상태로 남습니다.
+
+백업 복원 뒤의 재파기는 [개인정보 파기·복원 runbook](docs/privacy-erasure-and-backup-restore.md)에 따라 `export-erasure-manifest`와 `reapply-erasure-manifest`를 사용합니다. manifest는 별도 저장해야 합니다.
+
+```powershell
+@'
+{"subject_id":"SUBJECT_ID","actor_identity":"OPERATOR_ID","confirmation":"ERASE SUBJECT/SUBJECT_ID"}
+'@ | cargo run --manifest-path services/watch-tower-api/Cargo.toml -- erase-subject
+```
+
+이 명령은 Watch Tower가 직접 소유한 PostgreSQL 데이터와 OpenFGA 관계까지만 파기합니다. 외부 웨어러블 제공자 데이터, 이미 복사된 AI Agent Workflow 데이터, PostgreSQL 백업은 각 외부 시스템의 파기·보존 절차가 별도로 필요합니다. 보존 예외와 파기 범위는 데이터 처리 목적 및 적용 법령에 따라 운영 정책으로 확정해야 합니다. 개인정보보호법 제21조는 불필요해진 개인정보의 파기와 법령상 보존 예외를, 위치정보법 제23조는 개인위치정보 파기를 별도로 규정합니다. [개인정보보호법 제21조](https://www.law.go.kr/lsLinkCommonInfo.do?lsJoLnkSeq=1029331499) · [위치정보법 제23조](https://law.go.kr/lsLinkCommonInfo.do?chrClsCd=010202&lsJoLnkSeq=1029559963)
 
 ## 데이터 카탈로그
 

@@ -268,6 +268,7 @@ impl FitnessStore {
             run_id: request.workflow_run_id.clone(),
             task_key: "confirmed-record:fitness-workout".to_owned(),
             assignee_id: None,
+            deadline_at: None,
         };
         if !workflow_ref.is_valid() {
             bail!("confirmed workout requires a valid OpenHuman Workflow execution reference");

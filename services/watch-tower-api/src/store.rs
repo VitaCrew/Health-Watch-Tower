@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use base64::Engine;
+use chrono::{DateTime, Utc};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::future::Future;
 use tokio_postgres::NoTls;
 use watch_tower_core::{
@@ -77,13 +78,164 @@ pub async fn connect(url: &str) -> Result<Pool> {
     tx.batch_execute(include_str!("../migrations/015-clinical-fhir-records.sql"))
         .await
         .context("adding Watch Tower clinical FHIR records and HSM outbox")?;
+    tx.batch_execute(include_str!(
+        "../migrations/016-followup-delivery-monitor.sql"
+    ))
+    .await
+    .context("adding Workflow deadline delivery monitoring")?;
+    tx.batch_execute(include_str!("../migrations/017-record-retention-holds.sql"))
+        .await
+        .context("adding explicit record retention holds")?;
+    tx.batch_execute(include_str!(
+        "../migrations/018-canonical-timetable-records.sql"
+    ))
+    .await
+    .context("adding conservative canonical Timetable selection")?;
+    tx.batch_execute(include_str!("../migrations/019-followup-supersession.sql"))
+        .await
+        .context("adding record-correction Workflow cancellation tracking")?;
+    tx.batch_execute(include_str!("../migrations/020-followup-heartbeats.sql"))
+        .await
+        .context("adding AI Agent Workflow liveness monitoring")?;
+    tx.batch_execute(include_str!(
+        "../migrations/021-versioned-rule-evaluation.sql"
+    ))
+    .await
+    .context("adding versioned rule releases and replayable evaluation queue")?;
+    tx.batch_execute(include_str!(
+        "../migrations/022-record-source-priority-audit.sql"
+    ))
+    .await
+    .context("adding audited record source priority changes")?;
+    tx.batch_execute(include_str!(
+        "../migrations/023-personal-record-erasure-hold.sql"
+    ))
+    .await
+    .context("adding pending personal-record erasure access holds")?;
+    tx.batch_execute(include_str!("../migrations/024-record-overlap-review.sql"))
+        .await
+        .context("adding revision-bound record overlap reviews")?;
     tx.execute(
-        "INSERT INTO watch_tower.schema_migration(version) VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11), (12), (13), (14), (15) ON CONFLICT DO NOTHING",
+        "INSERT INTO watch_tower.schema_migration(version) VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11), (12), (13), (14), (15), (16), (17), (18), (19), (20), (21), (22), (23), (24) ON CONFLICT DO NOTHING",
         &[],
     )
     .await?;
     tx.commit().await?;
     Ok(pool)
+}
+
+pub async fn subject_has_pending_record_erasure(pool: &Pool, subject_id: &str) -> Result<bool> {
+    let row = pool
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM watch_tower.personal_health_record
+              WHERE subject_id=$1 AND erasure_requested_at IS NOT NULL AND deleted_at IS NULL)",
+            &[&subject_id],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Persist a human adjudication only while both overlap candidates still have
+/// the revisions that were reviewed. A correction naturally invalidates the
+/// decision because timeline reads match both stored revisions.
+pub async fn review_record_overlap(
+    pool: &Pool,
+    subject_id: &str,
+    idempotency_key: &str,
+    canonical_id: &str,
+    canonical_revision: i64,
+    candidate_id: &str,
+    candidate_revision: i64,
+    decision: &str,
+    actor_identity: &str,
+) -> Result<Value> {
+    anyhow::ensure!(
+        !subject_id.trim().is_empty()
+            && !idempotency_key.trim().is_empty()
+            && idempotency_key.len() <= 160
+            && !canonical_id.trim().is_empty()
+            && !candidate_id.trim().is_empty()
+            && canonical_id != candidate_id
+            && canonical_revision > 0
+            && candidate_revision > 0
+            && matches!(decision, "duplicate" | "distinct")
+            && !actor_identity.trim().is_empty()
+            && actor_identity.len() <= 255,
+        "invalid overlap review"
+    );
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    let pair = tx
+        .query_opt(
+            "SELECT a.record_type,a.started_at,a.ended_at,
+                    b.record_type,b.started_at,b.ended_at
+               FROM watch_tower.personal_health_record a
+               JOIN watch_tower.personal_health_record b ON b.subject_id=a.subject_id
+              WHERE a.subject_id=$1 AND a.id=$2 AND b.id=$3
+                AND a.revision=$4 AND b.revision=$5
+                AND a.deleted_at IS NULL AND b.deleted_at IS NULL
+                AND a.erasure_requested_at IS NULL AND b.erasure_requested_at IS NULL
+              FOR SHARE OF a,b",
+            &[
+                &subject_id,
+                &canonical_id,
+                &candidate_id,
+                &canonical_revision,
+                &candidate_revision,
+            ],
+        )
+        .await?;
+    let Some(pair) = pair else {
+        anyhow::bail!("overlap review is stale or the records are unavailable");
+    };
+    let canonical_type: String = pair.get(0);
+    let canonical_start: Option<DateTime<Utc>> = pair.get(1);
+    let canonical_end: Option<DateTime<Utc>> = pair.get(2);
+    let candidate_type: String = pair.get(3);
+    let candidate_start: Option<DateTime<Utc>> = pair.get(4);
+    let candidate_end: Option<DateTime<Utc>> = pair.get(5);
+    anyhow::ensure!(
+        canonical_type == candidate_type
+            && matches!(canonical_type.as_str(), "exercise" | "sleep")
+            && canonical_start.is_some_and(|start| candidate_end.is_some_and(|end| start < end))
+            && candidate_start.is_some_and(|start| canonical_end.is_some_and(|end| start < end))
+            && (canonical_start, canonical_end) != (candidate_start, candidate_end),
+        "records are not a current approximate workout or sleep overlap"
+    );
+    let inserted = tx.execute(
+        "INSERT INTO watch_tower.record_overlap_review
+            (subject_id,idempotency_key,canonical_record_id,canonical_revision,candidate_record_id,candidate_revision,decision,actor_identity)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT(subject_id,idempotency_key) DO NOTHING",
+        &[&subject_id,&idempotency_key,&canonical_id,&canonical_revision,&candidate_id,&candidate_revision,&decision,&actor_identity],
+    ).await?;
+    if inserted == 0 {
+        let prior = tx
+            .query_one(
+                "SELECT canonical_record_id,canonical_revision,candidate_record_id,candidate_revision,decision,actor_identity
+                   FROM watch_tower.record_overlap_review WHERE subject_id=$1 AND idempotency_key=$2",
+                &[&subject_id,&idempotency_key],
+            )
+            .await?;
+        anyhow::ensure!(
+            prior.get::<_, String>(0) == canonical_id
+                && prior.get::<_, i64>(1) == canonical_revision
+                && prior.get::<_, String>(2) == candidate_id
+                && prior.get::<_, i64>(3) == candidate_revision
+                && prior.get::<_, String>(4) == decision
+                && prior.get::<_, String>(5) == actor_identity,
+            "overlap review idempotency key was reused for different input"
+        );
+    }
+    tx.commit().await?;
+    Ok(
+        json!({"reviewed":true,"subject_id":subject_id,"idempotency_key":idempotency_key,"canonical_record_id":canonical_id,
+        "canonical_revision":canonical_revision,"candidate_record_id":candidate_id,
+        "candidate_revision":candidate_revision,"decision":decision,"actor_identity":actor_identity,
+        "inserted":inserted==1}),
+    )
 }
 
 /// Serialize writes sharing an idempotency key, reject payload changes before
@@ -150,6 +302,24 @@ where
         result["status"] != "conflict",
         "domain adapter rejected a stale record revision"
     );
+    if envelope.revision > 1 {
+        tx.execute(
+            "UPDATE watch_tower.followup_request
+                SET superseded_by_revision=$4,cancellation_reason='record_corrected',
+                    cancellation_requested_at=COALESCE(cancellation_requested_at,now()),
+                    cancellation_acknowledged_at=CASE WHEN dispatch_state='pending'
+                        THEN COALESCE(cancellation_acknowledged_at,now()) ELSE cancellation_acknowledged_at END,
+                    cancellation_outcome=CASE WHEN dispatch_state='pending'
+                        THEN COALESCE(cancellation_outcome,'cancelled') ELSE cancellation_outcome END,
+                    dispatch_state=CASE WHEN dispatch_state IN ('pending','dispatching','dispatched','finished')
+                                        THEN 'cancelled' ELSE dispatch_state END,
+                    lease_owner=NULL,lease_until=NULL
+              WHERE subject_id=$1 AND adapter_id=$2 AND record_id=$3
+                AND record_revision<$4 AND dispatch_state<>'cancelled'
+                AND cancellation_requested_at IS NULL",
+            &[&envelope.subject_id,&envelope.adapter_id,&envelope.record_id,&envelope.revision],
+        ).await.context("marking older follow-up workflows superseded by record correction")?;
+    }
     if let Some(run_id) = envelope.run_id.as_deref() {
         let changed = tx
             .execute(
@@ -391,12 +561,11 @@ pub async fn claim_followups(pool: &Pool, worker_id: &str, limit: i64) -> Result
         "WITH picked AS (\
            SELECT id FROM watch_tower.followup_request \
            WHERE (dispatch_state = 'pending' OR (dispatch_state = 'dispatching' AND lease_until < now())) \
-             AND jsonb_array_length(assignees) > 0 \
            ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED\
          ) UPDATE watch_tower.followup_request f \
            SET dispatch_state = 'dispatching', lease_owner = $2, lease_until = now() + interval '5 minutes' \
            FROM picked WHERE f.id = picked.id \
-           RETURNING f.id, f.idempotency_key, f.subject_id, f.adapter_id, f.record_id, f.record_revision, f.reason_code, f.role, f.urgency, f.assignees",
+           RETURNING f.id, f.idempotency_key, f.subject_id, f.adapter_id, f.record_id, f.record_revision, f.reason_code, f.role, f.urgency, f.assignees, f.rule_decision_id, f.rule_id, f.rule_version",
         &[&limit.clamp(1, 100), &worker_id],
     ).await?;
     let results = rows
@@ -413,6 +582,9 @@ pub async fn claim_followups(pool: &Pool, worker_id: &str, limit: i64) -> Result
                 "role": row.get::<_, String>(7),
                 "urgency": row.get::<_, String>(8),
                 "assignees": row.get::<_, serde_json::Value>(9),
+                "rule_decision_id": row.get::<_, Option<String>>(10),
+                "rule_id": row.get::<_, Option<String>>(11),
+                "rule_version": row.get::<_, Option<String>>(12),
             })
         })
         .collect();
@@ -438,11 +610,35 @@ pub async fn bind_followup_workflow(
     let client = pool.get().await?;
     let updated = client.execute(
         "UPDATE watch_tower.followup_request SET dispatch_state='dispatched', lease_until=NULL, assigned_actor=$3, \
-         workflow_id=$4, workflow_run_id=$5, task_key=$6, dispatched_at=now() \
+         workflow_id=$4, workflow_run_id=$5, task_key=$6, dispatched_at=now(), workflow_deadline_at=$7, workflow_deadline_alerted_at=NULL, \
+         workflow_heartbeat_deadline_at=now()+(SELECT heartbeat_timeout FROM watch_tower.workflow_delivery_policy WHERE singleton),workflow_heartbeat_alerted_at=NULL \
          WHERE idempotency_key=$1 AND lease_owner=$2 AND dispatch_state='dispatching' AND lease_until > now()",
-        &[&idempotency_key, &worker_id, &workflow.assignee_id, &workflow.workflow_id, &workflow.run_id, &workflow.task_key],
+        &[&idempotency_key, &worker_id, &workflow.assignee_id, &workflow.workflow_id, &workflow.run_id, &workflow.task_key, &workflow.deadline_at],
     ).await?;
     Ok(updated == 1)
+}
+
+/// Refresh the liveness lease for a running AI Agent Workflow without changing
+/// its user-response deadline or recording its response.
+pub async fn heartbeat_followup_workflow(
+    pool: &Pool,
+    idempotency_key: &str,
+    workflow_run_id: &str,
+) -> Result<bool> {
+    let client = pool.get().await?;
+    Ok(client
+        .execute(
+            "UPDATE watch_tower.followup_request f
+                SET workflow_heartbeat_deadline_at=now()+p.heartbeat_timeout,
+                    workflow_heartbeat_alerted_at=NULL
+               FROM watch_tower.workflow_delivery_policy p
+              WHERE p.singleton AND f.idempotency_key=$1 AND f.workflow_run_id=$2
+                AND f.dispatch_state='dispatched' AND f.workflow_finished_at IS NULL
+                AND f.cancellation_requested_at IS NULL",
+            &[&idempotency_key, &workflow_run_id],
+        )
+        .await?
+        == 1)
 }
 
 /// Store only that OpenHuman observed a terminal Workflow run. The Workflow
@@ -464,6 +660,123 @@ pub async fn finish_followup_workflow(
     Ok(updated == 1)
 }
 
+pub async fn acknowledge_followup_cancellation(
+    pool: &Pool,
+    idempotency_key: &str,
+    workflow_run_id: Option<&str>,
+    outcome: &str,
+) -> Result<bool> {
+    anyhow::ensure!(
+        matches!(
+            outcome,
+            "cancelled"
+                | "completed_without_effect"
+                | "compensation_required"
+                | "compensation_completed"
+        ),
+        "unsupported follow-up cancellation outcome"
+    );
+    let client = pool.get().await?;
+    let updated = if let Some(run_id) = workflow_run_id {
+        client.execute(
+            "UPDATE watch_tower.followup_request
+                SET cancellation_acknowledged_at=COALESCE(cancellation_acknowledged_at,now()),cancellation_outcome=$3
+              WHERE idempotency_key=$1 AND workflow_run_id=$2 AND dispatch_state='cancelled'
+                AND cancellation_requested_at IS NOT NULL",
+            &[&idempotency_key,&run_id,&outcome],
+        ).await?
+    } else {
+        client.execute(
+            "UPDATE watch_tower.followup_request
+                SET cancellation_acknowledged_at=COALESCE(cancellation_acknowledged_at,now()),cancellation_outcome=$2
+              WHERE idempotency_key=$1 AND workflow_run_id IS NULL AND dispatch_state='cancelled'
+                AND cancellation_requested_at IS NOT NULL",
+            &[&idempotency_key,&outcome],
+        ).await?
+    };
+    Ok(updated == 1)
+}
+
+pub async fn monitor_followup_deadlines(pool: &Pool) -> Result<u64> {
+    let client = pool.get().await?;
+    let deadlines = client
+        .execute(
+            "UPDATE watch_tower.followup_request
+            SET workflow_deadline_alerted_at=now()
+          WHERE dispatch_state='dispatched' AND workflow_finished_at IS NULL
+            AND workflow_deadline_at <= now() AND workflow_deadline_alerted_at IS NULL",
+            &[],
+        )
+        .await?;
+    let heartbeats = client
+        .execute(
+            "UPDATE watch_tower.followup_request
+            SET workflow_heartbeat_alerted_at=now()
+          WHERE dispatch_state='dispatched' AND workflow_finished_at IS NULL
+            AND workflow_heartbeat_deadline_at <= now()
+            AND workflow_heartbeat_alerted_at IS NULL
+            AND cancellation_requested_at IS NULL",
+            &[],
+        )
+        .await?;
+    Ok(deadlines + heartbeats)
+}
+
+pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
+    let client = pool.get().await?;
+    let rows = client.query(
+        "SELECT idempotency_key,subject_id,record_id,record_revision,role,urgency,dispatch_state,
+                workflow_id,workflow_run_id,workflow_deadline_at,workflow_deadline_alerted_at,created_at,
+                superseded_by_revision,cancellation_requested_at,cancellation_acknowledged_at,cancellation_outcome,
+                cancellation_reason,workflow_heartbeat_deadline_at,workflow_heartbeat_alerted_at,
+                rule_decision_id,rule_id,rule_version
+           FROM watch_tower.followup_request
+          WHERE (dispatch_state='pending' AND created_at < now()-interval '5 minutes')
+             OR (dispatch_state='dispatched' AND workflow_finished_at IS NULL
+                 AND workflow_deadline_at <= now())
+             OR (dispatch_state='dispatched' AND workflow_finished_at IS NULL
+                 AND workflow_heartbeat_deadline_at <= now())
+             OR (cancellation_requested_at IS NOT NULL
+                 AND (cancellation_acknowledged_at IS NULL OR cancellation_outcome='compensation_required'))
+          ORDER BY coalesce(workflow_deadline_at,created_at),id LIMIT 200",
+        &[],
+    ).await?;
+    let alerts: Vec<Value> = rows.iter().map(|row| serde_json::json!({
+        "idempotency_key":row.get::<_,String>(0),"subject_id":row.get::<_,String>(1),
+        "record_id":row.get::<_,String>(2),"record_revision":row.get::<_,i64>(3),
+        "role":row.get::<_,String>(4),"urgency":row.get::<_,String>(5),
+        "dispatch_state":row.get::<_,String>(6),"workflow_id":row.get::<_,Option<String>>(7),
+        "workflow_run_id":row.get::<_,Option<String>>(8),
+        "workflow_deadline_at":row.get::<_,Option<DateTime<Utc>>>(9),
+        "alerted_at":row.get::<_,Option<DateTime<Utc>>>(10),"created_at":row.get::<_,DateTime<Utc>>(11),
+        "superseded_by_revision":row.get::<_,Option<i64>>(12),
+        "cancellation_requested_at":row.get::<_,Option<DateTime<Utc>>>(13),
+        "cancellation_acknowledged_at":row.get::<_,Option<DateTime<Utc>>>(14),
+        "cancellation_outcome":row.get::<_,Option<String>>(15),
+        "cancellation_reason":row.get::<_,Option<String>>(16),
+        "workflow_heartbeat_deadline_at":row.get::<_,Option<DateTime<Utc>>>(17),
+        "workflow_heartbeat_alerted_at":row.get::<_,Option<DateTime<Utc>>>(18),
+        "rule_decision_id":row.get::<_,Option<String>>(19),
+        "rule_id":row.get::<_,Option<String>>(20),
+        "rule_version":row.get::<_,Option<String>>(21)
+    })).collect();
+    let rule_rows=client.query(
+        "SELECT id,subject_id,record_id,record_revision,rule_id,rule_version,status,attempts,last_error_code,created_at FROM watch_tower.rule_evaluation_queue WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes') OR (status='claimed' AND lease_until<=now()) ORDER BY created_at,id LIMIT 200",
+        &[],
+    ).await?;
+    let rule_alerts:Vec<Value>=rule_rows.iter().map(|row|serde_json::json!({
+        "queue_id":row.get::<_,i64>(0),"subject_id":row.get::<_,String>(1),
+        "record_id":row.get::<_,String>(2),"record_revision":row.get::<_,i64>(3),
+        "rule_id":row.get::<_,String>(4),"rule_version":row.get::<_,String>(5),
+        "status":row.get::<_,String>(6),"attempts":row.get::<_,i32>(7),
+        "last_error_code":row.get::<_,Option<String>>(8),"created_at":row.get::<_,DateTime<Utc>>(9)
+    })).collect();
+    Ok(
+        serde_json::json!({"alerts":alerts,"truncated":alerts.len()==200,
+        "rule_evaluation_alerts":rule_alerts,"rule_evaluations_truncated":rule_alerts.len()==200}),
+    )
+}
+
 pub async fn resolve_identity(
     pool: &Pool,
     identity: &ExternalIdentity,
@@ -471,8 +784,10 @@ pub async fn resolve_identity(
     let client = pool.get().await?;
     let row = client
         .query_opt(
-            "SELECT subject_id, fitness_owner_id FROM watch_tower.identity_link \
-         WHERE issuer = $1 AND client_id = $2 AND external_subject = $3 AND revoked_at IS NULL",
+            "SELECT l.subject_id, l.fitness_owner_id FROM watch_tower.identity_link l \
+         JOIN avatar_hsm.subject s ON s.id=l.subject_id \
+         WHERE l.issuer = $1 AND l.client_id = $2 AND l.external_subject = $3 \
+           AND l.revoked_at IS NULL AND s.lifecycle_state='active'",
             &[&identity.issuer, &identity.client_id, &identity.subject],
         )
         .await?;
@@ -499,9 +814,10 @@ pub async fn resolve_openhuman_user_id(
     let client = pool.get().await?;
     let rows = client
         .query(
-            "SELECT DISTINCT issuer,client_id,external_subject,subject_id,fitness_owner_id
-             FROM watch_tower.identity_link
-             WHERE openhuman_user_id=$1 AND client_id='openhuman-local' AND revoked_at IS NULL",
+            "SELECT DISTINCT l.issuer,l.client_id,l.external_subject,l.subject_id,l.fitness_owner_id
+             FROM watch_tower.identity_link l
+             JOIN avatar_hsm.subject s ON s.id=l.subject_id AND s.lifecycle_state='active'
+             WHERE l.openhuman_user_id=$1 AND l.client_id='openhuman-local' AND l.revoked_at IS NULL",
             &[&openhuman_user_id],
         )
         .await?;
@@ -534,8 +850,9 @@ pub async fn openhuman_assignees(
     let client = pool.get().await?;
     let rows = client
         .query(
-            "SELECT issuer, external_subject, openhuman_user_id FROM watch_tower.identity_link \
-         WHERE subject_id=$1 AND revoked_at IS NULL AND openhuman_user_id IS NOT NULL",
+            "SELECT l.issuer, l.external_subject, l.openhuman_user_id FROM watch_tower.identity_link l \
+         JOIN avatar_hsm.subject s ON s.id=l.subject_id AND s.lifecycle_state='active' \
+         WHERE l.subject_id=$1 AND l.revoked_at IS NULL AND l.openhuman_user_id IS NOT NULL",
             &[&subject_id],
         )
         .await?;

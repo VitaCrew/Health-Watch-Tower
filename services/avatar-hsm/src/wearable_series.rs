@@ -43,6 +43,7 @@ pub async fn query(pool: &Pool, subject: &str, request: SeriesQuery) -> Result<V
                     min_value::text,max_value::text,average_value::text,distance_m,first_sample_at,last_sample_at,revision
              FROM avatar_hsm.wearable_series_summary
              WHERE subject_id=$1 AND series_kind=$2 AND bucket_start < $4 AND bucket_start + make_interval(secs=>bucket_seconds) > $3
+               AND bucket_start >= now()-(SELECT retention FROM avatar_hsm.wearable_series_retention WHERE series_kind=$2)
                AND ($5::text IS NULL OR provider=$5) AND ($6::text IS NULL OR source=$6)
                AND ($7::text IS NULL OR source_id=$7)
                AND EXISTS(SELECT 1 FROM avatar_hsm.device_connection c
@@ -93,9 +94,9 @@ pub async fn query(pool: &Pool, subject: &str, request: SeriesQuery) -> Result<V
         .get(0);
     ensure!(can_read, "wearable-series permission is not active");
     let (sql, columns) = match request.kind.as_str() {
-        "heart_rate" => ("SELECT sampled_at,bpm::text AS value,NULL::double precision AS latitude,NULL::double precision AS longitude FROM avatar_hsm.heart_rate_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND sampled_at >= $5 AND sampled_at < $6 ORDER BY sampled_at,sample_key LIMIT $7 OFFSET $8", "heart_rate"),
-        "hrv" => ("SELECT sampled_at,value_ms::text AS value,NULL::double precision AS latitude,NULL::double precision AS longitude FROM avatar_hsm.hrv_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND sampled_at >= $5 AND sampled_at < $6 ORDER BY sampled_at,sample_key LIMIT $7 OFFSET $8", "hrv"),
-        "gps" => ("SELECT sampled_at,NULL::text AS value,latitude,longitude FROM avatar_hsm.gps_point WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND sampled_at >= $5 AND sampled_at < $6 ORDER BY point_index LIMIT $7 OFFSET $8", "gps"),
+        "heart_rate" => ("SELECT sampled_at,bpm::text AS value,NULL::double precision AS latitude,NULL::double precision AS longitude FROM avatar_hsm.heart_rate_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND sampled_at >= $5 AND sampled_at < $6 AND sampled_at >= now()-(SELECT retention FROM avatar_hsm.wearable_series_retention WHERE series_kind='heart_rate') ORDER BY sampled_at,sample_key LIMIT $7 OFFSET $8", "heart_rate"),
+        "hrv" => ("SELECT sampled_at,value_ms::text AS value,NULL::double precision AS latitude,NULL::double precision AS longitude FROM avatar_hsm.hrv_sample WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND sampled_at >= $5 AND sampled_at < $6 AND sampled_at >= now()-(SELECT retention FROM avatar_hsm.wearable_series_retention WHERE series_kind='hrv') ORDER BY sampled_at,sample_key LIMIT $7 OFFSET $8", "hrv"),
+        "gps" => ("SELECT sampled_at,NULL::text AS value,latitude,longitude FROM avatar_hsm.gps_point WHERE subject_id=$1 AND provider=$2 AND source=$3 AND source_id=$4 AND sampled_at >= $5 AND sampled_at < $6 AND sampled_at >= now()-(SELECT retention FROM avatar_hsm.wearable_series_retention WHERE series_kind='gps') ORDER BY point_index LIMIT $7 OFFSET $8", "gps"),
         _ => unreachable!(),
     };
     let rows = db
@@ -232,18 +233,21 @@ async fn upsert_points(
     points: &[Value],
 ) -> Result<()> {
     // Table names are selected only from the fixed kind mapping above.
+    let normalized = serde_json::to_value(points)?;
+    let stale_sql=match kind {
+        "heart_rate"=>"DELETE FROM avatar_hsm.heart_rate_sample s USING jsonb_to_recordset($5) p(sample_key text,sampled_at timestamptz) WHERE s.subject_id=$1 AND s.provider=$2 AND s.source=$3 AND s.source_id=$4 AND s.sample_key=p.sample_key AND s.sampled_at IS DISTINCT FROM p.sampled_at",
+        "hrv"=>"DELETE FROM avatar_hsm.hrv_sample s USING jsonb_to_recordset($5) p(sample_key text,sampled_at timestamptz) WHERE s.subject_id=$1 AND s.provider=$2 AND s.source=$3 AND s.source_id=$4 AND s.sample_key=p.sample_key AND s.sampled_at IS DISTINCT FROM p.sampled_at",_=>unreachable!()};
+    tx.execute(
+        stale_sql,
+        &[&subject, &provider, &source, &source_id, &normalized],
+    )
+    .await?;
     let sql=match kind {
-        "heart_rate"=>"INSERT INTO avatar_hsm.heart_rate_sample(subject_id,provider,source,source_id,sample_key,sampled_at,bpm) SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.bpm FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,bpm smallint) ON CONFLICT(subject_id,provider,source,source_id,sample_key) DO UPDATE SET sampled_at=excluded.sampled_at,bpm=excluded.bpm WHERE (avatar_hsm.heart_rate_sample.sampled_at,avatar_hsm.heart_rate_sample.bpm) IS DISTINCT FROM (excluded.sampled_at,excluded.bpm)",
-        "hrv"=>"INSERT INTO avatar_hsm.hrv_sample(subject_id,provider,source,source_id,sample_key,sampled_at,value_ms,metric) SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.value_ms,p.metric FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,value_ms numeric,metric text) ON CONFLICT(subject_id,provider,source,source_id,sample_key) DO UPDATE SET sampled_at=excluded.sampled_at,value_ms=excluded.value_ms,metric=excluded.metric WHERE (avatar_hsm.hrv_sample.sampled_at,avatar_hsm.hrv_sample.value_ms,avatar_hsm.hrv_sample.metric) IS DISTINCT FROM (excluded.sampled_at,excluded.value_ms,excluded.metric)",_=>unreachable!()};
+        "heart_rate"=>"INSERT INTO avatar_hsm.heart_rate_sample(subject_id,provider,source,source_id,sample_key,sampled_at,bpm) SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.bpm FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,bpm smallint) ON CONFLICT DO UPDATE SET bpm=excluded.bpm WHERE avatar_hsm.heart_rate_sample.bpm IS DISTINCT FROM excluded.bpm",
+        "hrv"=>"INSERT INTO avatar_hsm.hrv_sample(subject_id,provider,source,source_id,sample_key,sampled_at,value_ms,metric) SELECT $1,$2,$3,$4,p.sample_key,p.sampled_at,p.value_ms,p.metric FROM jsonb_to_recordset($5) AS p(sample_key text,sampled_at timestamptz,value_ms numeric,metric text) ON CONFLICT DO UPDATE SET value_ms=excluded.value_ms,metric=excluded.metric WHERE (avatar_hsm.hrv_sample.value_ms,avatar_hsm.hrv_sample.metric) IS DISTINCT FROM (excluded.value_ms,excluded.metric)",_=>unreachable!()};
     tx.execute(
         sql,
-        &[
-            &subject,
-            &provider,
-            &source,
-            &source_id,
-            &serde_json::to_value(points)?,
-        ],
+        &[&subject, &provider, &source, &source_id, &normalized],
     )
     .await?;
     let keys: Vec<String> = points
@@ -276,6 +280,15 @@ pub async fn purge_expired(pool: &Pool) -> Result<i64> {
 pub fn start_state_worker(pool: Pool) {
     tokio::spawn(async move {
         loop {
+            if let Err(error) = advance_partition_migration(&pool).await {
+                eprintln!("wearable series partition migration failed: {error:#}");
+            }
+            if let Err(error) = process_dirty_bucket_batches(&pool).await {
+                eprintln!("wearable series aggregation failed: {error:#}");
+            }
+            if let Err(error) = report_dirty_bucket_backlog(&pool).await {
+                eprintln!("wearable series backlog inspection failed: {error:#}");
+            }
             if let Err(error) = dispatch_state_events(&pool).await {
                 eprintln!("wearable series state delivery failed: {error:#}");
             }
@@ -285,6 +298,87 @@ pub fn start_state_worker(pool: Pool) {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
+}
+
+async fn process_dirty_buckets(pool: &Pool) -> Result<i32> {
+    let db = pool.get().await?;
+    Ok(db
+        .query_one(
+            "SELECT avatar_hsm.process_dirty_wearable_series(500)::integer",
+            &[],
+        )
+        .await?
+        .get(0))
+}
+
+async fn advance_partition_migration(pool: &Pool) -> Result<()> {
+    let db = pool.get().await?;
+    let has_migration_function: bool = db
+        .query_one(
+            "SELECT to_regprocedure('avatar_hsm.advance_wearable_series_partition_migration(integer)') IS NOT NULL",
+            &[],
+        )
+        .await?
+        .get(0);
+    if !has_migration_function {
+        return Ok(());
+    }
+    for _ in 0..10 {
+        let db = pool.get().await?;
+        let outcome: Value = db
+            .query_one(
+                "SELECT avatar_hsm.advance_wearable_series_partition_migration(1000)",
+                &[],
+            )
+            .await?
+            .get(0);
+        let status = outcome["status"].as_str().unwrap_or("unknown");
+        let copied = outcome["copied"].as_i64().unwrap_or_default();
+        if copied > 0 {
+            eprintln!("wearable series partition migration: copied_rows={copied} status={status}");
+        }
+        if outcome["completed_now"].as_bool().unwrap_or(false) {
+            eprintln!("wearable series partition migration: cutover completed");
+            break;
+        }
+        if status != "staging" || copied == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn process_dirty_bucket_batches(pool: &Pool) -> Result<i32> {
+    let mut processed_total = 0;
+    for _ in 0..10 {
+        let processed = process_dirty_buckets(pool).await?;
+        processed_total += processed;
+        if processed < 500 {
+            break;
+        }
+    }
+    Ok(processed_total)
+}
+
+async fn report_dirty_bucket_backlog(pool: &Pool) -> Result<()> {
+    let db = pool.get().await?;
+    let row = db
+        .query_one(
+            "SELECT (SELECT count(*) FROM (SELECT 1 FROM avatar_hsm.wearable_series_dirty_bucket LIMIT 5001) q),
+                    (SELECT queued_at FROM avatar_hsm.wearable_series_dirty_bucket ORDER BY queued_at LIMIT 1)",
+            &[],
+        )
+        .await?;
+    let bounded_count: i64 = row.get(0);
+    let oldest: Option<DateTime<Utc>> = row.get(1);
+    let oldest_age_seconds = oldest.map(|queued_at| (Utc::now() - queued_at).num_seconds().max(0));
+    if bounded_count >= 5_000 || oldest_age_seconds.is_some_and(|age| age >= 300) {
+        eprintln!(
+            "wearable series dirty-bucket backlog: at_least={bounded_count} oldest_age_seconds={}",
+            oldest_age_seconds.unwrap_or_default()
+        );
+    }
+    Ok(())
 }
 
 async fn dispatch_state_events(pool: &Pool) -> Result<usize> {

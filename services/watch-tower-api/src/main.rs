@@ -4,6 +4,7 @@ mod cloud_receipts;
 mod etl;
 mod etl_runtime;
 mod provision;
+mod rules;
 mod store;
 mod unified_mcp;
 
@@ -24,8 +25,20 @@ use axum::{
 #[tokio::main]
 async fn main() -> Result<()> {
     if let Some(
-        command @ ("provision-person" | "revoke-consent" | "revoke-identity" | "grant-role"
-        | "revoke-role"),
+        command @ ("provision-person"
+        | "revoke-consent"
+        | "revoke-identity"
+        | "grant-role"
+        | "revoke-role"
+        | "erase-personal-record"
+        | "erase-subject"
+        | "export-erasure-manifest"
+        | "reapply-erasure-manifest"
+        | "stage-rule"
+        | "publish-rule"
+        | "simulate-rule"
+        | "replay-rule-decision"
+        | "set-record-source-priority"),
     ) = env::args().nth(1).as_deref()
     {
         return provision::run_from_stdin(command).await;
@@ -52,6 +65,22 @@ async fn main() -> Result<()> {
 
     let hsm_pool = avatar_hsm::store::connect(&database_url).await?;
     let policy_pool = store::connect(&database_url).await?;
+    rules::start_worker(hsm_pool.clone(), policy_pool.clone());
+    {
+        let policy_pool = policy_pool.clone();
+        tokio::spawn(async move {
+            loop {
+                match store::monitor_followup_deadlines(&policy_pool).await {
+                    Ok(count) if count > 0 => {
+                        eprintln!("marked {count} overdue Workflow acknowledgements")
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("follow-up deadline monitor failed: {error:#}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
+    }
     let hsm = Arc::new(avatar_hsm::mcp_app(
         hsm_pool,
         read_token.clone(),

@@ -27,5 +27,6 @@ flate2 = "1"
 fhir = { version = "=4.2.4", default-features = false, features = ["r4"] }
 quick-xml = "=0.42.0"
 zip = { version = "=9.8.1", default-features = false, features = ["deflate"] }
+zen-engine = "=2.1.8"
 
 [dev-dependencies]
