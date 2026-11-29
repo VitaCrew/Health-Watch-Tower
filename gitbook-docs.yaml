@@ -1,0 +1,12 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+site:
+  title: Health Watch Tower Docs
+  structure:
+    - type: space
+      key: health-watch-tower-docs
+      title: Health Watch Tower
+      path: docs
+      default: true
+      content:
+        directory: ./gitbook
+        language: en
