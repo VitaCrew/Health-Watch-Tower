@@ -22,8 +22,6 @@
 
 Health Watch Tower brings together personal health data, clinical records, and external data so AI can use them to help with everyday health management.
 
-External sources include food composition and medication information from Korea's Ministry of Food and Drug Safety (MFDS), food data from Open Food Facts and the USDA, and workout history exported from Strong and Hevy.
-
 ![How Health Watch Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
 
 **Example** · After a workout, you can say this to your AI agent.
