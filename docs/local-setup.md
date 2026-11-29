@@ -24,7 +24,7 @@ if (!(Test-Path target/avatar-docker.env)) {
 | `OPENHUMAN_DOCKER_CORE_TOKEN` | 32자 이상의 URL 안전 문자로 만든 임의 토큰 |
 | `OPENHUMAN_DOCKER_MASTER_KEY` | 임의의 32바이트를 16진수로 표현한 64자리 키 |
 
-각 토큰에는 서로 다른 임의 값을 사용합니다. 설정을 마치면 [Quick Start](../README.md#로컬에서-실행)에서 플랫폼을 기동합니다.
+각 토큰에는 서로 다른 임의 값을 사용합니다. 설정을 마치면 [Quick Start](../README.md#run-locally)에서 플랫폼을 기동합니다.
 
 ## OpenHuman 연결
 

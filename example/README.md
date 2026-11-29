@@ -1,17 +1,17 @@
-# 사용 예시
+# Examples
 
-AI가 질문에 어떻게 답하고 어떤 기록을 남기는지 보여주는 가상 시나리오입니다. 기록 저장과 담당자 검토는 사용자 동의와 접근 권한 범위에서 진행됩니다. 예약 확인과 알림에는 에이전트 실행 환경의 스케줄러나 워크플로를 사용합니다.
+These fictional scenarios show how an AI agent can answer questions and what it records. Saving records and requesting staff review require the user's consent and the appropriate permissions. Scheduled check-ins and reminders use the agent runtime's scheduler or workflows.
 
-| 예시 | 해볼 수 있는 일 |
+| Example | What you can do |
 | --- | --- |
-| [운동 계획과 실제 수행](workout-plan-and-actual.md) | 오늘 계획을 불러오고 수행 기록을 다음 점검이나 트레이너 검토로 연결합니다. |
-| [기존 운동 기록 가져오기](workout-csv-import.md) | Strong·Hevy CSV를 미리 보고 가져온 뒤 운동 기록을 확인합니다. |
-| [수면 기록 비교](sleep-review.md) | 수면 기록을 기간별로 비교하고 누락된 날짜를 확인합니다. |
-| [식사 기록과 영양 확인](meal-and-nutrition.md) | 식사 기록을 확인해 저장하고, 하루 영양 합계와 담당자 검토를 살펴봅니다. |
-| [수분 섭취 기록](water-intake.md) | 마신 물을 기록하고 오늘 기록된 양을 합산합니다. |
-| [복약 확인](medication-confirmation.md) | 예정된 복약 기록을 조회하고 실제 응답을 남깁니다. |
-| [웨어러블 활동 기록 확인](wearable-activity.md) | 연결된 기기의 걸음 수와 운동 세션을 살펴봅니다. |
-| [개인 건강 상태 갱신과 후속 확인](health-state-follow-up.md) | 새 기록이 HSM에 반영되고 확인이나 검토로 이어지는 흐름을 살펴봅니다. |
-| [낙상 이벤트 이후 안부 확인](fall-event-follow-up.md) | 연동 기기의 낙상 의심 이벤트 이후 사용자 상태를 확인하는 목표 시나리오입니다. |
-| [여러 기록을 함께 보는 사전 확인](combined-signal-check-in.md) | 수면과 운동 기록을 함께 살펴 다음 계획을 확인하도록 알리는 목표 시나리오입니다. |
-| [AI 접근 권한과 동의 철회](ai-access-and-consent.md) | 읽기 권한과 쓰기 권한이 요청 결과에 어떻게 반영되는지 확인합니다. |
+| [Workout plan and completed sets](workout-plan-and-actual.md) | Load today's plan and use the workout log in the next check-in or send it to a trainer for review. |
+| [Import past workouts](workout-csv-import.md) | Preview and import Strong or Hevy CSV exports, then check the imported records. |
+| [Compare sleep records](sleep-review.md) | Compare sleep across date ranges and identify missing dates. |
+| [Log meals and check nutrition](meal-and-nutrition.md) | Confirm and save a meal, check daily nutrition totals, and see how staff review works. |
+| [Log water intake](water-intake.md) | Record how much water you drank and total today's entries. |
+| [Confirm medication intake](medication-confirmation.md) | View scheduled medication and record your response. |
+| [Review wearable activity](wearable-activity.md) | Review step counts and workout sessions from connected devices. |
+| [Update personal health state and follow up](health-state-follow-up.md) | See how a new record updates HSM and leads to a check-in or review. |
+| [Check in after a fall event](fall-event-follow-up.md) | Target scenario for checking on a user after a connected device reports a suspected fall. |
+| [Check in using multiple signals](combined-signal-check-in.md) | Target scenario for using sleep and workout records together to prompt a check-in about the next plan. |
+| [AI access and consent revocation](ai-access-and-consent.md) | See how read and write permissions affect the outcome of requests. |
