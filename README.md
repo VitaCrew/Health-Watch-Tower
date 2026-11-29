@@ -7,7 +7,7 @@
 <p align="center"><strong>An All-in-One Platform for Personal Healthcare</strong></p>
 
 <p align="center">
-  Bring your health records, daily routines, and care plans together. Connect your AI assistant to track what you do and follow up when it matters.
+  Run your own Health Watch Tower MCP server and connect the AI assistant you already use. View health records, check your plans, and log your progress in that same conversation.
 </p>
 
 <p align="center">
@@ -22,13 +22,13 @@
 
 Health Watch Tower brings together personal health data, clinical records, and external data so AI can use them to help with everyday health management.
 
-![How Health Watch Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
+**Example** · Check your sleep and today's plan, then log your water intake in the same conversation.
 
-**Example** · After a workout, you can say this to your AI agent.
-
-> **You**　I did two sets of eight squats at 40 kg today. Log that for me.
+> **You**　How did I sleep last night, and what's on my plan today? I just drank 500 mL of water. Log it and tell me how close I am to 2 L today.
 >
-> **AI**　I logged two of the three sets planned for today. Would you like me to check in before your next workout?
+> **AI**　Your tracker recorded 7 hours of sleep last night, and you have a workout planned today. I logged 500 mL of water, bringing your total to 1 L of your 2 L goal.
+
+![How Health Watch Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
 
 ## Quick Start
 
