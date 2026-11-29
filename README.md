@@ -13,9 +13,9 @@
 <p align="center">
   <a href="#run-locally"><strong>Run Locally</strong></a> ·
   <a href="#connect-an-ai-agent"><strong>Connect an AI Agent</strong></a> ·
-  <a href="gitbook/data-catalog.md"><strong>Data Catalog</strong></a> ·
+  <a href="https://health-watch-tower.gitbook.io/health-watch-tower-docs/data-catalog"><strong>Data Catalog</strong></a> ·
   <a href="#examples"><strong>Examples</strong></a> ·
-  <a href="gitbook/README.md"><strong>How It Works (GitBook)</strong></a>
+  <a href="https://health-watch-tower.gitbook.io/health-watch-tower-docs"><strong>How It Works (GitBook)</strong></a>
 </p>
 
 ## Overview
