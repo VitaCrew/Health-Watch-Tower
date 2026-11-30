@@ -16,7 +16,7 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
             &[&subject],
         )
         .await?;
-    crate::jetstream::start_writer(pool.clone()).await?;
+    crate::jetstream::start_writer_with_limits(pool.clone(), 2, std::time::Duration::from_millis(80)).await?;
     let mut stream = async_nats::jetstream::new(async_nats::connect(&nats).await?)
         .get_stream("WATCH_TOWER_INGEST")
         .await?;
@@ -220,6 +220,8 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
          BEGIN
             IF NEW.event_key='transient' AND nextval('public.event_retry_attempts')=1 THEN
                 RAISE serialization_failure USING MESSAGE='retry fixture';
+            ELSIF NEW.event_key='exhausted' THEN
+                RAISE serialization_failure USING MESSAGE='retry exhaustion fixture';
             ELSIF NEW.event_key='permanent' THEN
                 RAISE check_violation USING MESSAGE='terminal fixture';
             END IF;
@@ -310,7 +312,7 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     let advisory: Value = serde_json::from_slice(&advisory.payload)?;
     assert_eq!(advisory["stream_seq"], disabled_sequence);
     assert_eq!(advisory["deliveries"], 1);
-    let response = crate::store::list_followup_delivery_alerts(&pool).await?;
+    let response = crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
     let alerts = response["processing_alerts"].as_array().context("operator processing alerts")?;
     assert_eq!(alerts.len(),4);
     for (sequence, reason) in [
@@ -472,6 +474,28 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
          FROM watch_tower.timetable_plan_completion c
          WHERE (c.subject_id,c.domain_id,c.plan_id)=($1,$1,$2)",
         &[&subject,&plan_id,&i64::try_from(replay_sequence)?],
+    ).await?.get::<_,bool>(0));
+
+    write_mcp_event(&pool,&subject,&mcp_event("exhausted",json!(42))).await?;
+    let sequence = stream.info().await?.state.last_sequence;
+    let exhaustion = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let page = crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
+            if let Some(item) = page["processing_alerts"].as_array().context("alerts")?.iter()
+                .find(|item| item["stream_sequence"]==sequence)
+            {
+                return Ok::<_,anyhow::Error>(item.clone());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }).await??;
+    assert_eq!(exhaustion["last_error_code"],"event_retry_exhausted");
+    assert_eq!(exhaustion["attempts"],2);
+    assert_eq!(exhaustion["subject_id"],subject);
+    assert!(db.query_one(
+        "SELECT (SELECT count(*) FROM watch_tower.ingest_event_failure WHERE stream_sequence=$1)=1
+            AND NOT EXISTS (SELECT FROM watch_tower.ingest_event WHERE subject_id=$2 AND event_key='exhausted')",
+        &[&i64::try_from(sequence)?,&subject],
     ).await?.get::<_,bool>(0));
 
     server.abort();

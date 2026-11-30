@@ -685,3 +685,51 @@ async fn registered_state_machine_processes_record_lifecycle_and_erasure() -> Re
     ).await?.get::<_,bool>(0));
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
+async fn expired_event_rewinds_calculated_state_without_replaying_side_effects() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let db = pool.get().await?;
+    let (subject,domain,machine) = ("expiration-owner","expiration","counter");
+    db.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')",&[&subject]).await?;
+    for kind in ["retained","expiring"] {
+        crate::ingest::register_type_mcp(&pool,&json!({
+            "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":86400,"schema":{"type":"object"}
+        }),"fixture").await?;
+    }
+    let transitions = json!(["retained","expiring"].into_iter().map(|kind| json!({
+        "kind":kind,"when_cel":"true","to_state_cel":"{'total': state.total + data.value}"
+    })).collect::<Vec<_>>());
+    db.execute(
+        "INSERT INTO watch_tower.state_machine_definition(domain_id,machine_id,version,entity_key_field,initial_state,transitions,registered_by)
+         VALUES ($1,$2,1,'entity',$3,$4,'fixture')", &[&domain,&machine,&json!({"total":0}),&transitions],
+    ).await?;
+    let now: chrono::DateTime<chrono::Utc> = db.query_one("SELECT now()",&[]).await?.get(0);
+    let event = |key: &str, kind: &str, entity: &str, value, at| crate::jetstream::Event {
+        subject_id:subject.into(),domain_id:domain.into(),kind:kind.into(),source_id:"fixture".into(),
+        event_key:key.into(),schema_version:1,occurred_at:at,plan_id:None,payload:json!({"entity":entity,"value":value}),
+    };
+    let past=now-chrono::Duration::hours(2);
+    for input in [
+        event("prefix","retained","mixed",2,past),event("expiry","expiring","mixed",10,past),
+        event("suffix","retained","mixed",5,now),event("only","expiring","fallback",10,past),
+    ] {
+        crate::jetstream::persist(&pool,&input).await?;
+    }
+    let mixed=json!({"domain_id":domain,"machine_id":machine,"entity_id":"mixed"});
+    let fallback=json!({"domain_id":domain,"machine_id":machine,"entity_id":"fallback"});
+    assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],17);
+    db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1 AND kind='expiring'",&[&domain]).await?;
+    crate::jetstream::purge_expired(&pool).await?;
+    assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],2);
+    assert_eq!(get_state(&pool,subject,&fallback).await?["state"]["total"],0);
+    crate::jetstream::persist(&pool,&event("new","retained","mixed",3,now)).await?;
+    assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],5);
+    let count: i64 = db.query_one(
+        "SELECT count(*) FROM watch_tower.state_machine_transition WHERE subject_id=$1", &[&subject],
+    ).await?.get(0);
+    assert_eq!(count,2);
+    Ok(())
+}

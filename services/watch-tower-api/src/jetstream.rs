@@ -17,6 +17,9 @@ use crate::storage_failure::{postgres_error, retryable};
 
 const STREAM: &str = "WATCH_TOWER_INGEST";
 const DURABLE: &str = "watch_tower_postgres_writer";
+const ADVISORY_STREAM: &str = "WATCH_TOWER_INGEST_ADVISORIES";
+const MAX_DELIVERIES_SUBJECT: &str =
+    "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.WATCH_TOWER_INGEST.watch_tower_postgres_writer";
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 static NATS: tokio::sync::OnceCell<async_nats::Client> = tokio::sync::OnceCell::const_new();
 
@@ -49,7 +52,7 @@ async fn client() -> Result<async_nats::Client> {
         .clone())
 }
 
-async fn consumer() -> Result<PullConsumer> {
+async fn consumer(max_deliver: i64) -> Result<(jetstream::stream::Stream, PullConsumer)> {
     let jetstream = jetstream::new(client().await?);
     let stream = jetstream
         .get_or_create_stream(jetstream::stream::Config {
@@ -62,18 +65,19 @@ async fn consumer() -> Result<PullConsumer> {
             ..Default::default()
         })
         .await?;
-    Ok(stream
+    let consumer = stream
         .get_or_create_consumer::<jetstream::consumer::pull::Config>(
             DURABLE,
             jetstream::consumer::pull::Config {
                 durable_name: Some(DURABLE.to_owned()),
                 ack_policy: jetstream::consumer::AckPolicy::Explicit,
                 ack_wait: Duration::from_secs(60),
-                max_deliver: 20,
+                max_deliver,
                 ..Default::default()
             },
         )
-        .await?)
+        .await?;
+    Ok((stream, consumer))
 }
 
 pub async fn enqueue(event: &Event) -> Result<String> {
@@ -104,9 +108,15 @@ pub async fn enqueue_many(events: &[Event]) -> Result<()> {
 }
 
 pub async fn start_writer(pool: Pool) -> Result<()> {
-    let consumer = consumer()
+    start_writer_with_limits(pool, 20, RETRY_DELAY).await
+}
+
+pub(crate) async fn start_writer_with_limits(pool: Pool, max_deliver: i64, retry_delay: Duration) -> Result<()> {
+    let advisory = advisory_consumer().await.context("initializing JetStream delivery advisories")?;
+    let (stream, consumer) = consumer(max_deliver)
         .await
         .context("initializing Watch Tower JetStream stream")?;
+    tokio::spawn(process_advisories(pool.clone(), stream, advisory));
     tokio::spawn(async move {
         loop {
             let mut messages = match consumer.messages().await {
@@ -131,7 +141,7 @@ pub async fn start_writer(pool: Pool) -> Result<()> {
                         Ok(true) => Some(AckKind::Term),
                         Err(error) => {
                             eprintln!("Watch Tower could not check terminal event failure: {error}");
-                            Some(AckKind::Nak(Some(RETRY_DELAY)))
+                            Some(AckKind::Nak(Some(retry_delay)))
                         }
                     };
                     if let Some(acknowledgement) = acknowledgement {
@@ -149,16 +159,16 @@ pub async fn start_writer(pool: Pool) -> Result<()> {
                             let sequence = message.info().ok().map(|info| info.stream_sequence);
                             let sqlstate = postgres_error(&error).and_then(|error| error.code());
                             eprintln!("Watch Tower event write will retry: stream_sequence={sequence:?} sqlstate={sqlstate:?}");
-                            AckKind::Nak(Some(RETRY_DELAY))
+                            AckKind::Nak(Some(retry_delay))
                         }
                         Err(error) => {
                             let code = error.downcast_ref::<RejectedEvent>()
                                 .map_or("event_storage_failed", |error| error.code);
                             let sqlstate = postgres_error(&error).and_then(|error| error.code());
-                            terminate_delivery(&pool, &message, Some(event), code, sqlstate.map(|code| code.code())).await
+                            terminate_delivery(&pool, &message, Some(event), code, sqlstate.map(|code| code.code()), retry_delay).await
                         }
                     },
-                    Err(_) => terminate_delivery(&pool, &message, None, "event_message_invalid", None).await,
+                    Err(_) => terminate_delivery(&pool, &message, None, "event_message_invalid", None, retry_delay).await,
                 };
                 if let Err(error) = message.ack_with(acknowledgement).await {
                     eprintln!("JetStream acknowledgement failed: {error}");
@@ -175,12 +185,17 @@ async fn terminate_delivery(
     event: Option<&Event>,
     reason: &str,
     sqlstate: Option<&str>,
+    retry_delay: Duration,
 ) -> AckKind {
-    match record_terminal_failure(pool, message, event, reason, sqlstate).await {
+    let saved = match delivery_identity(message) {
+        Ok(identity) => record_event_failure(pool, identity, event, reason, sqlstate, None).await,
+        Err(error) => Err(error),
+    };
+    match saved {
         Ok(()) => AckKind::Term,
         Err(error) => {
             eprintln!("Watch Tower could not record terminal event failure: {error}");
-            AckKind::Nak(Some(RETRY_DELAY))
+            AckKind::Nak(Some(retry_delay))
         }
     }
 }
@@ -203,14 +218,90 @@ async fn terminal_failure_recorded(pool: &Pool, message: &jetstream::Message) ->
     ).await?.get(0))
 }
 
-async fn record_terminal_failure(
+#[derive(Deserialize)]
+struct DeliveryExhausted {
+    id: String,
+    timestamp: chrono::DateTime<chrono::Utc>,
+    stream_seq: u64,
+    deliveries: i64,
+}
+
+async fn advisory_consumer() -> Result<PullConsumer> {
+    let stream = jetstream::new(client().await?).get_or_create_stream(jetstream::stream::Config {
+        name: ADVISORY_STREAM.to_owned(),
+        subjects: vec![MAX_DELIVERIES_SUBJECT.to_owned()],
+        storage: StorageType::File,
+        max_age: Duration::from_secs(7 * 24 * 60 * 60),
+        ..Default::default()
+    }).await?;
+    Ok(stream.get_or_create_consumer(
+        DURABLE, jetstream::consumer::pull::Config {
+            durable_name: Some(DURABLE.to_owned()),
+            ack_policy: jetstream::consumer::AckPolicy::Explicit,
+            ..Default::default()
+        },
+    ).await?)
+}
+
+async fn process_advisories(pool: Pool, stream: jetstream::stream::Stream, consumer: PullConsumer) {
+    loop {
+        match consumer.messages().await {
+            Ok(mut messages) => while let Some(delivery) = messages.next().await {
+                let message = match delivery {
+                    Ok(message) => message,
+                    Err(error) => {
+                        eprintln!("JetStream advisory receive failed: {error}");
+                        break;
+                    }
+                };
+                let ack = match serde_json::from_slice::<DeliveryExhausted>(&message.payload) {
+                    Ok(advisory) => match save_exhausted_delivery(&pool, &stream, advisory).await {
+                        Ok(()) => AckKind::Ack,
+                        Err(error) => {
+                            eprintln!("Watch Tower could not record retry exhaustion: {error}");
+                            AckKind::Nak(Some(RETRY_DELAY))
+                        }
+                    },
+                    Err(error) => {
+                        eprintln!("Invalid JetStream max-deliveries advisory: {error}");
+                        AckKind::Term
+                    }
+                };
+                if let Err(error) = message.ack_with(ack).await {
+                    eprintln!("JetStream advisory acknowledgement failed: {error}");
+                }
+            },
+            Err(error) => eprintln!("JetStream advisory consumer reconnecting: {error}"),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn save_exhausted_delivery(pool: &Pool, stream: &jetstream::stream::Stream, advisory: DeliveryExhausted) -> Result<()> {
+    let (published, event) = match stream.get_raw_message(advisory.stream_seq).await {
+        Ok(message) => (
+            chrono::DateTime::from_timestamp(message.time.unix_timestamp(), message.time.nanosecond())
+                .context("event publication timestamp is out of range")?,
+            serde_json::from_slice::<Event>(&message.payload).ok(),
+        ),
+        Err(error) if error.kind() == jetstream::stream::RawMessageErrorKind::NoMessageFound => {
+            (advisory.timestamp, None)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let identity = (i64::try_from(advisory.stream_seq)?, published, advisory.deliveries);
+    record_event_failure(pool, identity, event.as_ref(), "event_retry_exhausted", None, Some(&advisory.id)).await
+}
+
+async fn record_event_failure(
     pool: &Pool,
-    message: &jetstream::Message,
+    identity: (i64, chrono::DateTime<chrono::Utc>, i64),
     event: Option<&Event>,
     reason: &str,
     sqlstate: Option<&str>,
+    advisory_id: Option<&str>,
 ) -> Result<()> {
-    let (sequence, published, attempts) = delivery_identity(message)?;
+    let (sequence, published, attempts) = identity;
     let (subject, domain, kind) = event.map_or((None, None, None), |event| (
         Some(event.subject_id.as_str()), Some(event.domain_id.as_str()), Some(event.kind.as_str()),
     ));
@@ -223,9 +314,9 @@ async fn record_terminal_failure(
     }
     tx.execute(
         "INSERT INTO watch_tower.ingest_event_failure
-          (stream_sequence,published_at,subject_id,domain_id,kind,reason_code,sqlstate,attempts)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
-        &[&sequence,&published,&subject,&domain,&kind,&reason,&sqlstate,&attempts],
+          (stream_sequence,published_at,subject_id,domain_id,kind,reason_code,sqlstate,attempts,advisory_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
+        &[&sequence,&published,&subject,&domain,&kind,&reason,&sqlstate,&attempts,&advisory_id],
     ).await?;
     tx.commit().await?;
     eprintln!("Watch Tower event write terminated: stream_sequence={sequence} reason={reason} sqlstate={sqlstate:?}");
@@ -328,17 +419,10 @@ pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
 }
 
 pub async fn purge_expired(pool: &Pool) -> Result<()> {
-    let client = pool.get().await?;
-    client
-        .execute(
-            "DELETE FROM watch_tower.state_machine_transition s
-          USING watch_tower.ingest_type t
-          WHERE s.input_kind='event' AND t.domain_id=s.domain_id AND t.kind=s.kind AND t.schema_version=s.schema_version
-            AND s.occurred_at < watch_tower.retention_cutoff(t.retention)",
-            &[],
-        )
-        .await?;
-    client.execute(
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    tx.query_one("SELECT watch_tower.discard_state_inputs(NULL,NULL,NULL)", &[]).await?;
+    tx.execute(
         "WITH expired AS (
            SELECT e.tableoid,e.ctid FROM watch_tower.ingest_event e
            JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
@@ -353,5 +437,6 @@ pub async fn purge_expired(pool: &Pool) -> Result<()> {
          WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key,k.occurred_at)=
                (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at)", &[],
     ).await?;
+    tx.commit().await?;
     Ok(())
 }

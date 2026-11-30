@@ -488,7 +488,7 @@ pub async fn handle(
                     .await
                     .map(|acknowledged| json!({"acknowledged":acknowledged}))
                 } else if name == "get_followup_delivery_alerts" {
-                    store::list_followup_delivery_alerts(&policy_pool).await
+                    store::list_followup_delivery_alerts(&policy_pool,&params["arguments"]).await
                 } else {
                     anyhow::bail!("No handler for tool {name}")
                 }
@@ -747,7 +747,10 @@ fn followup_service_tools() -> Vec<Value> {
         json!({
             "name":"get_followup_delivery_alerts",
             "description":"List pending, overdue, stalled, or superseded follow-up Workflows and delayed or failed processing, including event storage, rule evaluation, state application, and result delivery. Record corrections, erasure requests, and changed rule versions may require stopping stale work and reporting cancellation or compensation.",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
+            "inputSchema":{"type":"object","properties":{
+                "processing_cursor":{"type":"string","maxLength":4096,"description":"Use processing_next_cursor from the previous response."},
+                "workflow_cursor":{"type":"string","maxLength":4096,"description":"Use workflow_next_cursor from the previous response."}
+            },"additionalProperties":false}
         }),
         json!({
             "name":"ack_followup_cancellation",
@@ -1219,6 +1222,21 @@ mod tests {
             alerts["result"]["structuredContent"]["alerts"][0]["workflow_run_id"],
             "fixture-run"
         );
+        client.batch_execute(
+            "INSERT INTO watch_tower.ingest_event_failure(stream_sequence,published_at,reason_code,attempts)
+             SELECT i,'2025-01-01T00:00:00Z','fixture',1 FROM generate_series(1,201) i",
+        ).await?;
+        let first = dispatch("get_followup_delivery_alerts",json!({})).await?;
+        let first = &first["result"]["structuredContent"];
+        let cursor = first["processing_next_cursor"].as_str().context("MCP processing cursor")?;
+        let next = dispatch("get_followup_delivery_alerts",json!({"processing_cursor":cursor})).await?;
+        let next = &next["result"]["structuredContent"];
+        let sequences: std::collections::BTreeSet<u64> = [first,next].into_iter().flat_map(|page|
+            page["processing_alerts"].as_array().into_iter().flatten()
+                .filter_map(|row| row["stream_sequence"].as_u64())
+        ).collect();
+        assert_eq!(sequences,(1..=201).collect());
+        assert!(next["processing_next_cursor"].is_null());
         let ack = dispatch(
             "ack_followup_cancellation",
             json!({

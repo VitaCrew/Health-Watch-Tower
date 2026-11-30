@@ -268,7 +268,7 @@ async fn operator_alerts_include_each_rule_processing_stage() -> Result<()> {
     assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.record_rule_failure",&[]).await?.get::<_,i64>(0),1);
     db.execute("UPDATE watch_tower.rule_evaluation_queue SET status='failed',last_error_code='fixture-evaluation'
                 WHERE record_id=$1", &[&id]).await?;
-    let alert=crate::store::list_followup_delivery_alerts(&pool).await?;
+    let alert=crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
     let evaluation=alert["rule_evaluation_alerts"].as_array().context("evaluation alerts")?;
     assert_eq!(evaluation.len(),1);
     assert_eq!(evaluation[0]["last_error_code"],"fixture-evaluation");
@@ -281,5 +281,44 @@ async fn operator_alerts_include_each_rule_processing_stage() -> Result<()> {
         assert_eq!(item["record_id"],id);
         assert_eq!(item["last_error_code"],code);
     }
+    // All event failures and the state failure share a timestamp and must
+    // still paginate by stable identity. The rule stages are included as well.
+    db.batch_execute("
+        UPDATE watch_tower.record_rule_failure SET failed_at='2025-01-01T00:00:00Z';
+        INSERT INTO watch_tower.ingest_event_failure(stream_sequence,published_at,reason_code,attempts,failed_at)
+        SELECT i,'2025-01-01T00:00:00Z','fixture',1,'2025-01-01T00:00:00Z'
+        FROM generate_series(1,421) i;
+        INSERT INTO watch_tower.followup_role(domain_id,role) VALUES ('audit-alerts','reviewer');
+        INSERT INTO watch_tower.followup_request
+          (idempotency_key,subject_id,domain_id,adapter_id,record_id,reason_code,role,urgency,created_at)
+        SELECT 'page-'||i,'audit-owner','audit-alerts','fixture','fixture-'||i,'fixture','reviewer','routine','2025-01-01T00:00:00Z'
+        FROM generate_series(1,205) i;
+    ").await?;
+    let mut args=json!({});
+    let mut seen=std::collections::BTreeSet::new();
+    for expected in [200,200,24] {
+        let page=crate::store::list_followup_delivery_alerts(&pool,&args).await?;
+        let rows=page["processing_alerts"].as_array().context("processing page")?;
+        assert_eq!(rows.len(),expected);
+        assert!(rows.iter().all(|row| seen.insert(row.to_string())));
+        args=json!({"processing_cursor":page["processing_next_cursor"]});
+        assert_eq!(page["processing_truncated"],expected==200);
+    }
+    assert_eq!(seen.len(),424);
+    assert!(args["processing_cursor"].is_null());
+
+    let first=crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
+    let second=crate::store::list_followup_delivery_alerts(
+        &pool,&json!({"workflow_cursor":first["workflow_next_cursor"]}),
+    ).await?;
+    assert_eq!(first["alerts"].as_array().context("workflow page")?.len(),200);
+    assert_eq!(second["alerts"].as_array().context("last workflow page")?.len(),5);
+    let workflow_keys: std::collections::BTreeSet<&str> = [&first,&second].into_iter()
+        .flat_map(|page| page["alerts"].as_array().into_iter().flatten())
+        .filter_map(|row| row["idempotency_key"].as_str())
+        .collect();
+    assert_eq!(workflow_keys.len(),205);
+    assert!(second["workflow_next_cursor"].is_null());
+    assert!(crate::store::list_followup_delivery_alerts(&pool,&json!({"processing_cursor":"!"})).await.is_err());
     Ok(())
 }

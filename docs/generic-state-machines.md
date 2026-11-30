@@ -105,6 +105,8 @@ MQTT -> Mosquitto -> Bento -> HTTP ┘                    ├─ store event and
 
 An event is committed with its state-machine result. A durable revision queue evaluates record inputs after the record commits. The journal deduplicates event keys and record revisions. Late events and new revisions are evaluated against the current state at processing time. The server validates expressions at registration and limits their size and evaluation work.
 
+The retention sweep and record erasure use the same state cleanup. When calculated state may depend on a removed input, cleanup restores the last unaffected state or the registered initial state. Existing follow-up actions are not replayed.
+
 The record queue retries transient database failures. A terminal failure rolls back the revision's state changes and records a reason code in `watch_tower.record_rule_failure`. Affected state reads fall back to the last valid state before that record contributed, and later revisions resume from that state.
 
 Machine definitions are scoped by subject and domain. Registration requires active read and write consent. The follow-up queue rechecks the consent, rule version, and source revision before delivery. Watch Tower creates the request and the connected Workflow worker executes it. Use `evaluate_data_habit` from a client or scheduler for closed-period evaluations.

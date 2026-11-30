@@ -575,26 +575,46 @@ pub async fn monitor_followup_deadlines(pool: &Pool) -> Result<u64> {
     Ok(deadlines + heartbeats)
 }
 
-pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
+fn alert_cursor<T: serde::de::DeserializeOwned>(args: &Value, name: &str) -> Result<Option<T>> {
+    let Some(value) = args.get(name) else { return Ok(None) };
+    let cursor = value.as_str().filter(|cursor| cursor.len() <= 4096).context("invalid alert cursor")?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cursor).context("invalid alert cursor")?;
+    Ok(Some(serde_json::from_slice(&bytes).context("invalid alert cursor")?))
+}
+
+fn encode_alert_cursor(value: &Value) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+}
+
+pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<Value> {
+    let (workflow_time, workflow_id) = alert_cursor::<(DateTime<Utc>,i64)>(args,"workflow_cursor")?
+        .map_or((None,None), |(time,id)| (Some(time),Some(id)));
+    let (time, stage, key) = alert_cursor::<(DateTime<Utc>,String,String)>(args,"processing_cursor")?
+        .map_or((None,None,None), |(time,stage,key)| (Some(time),Some(stage),Some(key)));
     let client = pool.get().await?;
     let rows = client.query(
         "SELECT idempotency_key,subject_id,record_id,record_revision,role,urgency,dispatch_state,
                 workflow_id,workflow_run_id,workflow_deadline_at,workflow_deadline_alerted_at,created_at,
                 superseded_by_revision,cancellation_requested_at,cancellation_acknowledged_at,cancellation_outcome,
                 cancellation_reason,workflow_heartbeat_deadline_at,workflow_heartbeat_alerted_at,
-                rule_decision_id,rule_id,rule_version
+                rule_decision_id,rule_id,rule_version,coalesce(workflow_deadline_at,created_at),id
            FROM watch_tower.followup_request
-          WHERE (dispatch_state='pending' AND created_at < now()-interval '5 minutes')
+          WHERE ((dispatch_state='pending' AND created_at < now()-interval '5 minutes')
              OR (dispatch_state='dispatched' AND workflow_finished_at IS NULL
                  AND workflow_deadline_at <= now())
              OR (dispatch_state='dispatched' AND workflow_finished_at IS NULL
                  AND workflow_heartbeat_deadline_at <= now())
              OR watch_tower.followup_cancellation_pending(
-                   cancellation_requested_at,cancellation_acknowledged_at,cancellation_outcome)
-          ORDER BY coalesce(workflow_deadline_at,created_at),id LIMIT 200",
-        &[],
+                   cancellation_requested_at,cancellation_acknowledged_at,cancellation_outcome))
+            AND ($1::timestamptz IS NULL OR (coalesce(workflow_deadline_at,created_at),id)>($1,$2))
+          ORDER BY coalesce(workflow_deadline_at,created_at),id LIMIT 201",
+        &[&workflow_time,&workflow_id],
     ).await?;
-    let alerts: Vec<Value> = rows.iter().map(|row| serde_json::json!({
+    let workflow_next_cursor = (rows.len()>200).then(|| {
+        let row = &rows[199];
+        encode_alert_cursor(&json!([row.get::<_,DateTime<Utc>>(22),row.get::<_,i64>(23)]))
+    });
+    let alerts: Vec<Value> = rows.iter().take(200).map(|row| serde_json::json!({
         "idempotency_key":row.get::<_,String>(0),"subject_id":row.get::<_,String>(1),
         "record_id":row.get::<_,String>(2),"record_revision":row.get::<_,i64>(3),
         "role":row.get::<_,String>(4),"urgency":row.get::<_,String>(5),
@@ -620,18 +640,19 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
               FROM watch_tower.rule_evaluation_queue
              WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes')
                  OR (status='claimed' AND lease_until<=now())
-             ORDER BY created_at,id LIMIT 201
+         ), legacy_evaluation AS (
+            SELECT * FROM evaluation ORDER BY created_at,queue_id LIMIT 201
          ), rule_processing AS (
             SELECT created_at, 'evaluation' AS stage, queue_id::text AS work_key, to_jsonb(e) AS details
               FROM evaluation e
             UNION ALL
-            SELECT f.failed_at,'state_application',f.record_id||':'||f.revision,
+            SELECT f.failed_at,'state_application',jsonb_build_array(f.subject_id,f.domain_id,f.record_id,f.revision)::text,
                    jsonb_build_object('subject_id',f.subject_id,'domain_id',f.domain_id,'record_id',f.record_id,
                        'record_revision',f.revision,'status','failed','attempts',f.attempts,
                        'last_error_code',f.reason_code,'sqlstate',f.sqlstate,'created_at',f.failed_at)
               FROM watch_tower.record_rule_failure f
             UNION ALL
-            SELECT d.evaluated_at,'result_delivery',w.decision_id||':'||w.consumer_id,
+            SELECT d.evaluated_at,'result_delivery',jsonb_build_array(w.decision_id,w.consumer_id)::text,
                    jsonb_build_object('subject_id',d.subject_id,'domain_id',d.domain_id,'record_id',d.record_id,
                        'record_revision',d.record_revision,'rule_id',d.rule_id,'rule_version',d.rule_version,
                        'decision_id',w.decision_id,'consumer_id',w.consumer_id,'status',w.status,
@@ -642,37 +663,45 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
              WHERE w.status='failed' OR (w.status IN ('waiting','retry')
                    AND d.evaluated_at<now()-interval '5 minutes')
          ), bounded_rules AS (
-            SELECT * FROM rule_processing ORDER BY created_at,stage,work_key,details LIMIT 201
+            SELECT * FROM rule_processing ORDER BY created_at,stage,work_key LIMIT 201
          ), processing AS (
-            SELECT * FROM bounded_rules
+            SELECT * FROM rule_processing
             UNION ALL
-            SELECT f.failed_at,'event_storage',f.stream_sequence::text,
+            SELECT f.failed_at,'event_storage',jsonb_build_array(f.stream_sequence,extract(epoch from f.published_at))::text,
                    jsonb_build_object('subject_id',f.subject_id,'domain_id',f.domain_id,'kind',f.kind,
                        'stream_sequence',f.stream_sequence,'published_at',f.published_at,
                        'status','failed','attempts',f.attempts,'last_error_code',f.reason_code,
                        'sqlstate',f.sqlstate,'created_at',f.failed_at)
               FROM watch_tower.ingest_event_failure f
          ), bounded AS (
-            SELECT * FROM processing ORDER BY created_at,stage,work_key,details LIMIT 201
+            SELECT * FROM processing
+             WHERE $1::timestamptz IS NULL OR (created_at,stage,work_key)>($1,$2,$3)
+             ORDER BY created_at,stage,work_key LIMIT 201
          )
          SELECT coalesce((SELECT jsonb_agg(to_jsonb(e) ORDER BY created_at,queue_id)
-               FROM (SELECT * FROM evaluation ORDER BY created_at,queue_id LIMIT 200) e),'[]') AS evaluation,
-                (SELECT count(*)>200 FROM evaluation),
+               FROM (SELECT * FROM legacy_evaluation ORDER BY created_at,queue_id LIMIT 200) e),'[]') AS evaluation,
+                (SELECT count(*)>200 FROM legacy_evaluation),
                 coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
-                       ORDER BY created_at,stage,work_key,details)
-                 FROM (SELECT * FROM bounded_rules ORDER BY created_at,stage,work_key,details LIMIT 200) work),'[]'),
+                       ORDER BY created_at,stage,work_key)
+                 FROM (SELECT * FROM bounded_rules ORDER BY created_at,stage,work_key LIMIT 200) work),'[]'),
                 (SELECT count(*)>200 FROM bounded_rules),
                 coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
-                           ORDER BY created_at,stage,work_key,details)
-                 FROM (SELECT * FROM bounded ORDER BY created_at,stage,work_key,details LIMIT 200) work),'[]'),
-                (SELECT count(*)>200 FROM bounded)",
-        &[],
+                           ORDER BY created_at,stage,work_key)
+                 FROM (SELECT * FROM bounded ORDER BY created_at,stage,work_key LIMIT 200) work),'[]'),
+                (SELECT count(*)>200 FROM bounded),
+                CASE WHEN (SELECT count(*)>200 FROM bounded) THEN
+                    (SELECT jsonb_build_array(created_at,stage,work_key)
+                       FROM bounded ORDER BY created_at,stage,work_key OFFSET 199 LIMIT 1)
+                END",
+        &[&time,&stage,&key],
     ).await?;
+    let processing_next_cursor = row.get::<_,Option<Value>>(6).as_ref().map(encode_alert_cursor);
     Ok(serde_json::json!({
-        "alerts":alerts,"truncated":alerts.len()==200,
+        "alerts":alerts,"truncated":workflow_next_cursor.is_some(),"workflow_next_cursor":workflow_next_cursor,
         "rule_evaluation_alerts":row.get::<_,Value>(0),"rule_evaluations_truncated":row.get::<_,bool>(1),
         "rule_processing_alerts":row.get::<_,Value>(2),"rule_processing_truncated":row.get::<_,bool>(3),
-        "processing_alerts":row.get::<_,Value>(4),"processing_truncated":row.get::<_,bool>(5)
+        "processing_alerts":row.get::<_,Value>(4),"processing_truncated":row.get::<_,bool>(5),
+        "processing_next_cursor":processing_next_cursor
     }))
 }
 

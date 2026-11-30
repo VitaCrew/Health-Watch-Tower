@@ -807,69 +807,86 @@ END $$;
 -- Name: erase_record_rule_history(text, text, text); Type: FUNCTION; Schema: watch_tower; Owner: -
 --
 
-CREATE FUNCTION watch_tower.erase_record_rule_history(p_subject text, p_domain text, p_record text) RETURNS void
-    LANGUAGE plpgsql
-    AS $$
+CREATE FUNCTION watch_tower.discarded_state_inputs(p_subject text, p_domain text, p_record text)
+RETURNS TABLE(subject_id text, domain_id text, machine_id text, entity_id text,
+              processed_at timestamptz, input_kind text, kind text, source_id text, event_key text)
+LANGUAGE sql STABLE AS $$
+    SELECT t.subject_id,t.domain_id,t.machine_id,t.entity_id,t.processed_at,
+           t.input_kind,t.kind,t.source_id,t.event_key
+    FROM watch_tower.state_machine_transition t
+    WHERE (p_subject IS NULL OR t.subject_id=p_subject)
+      AND (p_domain IS NULL OR t.domain_id=p_domain)
+      AND CASE WHEN p_record IS NOT NULL THEN t.origin_record_id=p_record ELSE
+        t.input_kind='event' AND EXISTS (
+            SELECT FROM watch_tower.ingest_type i
+            WHERE (i.domain_id,i.kind,i.schema_version)=(t.domain_id,t.kind,t.schema_version)
+              AND NOT watch_tower.retention_allows(t.occurred_at,i.retention)
+        ) END;
+$$;
+
+CREATE FUNCTION watch_tower.discard_state_inputs(p_subject text, p_domain text, p_record text)
+RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     entry record;
     latest record;
     derived boolean;
 BEGIN
     FOR entry IN
-        SELECT t.machine_id,t.entity_id,min(t.processed_at) AS cutoff
-          FROM watch_tower.state_machine_transition t
-         WHERE (t.subject_id,t.domain_id,t.input_kind,t.source_id)=(p_subject,p_domain,'record','record')
-           AND EXISTS (SELECT FROM watch_tower.record_revision r
-             WHERE (r.subject_id,r.domain_id,r.record_id)=(p_subject,p_domain,p_record)
-               AND t.event_key=r.record_id||':'||r.revision::text)
-         GROUP BY t.machine_id,t.entity_id
-         ORDER BY t.machine_id,t.entity_id
+        SELECT t.subject_id,t.domain_id,t.machine_id,t.entity_id,min(t.processed_at) AS cutoff
+        FROM watch_tower.discarded_state_inputs(p_subject,p_domain,p_record) t
+        GROUP BY t.subject_id,t.domain_id,t.machine_id,t.entity_id
+        ORDER BY t.subject_id,t.domain_id,t.machine_id,t.entity_id
     LOOP
-        PERFORM pg_advisory_xact_lock(hashtextextended(
-            jsonb_build_array('state-instance',p_subject,p_domain,entry.machine_id,entry.entity_id)::text,0));
+        PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array(
+            'state-instance',entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)::text,0));
 
-        -- A calculated state can carry facts from earlier transitions. Rewind
-        -- to the unaffected prefix without rerunning rules or follow-up actions.
+        -- Calculated states can carry earlier input. Preserve the unaffected
+        -- prefix without invoking rules or issuing follow-ups again.
         SELECT EXISTS (
             SELECT FROM watch_tower.state_machine_transition t
             JOIN watch_tower.state_machine_definition d
               ON (d.subject_id,d.domain_id,d.machine_id,d.version)
                 =(t.definition_owner,t.domain_id,t.machine_id,t.definition_version)
             WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)
-                =(p_subject,p_domain,entry.machine_id,entry.entity_id)
+                =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
               AND t.processed_at>=entry.cutoff AND t.applied
               AND (d.transitions->t.transition_index) ? 'to_state_cel'
         ) INTO derived;
         DELETE FROM watch_tower.state_machine_transition t
          WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)
-             =(p_subject,p_domain,entry.machine_id,entry.entity_id)
-           AND ((derived AND t.processed_at>=entry.cutoff)
-             OR ((t.input_kind,t.source_id)=('record','record')
-               AND EXISTS (SELECT FROM watch_tower.record_revision r
-                 WHERE (r.subject_id,r.domain_id,r.record_id)=(p_subject,p_domain,p_record)
-                   AND t.event_key=r.record_id||':'||r.revision::text)));
+             =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
+           AND ((t.processed_at>=entry.cutoff AND (derived OR NOT t.applied))
+             OR EXISTS (
+                SELECT FROM watch_tower.discarded_state_inputs(entry.subject_id,entry.domain_id,p_record) x
+                 WHERE (x.machine_id,x.entity_id,x.input_kind,x.kind,x.source_id,x.event_key)=
+                       (t.machine_id,t.entity_id,t.input_kind,t.kind,t.source_id,t.event_key)
+             ));
 
-        SELECT t.definition_version,t.definition_owner,t.current_state
-          INTO latest
+        SELECT t.definition_version,t.definition_owner,t.current_state INTO latest
           FROM watch_tower.state_machine_transition t
          WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)
-             =(p_subject,p_domain,entry.machine_id,entry.entity_id)
-           AND t.source_invalidated_at IS NULL
-         ORDER BY t.processed_at DESC,t.source_id,t.event_key LIMIT 1;
+             =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
+           AND t.applied AND t.source_invalidated_at IS NULL
+         ORDER BY t.processed_at DESC,t.source_id DESC,t.event_key DESC LIMIT 1;
         IF FOUND THEN
             UPDATE watch_tower.state_machine_current c
                SET definition_version=latest.definition_version,definition_owner=latest.definition_owner,
                    state=latest.current_state,revision=c.revision+1,updated_at=now()
              WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)
-                 =(p_subject,p_domain,entry.machine_id,entry.entity_id);
+                 =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
+               AND (c.definition_version,c.definition_owner,c.state) IS DISTINCT FROM
+                   (latest.definition_version,latest.definition_owner,latest.current_state);
         ELSE
             DELETE FROM watch_tower.state_machine_current c
              WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)
-                 =(p_subject,p_domain,entry.machine_id,entry.entity_id);
+                 =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id);
         END IF;
     END LOOP;
 END;
 $$;
+
+CREATE FUNCTION watch_tower.erase_record_rule_history(p_subject text, p_domain text, p_record text) RETURNS void
+LANGUAGE sql AS $$ SELECT watch_tower.discard_state_inputs(p_subject,p_domain,p_record) $$;
 
 
 --
@@ -3024,6 +3041,7 @@ CREATE TABLE watch_tower.ingest_event_failure (
     reason_code text NOT NULL,
     sqlstate text,
     attempts bigint NOT NULL,
+    advisory_id text UNIQUE,
     failed_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (stream_sequence,published_at)
 );
