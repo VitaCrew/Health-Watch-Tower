@@ -130,8 +130,9 @@ with `WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD` and
 `WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD`. The scoped broker binds to
 loopback port 1884 by default.
 
-After claiming a Watch Tower source, use its source bearer to call the
-returned `mqtt_binding_path`. With the scoped broker configured, the API
+Use the source bearer to call `POST /ingest/v1/sources/broker-binding`.
+The connection claim response exposes this endpoint as `broker_binding_path`
+when scoped broker binding is available for the source. With the scoped broker configured, the API
 provisions an individual Mosquitto publisher and returns its broker endpoint,
 username, password, and allowed event and series topics. The publisher grants
 apply only to those topics. Repeat the binding request if broker enrollment
@@ -140,7 +141,14 @@ on the corresponding topic, with QoS 1. When a source is revoked or its token
 is replaced, the old topic immediately stops admitting data. A background job
 retries removing the corresponding publisher from Mosquitto.
 
-The scoped bridge stores pending messages on the Bento volume. The smoke test covers delivery across API downtime and a Bento restart, replay deduplication, and source revocation.
+Bento routes event and series topics to `/ingest/v1/events` and
+`/ingest/v1/series` respectively. It signs a credential for the specific
+topic binding and channel, while the API checks the active source and its
+allowed kinds on every write. The original JSON body is forwarded unchanged.
+Upgrade the API and Bento together, and retain the Bento volume and broker
+state so pending deliveries and existing publisher bindings survive the upgrade.
+The smoke test covers delivery across API downtime and a Bento restart,
+replay deduplication, and source revocation.
 
 Run the MQTT, Hevy, and Liftosaur integration test from the repository root with local Docker and a
 native Watch Tower build. The harness creates disposable containers and uses

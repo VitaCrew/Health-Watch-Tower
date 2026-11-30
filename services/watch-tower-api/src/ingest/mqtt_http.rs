@@ -1,13 +1,10 @@
 use super::*;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct BridgeMessage {
-    topic: String,
-    body: Value,
-}
+use ring::hmac;
 
 type HttpError = (StatusCode, String);
+
+pub(super) const BROKER_BINDING_PATH: &str = "/ingest/v1/sources/broker-binding";
 
 pub(super) async fn bind(
     State(state): State<StateData>,
@@ -114,50 +111,21 @@ async fn is_active(
     ).await.map(|row| row.is_some())
 }
 
-fn parse_topic(topic: &str) -> Result<(&str, &str), HttpError> {
-    let invalid = || (StatusCode::BAD_REQUEST, "invalid scoped MQTT topic".into());
-    let mut parts = topic.split('/');
-    if parts.next() != Some("watchtower-source") {
-        return Err(invalid());
-    }
-    let route = parts.next().ok_or_else(invalid)?;
-    let channel = parts.next().ok_or_else(invalid)?;
-    if parts.next().is_some()
-        || route.len() != 43
-        || !route
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        || !matches!(channel, "event" | "series")
-    {
-        return Err(invalid());
-    }
-    Ok((route, channel))
-}
-
-pub(super) async fn write(
-    State(state): State<StateData>,
-    headers: HeaderMap,
-    Json(message): Json<BridgeMessage>,
-) -> Result<(StatusCode, Json<Value>), HttpError> {
-    let bearer = headers
-        .get("Authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    if !state
-        .mqtt_bridge_token
-        .as_ref()
-        .zip(bearer)
-        .is_some_and(|(expected, supplied)| {
-            bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()))
-        })
-    {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "bridge authorization required".into(),
-        ));
-    }
-    let (route, channel) = parse_topic(&message.topic)?;
-    let hash: Vec<u8> = state
+pub(super) async fn ingest_source_hash(
+    state: &StateData,
+    headers: &HeaderMap,
+    channel: &str,
+) -> Result<Vec<u8>, HttpError> {
+    let bearer = source_bearer(headers)?;
+    let Some(credential) = bearer.strip_prefix("mqtt-v1.") else {
+        return source_token_hash(headers);
+    };
+    let route = verify_route(
+        state.mqtt_bridge_token.as_deref().map(String::as_str),
+        credential,
+        channel,
+    )?;
+    state
         .pool
         .get()
         .await
@@ -170,25 +138,49 @@ pub(super) async fn write(
         )
         .await
         .map_err(internal)?
-        .ok_or((StatusCode::FORBIDDEN, "MQTT source is not active".into()))?
-        .get(0);
-    let invalid = |_| {
+        .map(|row| row.get(0))
+        .ok_or((StatusCode::FORBIDDEN, "MQTT source is not active".into()))
+}
+
+fn verify_route<'a>(
+    bridge_secret: Option<&str>,
+    credential: &'a str,
+    channel: &str,
+) -> Result<&'a str, HttpError> {
+    let denied = || {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid MQTT message body".into(),
+            StatusCode::UNAUTHORIZED,
+            "invalid MQTT ingest credential".into(),
         )
     };
-    match channel {
-        "event" => {
-            let request = serde_json::from_value(message.body).map_err(invalid)?;
-            write_source_event(&state.pool, &hash, request).await
-        }
-        _ => {
-            let request = serde_json::from_value(message.body).map_err(invalid)?;
-            let result = series_http::write_source_series(&state.pool, &hash, request).await?;
-            Ok((StatusCode::OK, result))
-        }
+    let secret = bridge_secret.ok_or_else(denied)?;
+    let (route, signature) = credential.split_once('.').ok_or_else(denied)?;
+    if route.len() != 43
+        || signature.len() != 43
+        || !route
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(denied());
     }
+    let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| denied())?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let message = format!("mqtt-v1/watchtower-source/{route}/{channel}");
+    hmac::verify(&key, message.as_bytes(), &signature).map_err(|_| denied())?;
+    Ok(route)
+}
+
+// Test producer matching the Bento mapping. The MQTT smoke test also exercises
+// the actual Bento configuration across the broker and both HTTP routes.
+#[cfg(test)]
+pub(super) fn test_bearer(secret: &str, topic: &str) -> String {
+    let route = topic.split('/').nth(1).unwrap();
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let signature = hmac::sign(&key, format!("mqtt-v1/{topic}").as_bytes());
+    format!(
+        "mqtt-v1.{route}.{}",
+        URL_SAFE_NO_PAD.encode(signature.as_ref())
+    )
 }
 
 #[cfg(test)]
@@ -196,20 +188,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_only_exact_scoped_topics() {
+    fn signed_mqtt_credential_is_bound_to_one_route_and_channel() {
         let route = "a".repeat(43);
+        let secret = "test-bridge-credential-not-a-real-secret".to_owned();
+        let token = test_bearer(&secret, &format!("watchtower-source/{route}/series"));
+        let credential = token.strip_prefix("mqtt-v1.").unwrap();
         assert_eq!(
-            parse_topic(&format!("watchtower-source/{route}/series")).unwrap(),
-            (route.as_str(), "series")
+            verify_route(Some(&secret), credential, "series").unwrap(),
+            route
         );
-        for topic in [
-            "watchtower/#",
-            "watchtower-source/+/series",
-            "watchtower-source/a/event",
-            "watchtower-source/a/series/more",
-        ] {
-            assert!(parse_topic(topic).is_err(), "{topic}");
-        }
+        assert!(verify_route(Some(&secret), credential, "event").is_err());
+        assert!(verify_route(None, credential, "series").is_err());
+        let forged = credential.replacen(&route, &"b".repeat(43), 1);
+        assert!(verify_route(Some(&secret), &forged, "series").is_err());
     }
 
     #[tokio::test]
@@ -282,29 +273,27 @@ mod tests {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
         let body = json!({"kind":kind,"request_key":"same-request",
             "samples":[{"sample_key":"same-sample","occurred_at":now,"value":{"nested":[1,"two"]}}]});
-        let batch = |topic: &str| BridgeMessage {
-            topic: topic.to_owned(),
-            body: body.clone(),
+        let submit = |credential: String| {
+            let state = state.clone();
+            let headers = header(&credential);
+            let body = body.clone();
+            async move {
+                series_http::write(
+                    State(state),
+                    headers,
+                    Json(serde_json::from_value(body).expect("valid sample fixture")),
+                )
+                .await
+            }
         };
         assert_eq!(
-            write(
-                State(state.clone()),
-                header("incorrect"),
-                Json(batch(&topics[0]))
-            )
-            .await
-            .unwrap_err()
-            .0,
+            submit(bridge_token.to_owned()).await.unwrap_err().0,
             StatusCode::UNAUTHORIZED
         );
         for topic in &topics {
-            let (_, Json(receipt)) = write(
-                State(state.clone()),
-                header(bridge_token),
-                Json(batch(topic)),
-            )
-            .await
-            .map_err(|(_, message)| anyhow::anyhow!(message))?;
+            let Json(receipt) = submit(test_bearer(bridge_token, topic))
+                .await
+                .map_err(|(_, message)| anyhow::anyhow!(message))?;
             assert_eq!(receipt["status"], "accepted");
         }
         let db = pool.get().await?;
@@ -319,23 +308,15 @@ mod tests {
         )
         .await?;
         assert_eq!(
-            write(
-                State(state.clone()),
-                header(bridge_token),
-                Json(batch(&topics[0]))
-            )
-            .await
-            .unwrap_err()
-            .0,
+            submit(test_bearer(bridge_token, &topics[0]))
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::FORBIDDEN
         );
-        let (_, Json(receipt)) = write(
-            State(state.clone()),
-            header(bridge_token),
-            Json(batch(&topics[1])),
-        )
-        .await
-        .map_err(|(_, message)| anyhow::anyhow!(message))?;
+        let Json(receipt) = submit(test_bearer(bridge_token, &topics[1]))
+            .await
+            .map_err(|(_, message)| anyhow::anyhow!(message))?;
         assert_eq!(receipt["status"], "replayed");
         let replacement = issue_source(
             &**db,
@@ -370,23 +351,15 @@ mod tests {
             .context("replacement topic missing")?;
         assert!(!topics.iter().any(|topic| topic == replacement_topic));
         assert_eq!(
-            write(
-                State(state.clone()),
-                header(bridge_token),
-                Json(batch(&topics[0]))
-            )
-            .await
-            .unwrap_err()
-            .0,
+            submit(test_bearer(bridge_token, &topics[0]))
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::FORBIDDEN
         );
-        let (_, Json(receipt)) = write(
-            State(state),
-            header(bridge_token),
-            Json(batch(replacement_topic)),
-        )
-        .await
-        .map_err(|(_, message)| anyhow::anyhow!(message))?;
+        let Json(receipt) = submit(test_bearer(bridge_token, replacement_topic))
+            .await
+            .map_err(|(_, message)| anyhow::anyhow!(message))?;
         assert_eq!(receipt["status"], "replayed");
         Ok(())
     }

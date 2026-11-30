@@ -337,19 +337,18 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     let (_, Json(binding)) = mqtt_http::bind(State(bridge.clone()), bearer(token))
         .await.map_err(|(_, message)| anyhow::anyhow!(message))?;
     let topic = binding["event_topic"].as_str().context("MQTT event topic")?;
-    let bridge_body = |minutes: Value| serde_json::from_value(json!({
-        "topic":topic,"body":{
-            "kind":kind,"event_key":"scoped-mqtt","schema_version":version,
-            "occurred_at":occurred_at,"payload":{"minutes":minutes}
-        }
+    let credential = mqtt_http::test_bearer(bridge_token, topic);
+    let event_body = |minutes: Value| serde_json::from_value(json!({
+        "kind":kind,"event_key":"scoped-mqtt","schema_version":version,
+        "occurred_at":occurred_at,"payload":{"minutes":minutes}
     }));
-    let invalid = mqtt_http::write(
-        State(bridge.clone()), bearer(bridge_token), Json(bridge_body(json!("invalid"))?),
-    ).await.expect_err("MQTT bridge must reject an invalid event payload");
+    let invalid = ingest_event(
+        State(bridge.clone()), bearer(&credential), Json(event_body(json!("invalid"))?),
+    ).await.expect_err("shared event route must reject an invalid MQTT payload");
     assert_eq!(invalid.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(stream.info().await?.state.last_sequence, disabled_sequence);
-    let (status, _) = mqtt_http::write(
-        State(bridge), bearer(bridge_token), Json(bridge_body(json!(7))?),
+    let (status, _) = ingest_event(
+        State(bridge), bearer(&credential), Json(event_body(json!(7))?),
     ).await.map_err(|(_, message)| anyhow::anyhow!(message))?;
     assert_eq!(status, StatusCode::ACCEPTED);
     let mqtt_sequence = stream.info().await?.state.last_sequence;

@@ -230,7 +230,7 @@ pub(super) async fn claim(
     .await?;
     tx.commit().await.map_err(internal)?;
     if mqtt_available {
-        registration["mqtt_binding_path"] = json!("/ingest/v1/mqtt/binding");
+        registration["broker_binding_path"] = json!(super::mqtt_http::BROKER_BINDING_PATH);
     }
     Ok(([(CACHE_CONTROL, "no-store")], Json(registration)))
 }

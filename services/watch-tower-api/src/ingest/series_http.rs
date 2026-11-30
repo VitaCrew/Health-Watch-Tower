@@ -6,7 +6,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{ensure_identifier, internal, source_token_hash, StateData};
+use super::{ensure_identifier, internal, mqtt_http, StateData};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,7 +23,7 @@ pub(super) async fn write(
     headers: HeaderMap,
     Json(request): Json<SeriesRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let hash = source_token_hash(&headers)?;
+    let hash = mqtt_http::ingest_source_hash(&state, &headers, "series").await?;
     write_source_series(&state.pool, &hash, request).await
 }
 

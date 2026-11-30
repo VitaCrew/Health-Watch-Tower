@@ -57,8 +57,7 @@ pub fn router(pool: Pool, admin_token: String, event_ingest: bool) -> Router {
         broker.start(pool.clone());
     }
     let app = if mqtt_bridge_token.is_some() {
-        app.route("/ingest/v1/mqtt", post(mqtt_http::write))
-            .route("/ingest/v1/mqtt/binding", post(mqtt_http::bind))
+        app.route(mqtt_http::BROKER_BINDING_PATH, post(mqtt_http::bind))
     } else {
         app
     };
@@ -1082,7 +1081,7 @@ async fn ingest_event(
     headers: HeaderMap,
     Json(request): Json<EventRequest>,
 ) -> std::result::Result<(StatusCode, Json<Value>), (StatusCode, String)> {
-    let hash = source_token_hash(&headers)?;
+    let hash = mqtt_http::ingest_source_hash(&state, &headers, "event").await?;
     write_source_event(&state.pool, &hash, request).await
 }
 
@@ -1163,8 +1162,8 @@ async fn source_scope(
     }))))
 }
 
-fn source_token_hash(headers: &HeaderMap) -> std::result::Result<Vec<u8>, (StatusCode, String)> {
-    let bearer = headers
+fn source_bearer(headers: &HeaderMap) -> std::result::Result<&str, (StatusCode, String)> {
+    headers
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
@@ -1172,7 +1171,11 @@ fn source_token_hash(headers: &HeaderMap) -> std::result::Result<Vec<u8>, (Statu
         .ok_or((
             StatusCode::UNAUTHORIZED,
             "missing source bearer token".into(),
-        ))?;
+        ))
+}
+
+fn source_token_hash(headers: &HeaderMap) -> std::result::Result<Vec<u8>, (StatusCode, String)> {
+    let bearer = source_bearer(headers)?;
     Ok(digest::digest(&digest::SHA256, bearer.as_bytes())
         .as_ref()
         .to_vec())

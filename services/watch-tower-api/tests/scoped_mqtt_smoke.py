@@ -229,7 +229,7 @@ class Fixture:
                 "subject_id": subject, "domain_id": "fixture", "source_id": "gateway",
                 "allowed_kinds": [EVENT_KIND], "allowed_series_kinds": [SERIES_KIND],
             })
-            yield self.request("/ingest/v1/mqtt/binding", grant["token"], {})
+            yield self.request("/ingest/v1/sources/broker-binding", grant["token"], {})
 
     def seed_single_mqtt(self):
         return self.request("/ingest/v1/sources", self.control, {
@@ -374,6 +374,13 @@ def check_hevy(fixture, pages, workout, secret):
 
 def smoke(fixture):
     fixture.start_api()
+    for path in ("/ingest/v1/mqtt", "/ingest/v1/mqtt/binding"):
+        try:
+            fixture.request(path, fixture.bridge_token, {})
+        except HTTPError as error:
+            check(error.code == 404, f"retired endpoint {path} returned {error.code}")
+        else:
+            raise RuntimeError(f"retired endpoint {path} is still serving requests")
     first, second = fixture.seed()
     mqtt_token = fixture.seed_single_mqtt()
     hevy_token, liftosaur_token, key, secret = (secrets.token_hex(32) for _ in range(4))
