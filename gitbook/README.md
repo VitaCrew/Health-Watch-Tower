@@ -1,57 +1,12 @@
 # How It Works
 
-```mermaid
-flowchart TD
-    subgraph Agent["AI Agent"]
-        AI["AI Agent client"]
-        Workflow["Existing Cron and Workflow<br/>Finalize responses, nonresponses, and deadlines"]
-    end
-    AI -->|"/mcp"| MCP["Health Watch Tower MCP"]
-    Workflow -->|"Final outcome via the existing MCP call"| MCP
-    MCP -->|"Check permissions"| Access["Permissions, consent, and audit"]
-    Access -->|"Read and manage plans and records"| Timetable["Timetable<br/>Validate and link plans and records"]
-    Access -->|"Register review requests"| Followup["Follow-up tasks and reviewer assignment"]
-    Devices["Devices and cloud providers"] --> Collect["Wearable ingestion and normalization"]
+[**Explore the interactive system architecture**](https://vitacrew.github.io/Health-Watch-Tower/)
 
-    subgraph DB["DB"]
-        PlanData[("Plan")]
-        Original[("Record · Personal health events<br/>personal_health_record")]
-        Canonical[("Canonical record lookup across providers<br/>Matching workout or sleep type, start time, and end time")]
-        Revision[("Record revision history")]
-        StateEvent[("Event journal and delivery queue")]
-        RuleData[("Rule versions and evaluation history")]
-        Wearable[("Wearable sessions and provider summaries<br/>wearable_record · details")]
-        Series[("Raw time series in monthly partitions<br/>heart_rate_sample · hrv_sample · gps_point")]
-        Summary[("Aggregates by time bucket<br/>wearable_series_summary · revision")]
-    end
+[![Health Watch Tower architecture with layers for clients, identity and policy, ingestion, planning, and storage](assets/system-architecture.png)](https://vitacrew.github.io/Health-Watch-Tower/)
 
-    Timetable -->|"Read, create, and update plans"| PlanData
-    PlanData ---|"Plan ID and version"| Original
-    Timetable -->|"Read, save, correct, and delete records"| Original
-    Original -->|"Select a canonical row for duplicates and preserve provenance"| Canonical
-    Timetable -->|"Retain versions and deletion status"| Revision
-    Timetable -->|"Log change events in the same transaction"| StateEvent
-    StateEvent -->|"Apply state events and retry delivery"| HSM["HSM · Update personal health state"]
-    Workflow <-->|"Run reviews and exchange request keys"| MCP
+The explorer shows the development architecture. Select a layer to see the detailed diagrams.
 
-    Collect --> Wearable
-    Wearable -->|"Project sleep and workout sessions into shared records"| Original
-    Wearable -->|"Sleep and workout session details"| Timetable
-
-    Collect -->|"Normalize and store high-frequency samples separately"| Series
-    Series -->|"Coalesce changes in the dirty bucket queue"| Summary
-    Summary -->|"Recompute each bucket and increment its revision"| StateEvent
-    Summary -->|"Read summaries for a time range"| Timetable
-    Summary -->|"Idempotent outbox for summary changes"| StateEvent
-    Access -->|"Verify consent and read details for a time range"| Series
-
-    Original -.->|"Versioned records"| Decision["Rule management and evaluation"]
-    Decision -.->|"Save rules and evaluation results"| RuleData
-    RuleData -.->|"Active rules"| Decision
-    RuleData -.->|"Original inputs and rule versions"| Replay["Replay past decisions and test candidate rules"]
-    RuleData -.->|"State events from evaluations"| StateEvent
-    RuleData -.->|"Review requests from evaluations"| Followup
-```
+[Clients](https://vitacrew.github.io/Health-Watch-Tower/#clients) · [Identity and policy](https://vitacrew.github.io/Health-Watch-Tower/#identity) · [Event ingestion](https://vitacrew.github.io/Health-Watch-Tower/#ingestion) · [Planning and rules](https://vitacrew.github.io/Health-Watch-Tower/#timetable) · [Storage and operations](https://vitacrew.github.io/Health-Watch-Tower/#records)
 
 The AI Agent finalizes outcomes through the existing Workflow and records them in Health Watch Tower over MCP. Watch Tower stores personal health records, revision history, time-series samples, aggregates, and HSM events in its own PostgreSQL database. Record writes use idempotency keys to deduplicate retries from the same Workflow run. Watch Tower monitors pending review deliveries, task deadlines supplied by Workflow, and execution heartbeat timeouts. MCP exposes references to undelivered requests, overdue tasks, and interrupted runs. While a Workflow is running, the AI Agent must call `heartbeat_followup_workflow` more often than the configured timeout. The default is five minutes and can be set to between one minute and one hour in `watch_tower.workflow_delivery_policy`. When a source record is corrected, Watch Tower marks follow-up Workflows linked to the previous revision as canceled and reports them to the AI Agent through `get_followup_delivery_alerts`. The AI Agent stops the run, checks its side effects, and reports the outcome with `ack_followup_cancellation`. Requests that require compensation stay in the alerts until it is complete. A heartbeat alert indicates that the run is no longer active. Human response deadlines remain in effect.
 
