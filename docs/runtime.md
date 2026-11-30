@@ -34,6 +34,12 @@ The `stage-rule`, `publish-rule`, `simulate-rule`, and `replay-rule-decision` op
 
 Set `result_cel` when staging or publishing a rule. The expression reads the record payload as `data` and the full revision as `input`. It returns a JSON object. To request a follow-up only when a condition matches, use an expression such as `{'total': data.pages, 'follow_up': data.pages < 10 ? {'reason_code': 'review_progress', 'role': 'reviewer', 'urgency': 'routine'} : null}`. The role must be registered in the rule's domain.
 
+## Workflow delivery
+
+An external AI agent or worker claims queued follow-ups and executes the Workflow. If it starts a run, it links the run to the request and sends `heartbeat_followup_workflow` before the heartbeat lease expires. The default lease is five minutes. Its configured range is one minute to one hour. A heartbeat extends the lease and leaves the response deadline supplied by the Workflow intact.
+
+`get_followup_delivery_alerts` reports pending deliveries, missed deadlines, interrupted runs, and cancellation requests. If a source correction requires a Workflow cancellation, the worker stops the run, handles any required compensation, and reports the outcome with `ack_followup_cancellation`.
+
 ## Local startup
 
 Copy `.env.example` to `.env`. Set a URL-safe database password and distinct bearer tokens of at least 32 characters.

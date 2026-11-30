@@ -82,7 +82,7 @@ Use Super Tower to record a workout set, compare your sleep across weeks, or tra
 
 - Registered JSON Schemas for events, revisioned records, and time-series samples.
 - Record queries by ID or payload fields, sample queries by time range and source, and idempotent retries using stable keys.
-- Per-type retention and individual record erasure. [Data and permissions](gitbook/data-and-permissions.md) · [Erasure and backup restore](docs/privacy-erasure-and-backup-restore.md)
+- Per-type retention and individual record erasure. [Data and permissions](docs/data-and-permissions.md) · [Erasure and backup restore](docs/privacy-erasure-and-backup-restore.md)
 
 ### 🗓️ Plans & Goals
 
