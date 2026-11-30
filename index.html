@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>Watch Tower Docs · 시스템 아키텍처</title>
+  <title>Health Watch Tower · 시스템 아키텍처</title>
   <style>
     :root {
       --paper: #f5f7f3;
@@ -177,19 +177,6 @@
       .panel, .example-grid { break-inside: avoid; }
       * { print-color-adjust: exact; }
     }
-
-    .doc-content { max-width: 82ch; font-size: 15px; line-height: 1.72; overflow-wrap: anywhere; }
-    .doc-content p, .doc-content ul, .doc-content ol, .doc-content pre { margin: 0 0 1em; }
-    .doc-content h2, .doc-content h3 { margin: 1.7em 0 .55em; line-height: 1.3; }
-    .doc-content a { text-decoration: underline; text-underline-offset: .2em; }
-    .doc-content .anchor { display: none; }
-    .doc-content code { font: .88em var(--mono); background: #edf2ee; border-radius: 4px; padding: .13em .3em; }
-    .doc-content pre { overflow-x: auto; padding: 1em; border: 1px solid var(--rule); border-radius: 8px; background: #f6f8f5; }
-    .doc-content pre code { background: transparent; padding: 0; }
-    .doc-content table { display: block; overflow-x: auto; border-collapse: collapse; margin: 1em 0; }
-    .doc-content th, .doc-content td { border: 1px solid var(--rule); padding: .65em .8em; text-align: left; vertical-align: top; }
-    .doc-content th { background: #edf2ee; }
-    .doc-content [id] { scroll-margin: 5rem; }
   </style>
 </head>
 <body>
@@ -202,297 +189,13 @@
           <path d="M9 14 18 8l9 6M12 14v6m12-6v6m-12 5-2 4m14-4 2 4M13 26h10" fill="none" stroke="#f7fbf7" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M6.5 21H14l2.5-4 2.7 7 2.2-3H30" fill="none" stroke="#48d5ae" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span><strong>Health Watch Tower</strong><small>Watch Tower Docs</small></span>
+        <span><strong>Health Watch Tower</strong><small>아키텍처 탐색기</small></span>
       </a>
-      <nav id="menu" aria-label="Watch Tower 문서"></nav>
-      <select id="mobile-picker" class="mobile-picker" aria-label="Watch Tower 문서 선택"></select>
+      <nav id="menu" aria-label="다이어그램"></nav>
+      <select id="mobile-picker" class="mobile-picker" aria-label="다이어그램 선택"></select>
     </aside>
     <main id="content" tabindex="-1"></main>
   </div>
-<template id="doc-how-it-works"><header class="page-head"><h1>How It Works</h1></header><article class="doc-content" lang="en"><p>Explore the <a href="#overview">interactive system architecture</a>.</p>
-<p>The AI Agent finalizes outcomes through the existing Workflow and records them in Health Watch Tower over MCP. Watch Tower stores personal health records, revision history, time-series samples, aggregates, and HSM events in its own PostgreSQL database. Record writes use idempotency keys to deduplicate retries from the same Workflow run. Watch Tower monitors pending review deliveries, task deadlines supplied by Workflow, and execution heartbeat timeouts. MCP exposes references to undelivered requests, overdue tasks, and interrupted runs. While a Workflow is running, the AI Agent must call <code class="notranslate">heartbeat_followup_workflow</code> more often than the configured timeout. The default is five minutes and can be set to between one minute and one hour in <code class="notranslate">watch_tower.workflow_delivery_policy</code>. When a source record is corrected, Watch Tower marks follow-up Workflows linked to the previous revision as canceled and reports them to the AI Agent through <code class="notranslate">get_followup_delivery_alerts</code>. The AI Agent stops the run, checks its side effects, and reports the outcome with <code class="notranslate">ack_followup_cancellation</code>. Requests that require compensation stay in the alerts until it is complete. A heartbeat alert indicates that the run is no longer active. Human response deadlines remain in effect.</p>
-<p><strong>Timetable</strong> is the shared MCP module for viewing and managing plans and actual records by date. <code class="notranslate">get_personal_health_timeline</code> reads plans and records together, and <code class="notranslate">timetable_write</code> accepts plan changes and record creation, corrections, and deletions. Before saving a record, Timetable verifies the plan ID and version and links the record to the plan. The module that owns each record type handles its specific validation and persistence.</p>
-<p>The standalone and integrated Compose deployments use the same <code class="notranslate">watch-tower-api</code> image and migrations. Each deployment uses its own PostgreSQL database. The OpenHuman UI serves as the AI Agent frontend and uses the existing backend. The AI Agent communicates with Health Watch Tower over MCP.</p>
-<p>Both deployments use <code class="notranslate">get_personal_health_timeline</code> to read plans alongside workout, meal, medication, and sleep records. <code class="notranslate">timetable_write</code> creates, corrects, and deletes plans and records. The owning module validates writes and updates the shared source record and its revision. The HSM journal and outbox reflect changes and support state replay after record corrections and deletions.</p>
-<p>Corrections and deletions are retained in the source record's version and revision history. Depending on the write path, the change event is written to the journal in the same transaction or stored in the delivery queue. Watch Tower can retry delivery for queued events. The <strong>Health State Machine (HSM)</strong> applies events to update personal health state.</p>
-<p>The existing <strong>AI Agent Workflow</strong> tracks check-in responses, nonresponses, and deadlines within the run. Cron starts scheduled check-ins, and finalized records are saved to the shared record store over MCP. When a staff review is needed, Watch Tower links the request to its record, checks current consent and permissions, and assigns a reviewer. Workflow then executes the review.</p>
-<h3 id="time-series-storage">Time-Series Storage</h3>
-<p>Meal logs, medication outcomes, workout results, and sleep and workout sessions are available as shared personal health events with an occurrence time or start and end times. <code class="notranslate">avatar_hsm.wearable_record</code> retains provider-specific wearable sessions and summaries. Dedicated tables store the high-frequency samples described below. Timetable reads health events, sessions, and summaries for time ranges together.</p>
-<p>Heart rate samples, normalized HRV samples with timestamps, and GPS coordinates are stored in monthly RANGE partitions in <code class="notranslate">avatar_hsm.heart_rate_sample</code>, <code class="notranslate">avatar_hsm.hrv_sample</code>, and <code class="notranslate">avatar_hsm.gps_point</code> in the same PostgreSQL database. These tables retain the provider, source, and original identifiers. Existing wearable session rows remain the source for session metadata and provider details. The default retention periods are 90 days for heart rate, 365 days for HRV, and 30 days for GPS. During migration of an existing installation, the original tables continue to serve requests and replicate changes to the new partitioned tables. The HSM worker backfills each data type in repeated batches of 1,000 rows. Once the new tables catch up, the worker attempts a brief rename swap using <code class="notranslate">ACCESS EXCLUSIVE NOWAIT</code>. If active reads or writes prevent the swap, the worker retries on the next cycle. The original tables serve requests throughout the transition. Backfill copies samples within their retention periods, and expired rows are removed under the configured policy. After cutover, the HSM worker maintains partitions from the month when the UTC retention window starts through 25 months into the future. It drops full monthly partitions outside the retention window. If a month's data already exists in the DEFAULT partition, the worker skips creating that monthly partition. Existing rows remain queryable and are removed in batches of up to 2,000 once they expire. The system rejects timestamps more than one day in the future to keep far-future samples out of DEFAULT and prevent them from blocking partition creation. Configure retention by sample type in <code class="notranslate">avatar_hsm.wearable_series_retention</code>.</p>
-<p>Raw samples from existing heart rate envelopes are moved to the dedicated table and then removed from <code class="notranslate">wearable_record.payload</code>. The Samsung, Health Connect, HealthKit, Apple Health export, Google Health, FIT, and Garmin detail paths also use the dedicated storage and clean up source data whose retention period has expired. Normalized heart rate and HRV samples follow their respective 90-day and 365-day retention periods. Sample changes are coalesced in dirty buckets. The HSM worker recomputes buckets in batches of 500, up to 10 batches or 5,000 buckets per cycle, so bulk imports recompute a shared aggregate once per batch of changes. Each batch uses a separate database call. Aggregate revisions for five-minute heart rate and GPS buckets or one-hour HRV buckets are updated in the same transaction as the HSM outbox. The queue uses its <code class="notranslate">queued_at</code> index to process the oldest items first. The HSM worker logs a warning when the queue reaches 5,000 items or the oldest item has waited at least five minutes. GPS distance excludes the first point. When accuracy is available, the maximum accepted error is 50 m. Points must be at most 120 seconds apart, displacement must exceed 5 m or the sum of both accuracy values, and speed must be at most 15 m/s. When accuracy is missing, the remaining filters still apply. The HSM worker applies outbox events idempotently to each bucket's current-state projection and state journal, then resumes pending deliveries after a restart. Bucket revisions increase monotonically even after deletion and reinsertion, and event keys include the subject ID.</p>
-<p>Timetable groups workout and sleep records with identical types, start times, and end times, even when their source IDs differ. It selects the canonical row using provider priorities in <code class="notranslate">watch_tower.record_source_priority</code> and retains all source IDs in <code class="notranslate">also_reported_by</code> and <code class="notranslate">also_reported_source_record_ids</code>. Operators can change priorities with <code class="notranslate">set-record-source-priority</code>. The append-only audit table records the actor and the old and new priorities. When workout or sleep intervals overlap without matching exactly, Timetable shows up to five candidates, including the overlap in seconds and as a fraction of the shorter interval. An assigned reviewer can submit <code class="notranslate">duplicate</code> or <code class="notranslate">distinct</code> through the <code class="notranslate">review_record_overlap</code> MCP write tool. <code class="notranslate">watch_tower.record_overlap_review</code> records both record IDs and revisions, the reviewer, and the timestamp in an append-only log. A <code class="notranslate">duplicate</code> decision marks the reviewed source on the chosen canonical record and collapses the duplicate candidate in Timetable. A <code class="notranslate">distinct</code> decision keeps both records visible and removes them from the review candidates. Correcting either record invalidates the decision tied to the earlier revision and requires a new review. Records with nearby times are merged only through a review decision.</p>
-<p><code class="notranslate">get_personal_health_timeline</code> includes aggregates for the requested period in the shared timeline. The <code class="notranslate">wearable_series</code> MCP tool provides aggregates for a window of up to seven days and paginated raw samples for a specified session. It checks the device connection, the data grant, and Google location consent. RR intervals without timestamps from existing FIT files remain available in the original FIT details. HRV time-series storage requires normalized inputs with actual timestamps.</p>
-<h3 id="rule-management-and-evaluation">Rule Management and Evaluation</h3>
-<p>Rules are stored as immutable versions of a ZEN decision model. <code class="notranslate">stage-rule</code> saves a validated candidate as a draft. <code class="notranslate">simulate-rule</code> can test the candidate and production versions against an input snapshot. <code class="notranslate">publish-rule</code> retires the previously active version and activates the new version. Operators publish through the local CLI on the MCP server host, which keeps production rule changes under operator control.</p>
-<markdown-accessiblity-table><table role="table">
-<thead>
-<tr>
-<th>Stage</th>
-<th>How it works</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Publishing rules</td>
-<td>Register a draft with <code class="notranslate">stage-rule</code>, test it with sample inputs, and activate it with <code class="notranslate">publish-rule</code>. Activation and retirement of the previous version happen in one database transaction. To change a published rule or restore earlier behavior, publish a new version.</td>
-</tr>
-<tr>
-<td>Production evaluation</td>
-<td>A personal health record revision trigger queues the active rule for evaluation. A worker evaluates the immutable revision snapshot against the pinned rule version and saves the decision ID, input hash, result, HSM event, and queue completion in one PostgreSQL transaction. Four workers claim jobs using <code class="notranslate">SKIP LOCKED</code>. Retries reuse the decision ID to prevent duplicate HSM events. <code class="notranslate">get_followup_delivery_alerts</code> reports failures, long waits, and expired leases as separate rule evaluation alerts.</td>
-</tr>
-<tr>
-<td>Corrections and state updates</td>
-<td>A new revision supersedes pending evaluations of earlier revisions and queues an evaluation against the current active rule. A decision from a newer version of the same rule ID supersedes the prior active decision. If the review intent changes, the system records a cancellation request for the existing Workflow and links the new record revision and rule version. If the intent stays the same, the new decision links to the existing Workflow. A late decision for an earlier record revision remains inactive. <code class="notranslate">replay-rule-decision</code> reproduces the decision from the original snapshot and rule version without running production side effects.</td>
-</tr>
-<tr>
-<td>Simulation and review safeguards</td>
-<td><code class="notranslate">simulate-rule</code> evaluates input against a stored draft, active, or retired version without changing HSM or Workflow. Decisions support review and cannot serve as automated diagnoses or treatment instructions. A valid <code class="notranslate">follow_up</code> with <code class="notranslate">reason_code</code>, <code class="notranslate">role</code>, and <code class="notranslate">urgency</code> enters the Workflow delivery queue in the same transaction as the decision. The AI Agent rechecks OpenFGA relationships and identity mappings immediately before dispatching the Workflow. If no authorized reviewer is available, the pending request remains in the delivery alerts.</td>
-</tr>
-</tbody>
-</table></markdown-accessiblity-table>
-<p>On the Watch Tower host, set <code class="notranslate">AVATAR_HSM_DATABASE_URL</code> and pass JSON to the operator CLI on stdin. Publish rules with <code class="notranslate">stage-rule</code> and <code class="notranslate">publish-rule</code>. Supply the record type, ZEN <code class="notranslate">decision_model</code>, and <code class="notranslate">actor</code>. Use <code class="notranslate">simulate-rule</code> to evaluate a candidate and <code class="notranslate">replay-rule-decision</code> to reproduce a decision for a stored record. To change canonical source priority, pass <code class="notranslate">{"source_prefix":"garmin","priority":20,"actor_identity":"operator-id"}</code> to <code class="notranslate">set-record-source-priority</code>. Setting the same priority again returns without a change. <code class="notranslate">watch_tower.record_source_priority_audit</code> retains the history. To review overlapping Timetable intervals, submit an idempotency key, both record IDs and revisions, and <code class="notranslate">duplicate</code> or <code class="notranslate">distinct</code> to <code class="notranslate">review_record_overlap</code>. The write goes through policy, consent, and OpenFGA checks and is logged in the MCP audit log. Retries with the same key are recorded once. A newer decision submitted with a new key supersedes the previous decision.</p></article></template>
-<template id="doc-data-and-permissions"><header class="page-head"><h1>Data and Permissions</h1></header><article class="doc-content" lang="en"><ul>
-<li>AI can read or write records within the scope the user grants.</li>
-<li>AI-submitted review requests link to stored records. Health Watch Tower checks current permissions before assigning a reviewer.</li>
-<li>Revoking consent blocks new AI access requests within the revoked scope. <a href="https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/ai-access-and-consent.md">AI access and consent revocation</a></li>
-<li><a href="https://github.com/VitaCrew/Health-Watch-Tower/blob/main/docs/assessment-remediation.md">Architecture assessment remediation</a> tracks completed changes and remaining technical gates.</li>
-<li>Follow the <a href="https://github.com/VitaCrew/Health-Watch-Tower/blob/main/docs/privacy-erasure-and-backup-restore.md">privacy erasure and backup restore runbook</a> for subject or individual record erasure and for reapplying erasures after restoring a backup. Keep the subject and record hash tombstone manifest in separate encrypted storage and reapply it after recovery before opening MCP access.</li>
-<li>Ordinary record corrections and deletions preserve revision history through logical deletion. The separate <code class="notranslate">erase-subject</code> operator command physically erases data in the Health Watch Tower database and removes OpenFGA relationships. External wearable providers, AI Agent Workflow copies, and database backups each require their own erasure procedures.</li>
-<li>HSM replay rebuilds the current-state projection from corrected source facts and causally linked decision events. Decisions carry the input record, revision, hash, and rule version. The projection marks decisions as <code class="notranslate">superseded</code> when a record is corrected or a late decision for an earlier revision arrives. The rule worker automatically evaluates the corrected current revision. Any external Workflow already pending cancellation requires a separate reassignment. <a href="https://github.com/VitaCrew/Health-Watch-Tower/blob/main/docs/assessment-remediation.md">Architecture assessment remediation</a></li>
-</ul>
-<h3 id="physical-erasure-of-personal-records">Physical Erasure of Personal Records</h3>
-<p>An operator can run <code class="notranslate">erase-personal-record</code> for a shared personal record once the deletion request is confirmed and no retention obligation applies. The command supports workout, meal, medication, sleep, water intake, and strength records. Erasing a workout also deletes Fitness sets and plan links through the shared record's foreign key cascade. If an AI Agent Workflow is linked, the request immediately places a temporary hold on ordinary MCP health reads and record writes for that person and stops pending rule evaluations. The cancellation and compensation acknowledgment tools remain available during the hold. The command returns <code class="notranslate">erased:false</code> and defers source deletion until it receives acknowledgments that all Workflows have stopped and cleanup is complete. After acknowledgment, rerun the same command to erase the source record, revision snapshots, HSM rule decisions, and Fitness links and replay the journal. Use the owning module's erasure procedures for raw wearable records and source FHIR records. The command refuses erasure if <code class="notranslate">watch_tower.record_retention_hold</code> contains a valid legal or operational retention basis. The Watch Tower audit log records the actor and subject.</p>
-<div class="highlight highlight-source-powershell"><pre class="notranslate"><span class="pl-s"><span class="pl-pds">@'</span></span>
-<span class="pl-s">{"subject_id":"SUBJECT_ID","record_id":"RECORD_ID","actor_identity":"OPERATOR_ID","confirmation":"ERASE SUBJECT_ID/RECORD_ID"}</span>
-<span class="pl-s"><span class="pl-pds">'@</span></span> <span class="pl-k">|</span> cargo run <span class="pl-k">--</span>manifest<span class="pl-k">-</span>path services<span class="pl-k">/</span><span class="pl-c1">watch-tower</span><span class="pl-k">-</span>api<span class="pl-k">/</span>Cargo.toml <span class="pl-k">--</span> erase<span class="pl-k">-</span>personal<span class="pl-k">-</span>record</pre></div>
-<p>Request erasure of an entire account within Watch Tower with <code class="notranslate">erase-subject</code>. It checks for active retention holds, transitions the subject from <code class="notranslate">active</code> to <code class="notranslate">erasing</code>, and commits a SHA-256 tombstone of the subject ID first. While erasure is in progress, Watch Tower blocks existing MCP identity resolution, reviewer mapping, role grants, and account relinking. The tombstone preserves a retryable erasure state and prevents recreation of the same subject ID as a new account. The command then removes the OpenFGA tuples for the person object and linked identities. If any review Workflow is pending, running, or already completed, Watch Tower waits for acknowledgments of cancellation and compensation or data removal before erasing the database records. If the first run returns <code class="notranslate">erased:false</code> and <code class="notranslate">awaiting_workflow_cancellation:true</code>, the AI Agent must check <code class="notranslate">get_followup_delivery_alerts</code>, stop the run, remove the relevant record from Workflow storage when the reason is record erasure, and call <code class="notranslate">ack_followup_cancellation</code>. If compensation is needed, acknowledge it with <code class="notranslate">compensation_completed</code> after completion. Once all acknowledgments are in, rerun <code class="notranslate">erase-subject</code> with the same input. The command then deletes the subject's rows from the HSM, shared record, FHIR, wearable, follow-up, and Fitness schemas, starting with foreign key child rows. It resolves Fitness owner IDs from identity links and health record provenance and refuses erasure if an owner ID is shared with another subject. Audit rows have their subject links cleared and retain a minimal action history. If OpenFGA or database operations fail, the <code class="notranslate">erasing</code> state and hash tombstone remain so the same request can be retried. Access stays restricted during failures because external tuple removal comes first.</p>
-<p>After restoring a backup, use <code class="notranslate">export-erasure-manifest</code> and <code class="notranslate">reapply-erasure-manifest</code> as described in the <a href="https://github.com/VitaCrew/Health-Watch-Tower/blob/main/docs/privacy-erasure-and-backup-restore.md">privacy erasure and backup restore runbook</a>. Store the manifest separately.</p>
-<div class="highlight highlight-source-powershell"><pre class="notranslate"><span class="pl-s"><span class="pl-pds">@'</span></span>
-<span class="pl-s">{"subject_id":"SUBJECT_ID","actor_identity":"OPERATOR_ID","confirmation":"ERASE SUBJECT/SUBJECT_ID"}</span>
-<span class="pl-s"><span class="pl-pds">'@</span></span> <span class="pl-k">|</span> cargo run <span class="pl-k">--</span>manifest<span class="pl-k">-</span>path services<span class="pl-k">/</span><span class="pl-c1">watch-tower</span><span class="pl-k">-</span>api<span class="pl-k">/</span>Cargo.toml <span class="pl-k">--</span> erase<span class="pl-k">-</span>subject</pre></div>
-<p>This command erases PostgreSQL data and OpenFGA relationships directly owned by Watch Tower. External wearable provider data, data already copied into AI Agent Workflow, and PostgreSQL backups require their own erasure and retention procedures. Operators must set the erasure scope and retention exceptions according to the purpose of processing and applicable law. Article 21 of Korea's Personal Information Protection Act covers the destruction of personal information that is no longer needed and statutory retention exceptions. Article 23 of the Act on the Protection and Use of Location Information separately covers the destruction of personal location information. <a href="https://www.law.go.kr/lsLinkCommonInfo.do?lsJoLnkSeq=1029331499" rel="nofollow">Personal Information Protection Act, Article 21</a> · <a href="https://law.go.kr/lsLinkCommonInfo.do?chrClsCd=010202&amp;lsJoLnkSeq=1029559963" rel="nofollow">Act on the Protection and Use of Location Information, Article 23</a></p></article></template>
-<template id="doc-data-catalog"><header class="page-head"><h1>Data Catalog</h1></header><article class="doc-content" lang="en"><p><a href="#data-catalog/records-you-log">Records you log</a> · <a href="#data-catalog/device-data">Device data</a> · <a href="#data-catalog/cloud-connections">Cloud connections</a> · <a href="#data-catalog/file-imports">File imports</a> · <a href="#data-catalog/clinical-records">Clinical records</a> · <a href="#data-catalog/food-and-medication-reference-data">Food and medication reference data</a></p>
-<p>The tables describe the implemented ingestion and read paths. Available data depends on the device, account, and consent scope. Verification with production accounts and physical devices varies by provider.</p>
-<h3 id="records-you-log">Records You Log</h3>
-<markdown-accessiblity-table><table role="table">
-<thead>
-<tr>
-<th>Data</th>
-<th>What you record</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Workout plans and completed sets</td>
-<td>Exercise, target sets, repetitions and weight, completed sets, repetitions and weight, and the linked plan item</td>
-</tr>
-<tr>
-<td>Meals and nutrition</td>
-<td>Food name, amount consumed, calories, carbohydrates, protein, fat, and daily intake totals</td>
-</tr>
-<tr>
-<td>Water intake</td>
-<td>Amount, time, and daily intake total</td>
-</tr>
-<tr>
-<td>Medication</td>
-<td>Scheduled doses and responses indicating whether each dose was taken or skipped</td>
-</tr>
-</tbody>
-</table></markdown-accessiblity-table>
-<h3 id="device-data">Device Data</h3>
-<markdown-accessiblity-table><table role="table">
-<thead>
-<tr>
-<th>Source</th>
-<th>Data collected</th>
-<th>Connection requirements</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>Apple HealthKit</strong></td>
-<td>Steps, distance, elevation, energy, walking, running, cycling, swimming, diving, snow sports, wheelchair metrics, workout intensity, GPS routes, sleep stages, breathing disturbances, heart rate, HRV, heart rate recovery, VO₂ max, oxygen saturation, lung function, body composition, blood pressure, blood glucose, body temperature, blood alcohol, water, nutrients, mindfulness, and device-recorded noise, daylight, and UV exposure</td>
-<td>Read access on iPhone or Apple Watch</td>
-</tr>
-<tr>
-<td><strong>Android Health Connect</strong></td>
-<td>Steps, distance, energy, floors climbed, elevation change, activity intensity, workouts, sets, routes, speed, power, cadence, wheelchair activity, sleep, heart rate, HRV, respiratory rate, oxygen saturation, VO₂ max, body composition, blood glucose, blood pressure, body temperature, skin temperature, basal metabolic rate, water, nutrients, and mindfulness</td>
-<td>Compatible Android device, syncing app, and read consent for each data type</td>
-</tr>
-<tr>
-<td><strong>Samsung Health Data SDK</strong></td>
-<td>Steps, daily activity and goals, workouts and GPS routes, Energy Score, sleep stages and scores, heart rate, oxygen saturation, body composition, blood pressure, blood glucose, body temperature, skin temperature, meals, water, and heart rhythm alerts and sleep apnea records from supported devices</td>
-<td>App with the SDK and consent for each data type. Rhythm and sleep apnea data require SDK 1.1 and a supported device.</td>
-</tr>
-</tbody>
-</table></markdown-accessiblity-table>
-<h3 id="cloud-connections">Cloud Connections</h3>
-<markdown-accessiblity-table><table role="table">
-<thead>
-<tr>
-<th>Source</th>
-<th>Data collected</th>
-<th>Connection requirements</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>Google Health</strong> · Fitbit, Pixel Watch</td>
-<td>Steps, distance, energy, floors, elevation, activity intensity, sedentary time, heart rate and heart rate zones, HRV, oxygen saturation, sleep stages, breathing, workouts, swim splits, TCX routes, VO₂ max, height, weight, body fat, blood glucose, and body temperature. Separate permissions cover ECG, rhythm alerts, meals, and water intake.</td>
-<td>Approved Google Health project and OAuth</td>
-</tr>
-<tr>
-<td><strong>Garmin Connect Personal</strong></td>
-<td>Workouts, raw FIT files, heart rate, sleep and stages, provider daily summaries, menstrual cycle, symptoms, and related records</td>
-<td>Personal API key</td>
-</tr>
-<tr>
-<td><strong>Garmin Health</strong> · Business integration</td>
-<td>Daily and interval activity, Move IQ, workout details and FIT files, sleep and naps, heart rate, overnight HRV, respiratory rate, oxygen saturation, stress, Body Battery, body composition, blood pressure, VO₂ max, skin temperature deviation, and supported menstrual cycle records</td>
-<td>Garmin partner approval and user OAuth</td>
-</tr>
-<tr>
-<td><strong>Oura</strong></td>
-<td>Sleep stages, heart rate, HRV, workouts, activity, sleep, readiness, stress, resilience, recommended bedtime, and Rest Mode. Depending on permissions, oxygen saturation, breathing disturbances, cardiovascular age, VO₂ max, and guided sessions.</td>
-<td>Oura OAuth and consent for each data type</td>
-</tr>
-<tr>
-<td><strong>WHOOP</strong></td>
-<td>Sleep and workout details, cycles and recovery, steps, energy expenditure, and body measurements</td>
-<td>WHOOP OAuth</td>
-</tr>
-<tr>
-<td><strong>Polar</strong></td>
-<td>Workout details, heart rate zones, training load, FIT files, sleep, Nightly Recharge, SleepWise, daily activity, continuous heart rate, Elixir body temperature, skin temperature, contact, ECG, oxygen saturation, and physical and training profiles</td>
-<td>Polar Flow and AccessLink OAuth</td>
-</tr>
-<tr>
-<td><strong>Suunto</strong></td>
-<td>Workouts and FIT files, sleep and naps, daily steps, active energy, heart rate, HRV, oxygen saturation, and recovery records</td>
-<td>OAuth and a developer subscription key</td>
-</tr>
-<tr>
-<td><strong>COROS</strong></td>
-<td>Workouts, multisport sessions, FIT files, daily activity, resting and sleeping heart rate, HRV, and sleep and nap details where authorized</td>
-<td>Partner approval and a user token</td>
-</tr>
-<tr>
-<td><strong>Withings</strong></td>
-<td>Sleep stages, snoring, breathing, HRV time series, workouts, daily activity, body composition, blood pressure, blood glucose, body temperature, oxygen saturation, ECG waveforms, pulse wave velocity, vascular age, VO₂ max, basal metabolic rate, and U-Scan urine metrics</td>
-<td>Withings OAuth and measurement permissions</td>
-</tr>
-<tr>
-<td><strong>Ultrahuman</strong></td>
-<td>Sleep sessions, stages, and efficiency, daily activity, timestamped heart rate, HRV, temperature, steps, and daily ring metrics</td>
-<td>Partner OAuth</td>
-</tr>
-<tr>
-<td><strong>Sensor Bio</strong></td>
-<td>Sleep and stages, heart rate, HRV, oxygen saturation, respiratory rate, recovery details, steps, distance, calories, daily scores, and workouts</td>
-<td>Account with data and OAuth</td>
-</tr>
-<tr>
-<td><strong>Strava</strong></td>
-<td>Workout sessions</td>
-<td>Activity read permission</td>
-</tr>
-<tr>
-<td><strong>Hevy</strong></td>
-<td>Workouts, sets, repetitions, and weight</td>
-<td>Hevy API key</td>
-</tr>
-<tr>
-<td><strong>Liftosaur</strong></td>
-<td>Workout dates and exercises, raw Liftoscript, and supported basic set records</td>
-<td>Liftosaur API key</td>
-</tr>
-<tr>
-<td><strong>Intervals.icu</strong></td>
-<td>Workout sessions, FIT files, steps, weight, resting heart rate, HRV, sleep, recovery, and training load</td>
-<td>OAuth or a personal API key for testing</td>
-</tr>
-</tbody>
-</table></markdown-accessiblity-table>
-<h3 id="file-imports">File Imports</h3>
-<markdown-accessiblity-table><table role="table">
-<thead>
-<tr>
-<th>Source</th>
-<th>Data imported</th>
-<th>Format</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>Apple Health export</strong></td>
-<td>Activity, heart rate, sleep, workouts, body composition, biometrics, nutrition, water intake, original workout statistics, and associated GPS routes</td>
-<td><code class="notranslate">export.xml</code> or ZIP. GPX routes are imported when included in the ZIP.</td>
-</tr>
-<tr>
-<td><strong>Strong</strong></td>
-<td>Past workouts, exercises, sets, repetitions, and weight</td>
-<td>Strong CSV</td>
-</tr>
-<tr>
-<td><strong>Hevy</strong></td>
-<td>Past workouts, exercises, sets, repetitions, and weight</td>
-<td>Hevy CSV</td>
-</tr>
-</tbody>
-</table></markdown-accessiblity-table>
-<p><strong>FIT</strong> files from supported providers can include sessions, laps, segments, swim lengths, heart rate, HRV, speed, power, GPS, sets, sensor data, and events. <a href="https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/workout-csv-import.md">Workout CSV import example</a></p>
-<h3 id="clinical-records">Clinical Records</h3>
-<markdown-accessiblity-table><table role="table">
-<thead>
-<tr>
-<th>Source</th>
-<th>Data imported</th>
-<th>Connection requirements</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>Connected clinical data provider</strong></td>
-<td>Patient linkage, diagnoses and conditions, test and observation results, allergies and intolerances, and prescription requests</td>
-<td>Verified patient linkage, write consent, and configuration for the supported FHIR R4 format and KR Core profiles</td>
-</tr>
-</tbody>
-</table></markdown-accessiblity-table>
-<p>The clinical data import path is implemented. Integration with a live provider account remains unverified.</p>
-<h3 id="food-and-medication-reference-data">Food and Medication Reference Data</h3>
-<markdown-accessiblity-table><table role="table">
-<thead>
-<tr>
-<th>Source</th>
-<th>Data available</th>
-<th>How to look it up</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>MFDS Food Composition Data</strong></td>
-<td>Korean food names, reference quantities, calories, and nutrients</td>
-<td>Search by food name with a Public Data Portal API key</td>
-</tr>
-<tr>
-<td><strong>MFDS Medication Information Service</strong></td>
-<td>Public product information including product name, manufacturer, indications, directions, precautions, interactions, and adverse reactions</td>
-<td>Search by product name with a Public Data Portal API key</td>
-</tr>
-<tr>
-<td><strong>Open Food Facts</strong></td>
-<td>Packaged food names, barcodes, and nutrition information supplied by the provider</td>
-<td>Search by barcode</td>
-</tr>
-<tr>
-<td><strong>USDA FoodData Central</strong></td>
-<td>Food names, reference quantities, and nutrients</td>
-<td>Search by food name with a USDA API key</td>
-</tr>
-</tbody>
-</table></markdown-accessiblity-table></article></template>
-<template id="doc-run-the-server"><header class="page-head"><h1>Run the server</h1></header><article class="doc-content" lang="en"><p>See the <a href="https://github.com/VitaCrew/Health-Watch-Tower/blob/main/docs/runtime.md">runtime setup</a> for the standalone MCP server and PostgreSQL.</p></article></template>
   <noscript>이 아키텍처 탐색기를 사용하려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
   <script>
     'use strict';
@@ -505,7 +208,6 @@
       { id: 'records', name: '저장과 운영', description: '기록, 시계열, 상태 이력을 저장하고 조회합니다.', topics: ['records', 'series', 'connector', 'deployment'] }
     ];
 
-    const docs = {"how-it-works": "How It Works", "data-and-permissions": "Data and Permissions", "data-catalog": "Data Catalog", "run-the-server": "Run the server"};
     const views = {};
     const systemIds = layers.flatMap(layer => layer.topics);
     const exampleIds = ['exercise', 'medication', 'nutrition', 'sleep', 'wearable', 'study'];
@@ -1124,33 +826,25 @@
     }
 
     function render({ moveFocus = false } = {}) {
-      const [route, section] = location.hash.slice(1).split('/');
-      const isDoc = Object.hasOwn(docs, route);
-      const id = isDoc || Object.hasOwn(views, route) ? route : 'overview';
+      const route = location.hash.slice(1);
+      const id = Object.hasOwn(views, route) ? route : 'overview';
       const isOverview = id === 'overview';
-      document.title = `Watch Tower Docs · ${isOverview ? '시스템 아키텍처' : isDoc ? docs[id] : views[id].title}`;
-      if (isDoc) {
-        main.replaceChildren(document.getElementById(`doc-${id}`).content.cloneNode(true));
-      } else {
-        main.innerHTML = isOverview ? overview() : detail(id);
-      }
+      document.title = `Health Watch Tower · ${isOverview ? '시스템 아키텍처' : views[id].title}`;
+      main.innerHTML = isOverview ? overview() : detail(id);
       if (isOverview) connectLayerHighlights();
       for (const link of menu.querySelectorAll('a')) {
         if (link.hash === `#${id}`) link.setAttribute('aria-current', 'page');
         else link.removeAttribute('aria-current');
       }
       picker.value = id;
-      const anchor = isDoc && section ? document.getElementById(section) : null;
-      if (anchor) anchor.scrollIntoView();
-      else if (moveFocus) window.scrollTo(0, 0);
-      if (moveFocus) main.focus({ preventScroll: true });
+      if (moveFocus) {
+        window.scrollTo(0, 0);
+        main.focus({ preventScroll: true });
+      }
     }
 
-    const docEntries = Object.entries(docs);
-    const docMenu = `<section class="menu-group"><h2>문서</h2>${docEntries.map(([id, title]) => menuLink(id, title, 'overview')).join('')}</section>`;
-    const docPicker = `<optgroup label="문서">${docEntries.map(([id, title]) => `<option value="${id}">${title}</option>`).join('')}</optgroup>`;
-    menu.innerHTML = menuLink('overview', '시스템 아키텍처', 'overview') + docMenu + menuGroup('시스템', systemIds) + menuGroup('활용 예시', exampleIds);
-    picker.innerHTML = '<option value="overview">시스템 아키텍처</option>' + docPicker + pickerGroup('시스템', systemIds) + pickerGroup('활용 예시', exampleIds);
+    menu.innerHTML = menuLink('overview', '전체 구조', 'overview') + menuGroup('시스템', systemIds) + menuGroup('활용 예시', exampleIds);
+    picker.innerHTML = '<option value="overview">전체 구조</option>' + pickerGroup('시스템', systemIds) + pickerGroup('활용 예시', exampleIds);
     picker.addEventListener('change', event => { location.hash = event.target.value; });
     main.addEventListener('click', event => {
       const button = event.target.closest('.plot-tools button');
