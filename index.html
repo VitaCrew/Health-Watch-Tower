@@ -1,0 +1,863 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Health Watch Tower · 시스템 아키텍처</title>
+  <style>
+    :root {
+      --paper: #f5f7f3;
+      --white: #fff;
+      --ink: #142f36;
+      --muted: #4f6666;
+      --rule: #d8e1db;
+      --line: #8ca09b;
+      --accent: #087960;
+      --accent-ink: #075f4e;
+      --accent-tint: #def3e9;
+      --amber: #89543b;
+      --amber-tint: #f8eee5;
+      --diagram: #f7f9f5;
+      --mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+      --sans: 'Segoe UI', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--paper); font: 15px/1.65 var(--sans); }
+    a { color: inherit; text-decoration: none; }
+    a, button, select { -webkit-tap-highlight-color: transparent; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    h1, h2, h3, p, figure { margin: 0; }
+    button, select { font: inherit; color: inherit; }
+    .skip { position: fixed; left: 12px; top: -60px; z-index: 10; background: var(--white); padding: 8px 14px; }
+    .skip:focus { top: 10px; }
+    .shell { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar { height: 100vh; position: sticky; top: 0; display: flex; flex-direction: column; background: #fbfcf9; border-right: 1px solid var(--rule); }
+    .brand { display: flex; align-items: center; gap: 11px; padding: 27px 17px 25px 21px; width: fit-content; }
+    .brand svg { width: 35px; height: 35px; flex: none; }
+    .brand strong { display: block; font-size: 14px; letter-spacing: -.025em; line-height: 1.25; }
+    .brand small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
+    .sidebar nav { overflow-y: auto; padding: 0 13px 14px; scrollbar-width: thin; }
+    .menu-group { margin-top: 20px; }
+    .menu-group h2 { margin: 0 11px 5px; color: var(--muted); font-size: 11px; letter-spacing: .06em; }
+    .menu-link { display: flex; align-items: center; gap: 9px; padding: 6px 10px; font-size: 13px; font-weight: 550; border-radius: 6px; min-height: 33px; }
+    .menu-link svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+    .menu-link:hover { background: #eef3ed; }
+    .menu-link[aria-current='page'] { background: var(--accent-tint); color: var(--accent-ink); font-weight: 740; }
+    .menu-link[aria-current='page'] svg { color: var(--accent-ink); }
+    .mobile-picker { display: none; }
+    main { width: min(100%, 1376px); padding: 39px clamp(26px, 4vw, 66px) 46px; margin: 0 auto; min-width: 0; }
+    .page-head { margin-bottom: 24px; }
+    .breadcrumb { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
+    .breadcrumb a:hover, .sources a:hover, .related a:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
+    .eyebrow { color: var(--accent-ink); font: 650 11px/1.5 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    h1 { font-size: clamp(34px, 4.5vw, 57px); font-weight: 760; letter-spacing: -.065em; line-height: 1.13; margin: 7px 0 12px; }
+    .page-head > p:last-child { color: var(--muted); max-width: 68ch; font-size: 15px; word-break: keep-all; }
+    .panel { border: 1px solid var(--rule); border-radius: 12px; background: var(--white); overflow: hidden; }
+    .panel-head { min-height: 60px; padding: 13px 22px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--rule); }
+    .panel-head h2 { font-size: 16px; letter-spacing: -.025em; }
+    .type-tag { flex: none; color: var(--muted); font: 11px/1.4 var(--mono); border: 1px solid var(--rule); border-radius: 4px; padding: 5px 8px; }
+    .overview-canvas { display: grid; grid-template-columns: minmax(0, 1.36fr) minmax(260px, 1fr); background: radial-gradient(circle, #cad7d0 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); }
+    .stack { width: 100%; height: auto; display: block; max-height: 590px; }
+    .stack .guide { stroke: #9eafa8; stroke-dasharray: 3 5; stroke-width: 1; fill: none; }
+    .stack .slab { --surface: #fff; --side: #e7eeea; --inside: #f6f9f6; --edge: #718985; }
+    .stack .slab.feature { --surface: #e2f3e9; --side: #b3dacc; --inside: #eff9f3; --edge: #3d8071; }
+    .stack .slab:is(:hover, :focus-visible), .stack .slab.is-highlighted { --surface: #d4f0e3; --side: #96ccb8; --inside: #f7fcf8; --edge: #087960; }
+    .stack .face { fill: var(--surface); stroke: var(--edge); stroke-width: 1.35; }
+    .stack .side { fill: var(--side); stroke: var(--edge); stroke-width: 1.25; }
+    .stack .inset { fill: var(--inside); stroke: var(--edge); stroke-width: 1; }
+    .stack .art { fill: none; stroke: var(--edge); stroke-width: 1.2; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+    .stack .leader { stroke: var(--edge); fill: none; stroke-width: 1; pointer-events: none; }
+    .stack .leader-end { fill: var(--edge); pointer-events: none; }
+    .stack .plate-label, .stack .short-leader { display: none; }
+    .layer-list { padding-right: 26px; display: grid; grid-template-rows: var(--first-layer-offset) repeat(var(--layer-count), var(--layer-spacing)); contain: size; }
+    .layer-list::before { content: ''; }
+    .layer { min-width: 0; margin-block: 4px; display: flex; flex-direction: column; justify-content: center; background: color-mix(in srgb, white 93%, transparent); border: 1px solid var(--rule); border-radius: 7px; padding: 6px 14px; }
+    .layer.is-highlighted, .layer:hover { border-color: var(--accent); }
+    .layer-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 16px; line-height: 1.4; font-weight: 740; letter-spacing: -.025em; }
+    .layer-heading svg, .example-link svg, .related svg { width: 17px; height: 17px; flex: none; color: var(--accent); }
+    .layer-heading:hover { color: var(--accent-ink); }
+    .layer p { font-size: 13px; color: var(--muted); margin-top: 3px; word-break: keep-all; }
+    .layer-topics { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 4px; }
+    .layer-topics a { color: var(--accent-ink); font-size: 12px; text-decoration: underline; text-decoration-color: #9cbaae; text-underline-offset: 3px; }
+    .panel-foot { border-top: 1px solid var(--rule); padding: 13px 22px; color: var(--muted); background: #fbfcfa; font-size: 13px; word-break: keep-all; }
+    .examples { margin-top: 28px; }
+    .examples h2 { font-size: 20px; letter-spacing: -.04em; margin-bottom: 9px; }
+    .example-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--rule); border-radius: 9px; background: var(--white); overflow: hidden; }
+    .example-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 62px; border: solid var(--rule); border-width: 0 1px 1px 0; padding: 10px 15px; }
+    .example-link:hover { background: #eff7f0; }
+    .example-link:nth-child(3n) { border-right: 0; }
+    .example-link:nth-last-child(-n+3) { border-bottom: 0; }
+    .example-link strong { display: block; font-size: 14px; line-height: 1.4; }
+    .example-link small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .plot { overflow: auto; background: radial-gradient(circle, #d4ded7 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); scrollbar-color: #9fb5ac #eaf0ea; }
+    .plot svg { display: block; width: 100%; min-width: 688px; max-width: 1190px; margin: 0 auto; }
+    .plot text { font-family: var(--sans); fill: var(--ink); }
+    .plot .tech { font-family: var(--mono); }
+    .plot .node-title { font-size: 18px; font-weight: 730; letter-spacing: -.025em; }
+    .plot .node-sub { font-size: 13px; fill: var(--muted); }
+    .plot .label, .plot .cell-label { font-size: 14px; font-weight: 620; }
+    .plot .label { paint-order: stroke; stroke: var(--diagram); stroke-width: 6px; stroke-linejoin: round; }
+    .plot .zone-title { font-size: 14px; fill: var(--muted); font-weight: 670; }
+    .plot .node { fill: var(--white); stroke: #9db0a8; stroke-width: 1.25; }
+    .plot .focal { fill: var(--accent-tint); stroke: var(--accent); }
+    .plot .warn { fill: var(--amber-tint); stroke: #ae8268; }
+    .plot .store { fill: #eef3ef; stroke: #78918a; }
+    .plot .external { stroke-dasharray: 4 3; }
+    .plot .connector { fill: none; stroke: #627d75; stroke-width: 1.5; }
+    .plot .connector.emphasis { stroke: var(--accent); stroke-width: 1.9; }
+    .plot .connector.return { stroke-dasharray: 5 4; }
+    .plot .zone { fill: #eaf1eb; fill-opacity: .67; stroke: #a8b9b1; stroke-dasharray: 5 4; }
+    .plot .zone.optional { fill: #f6f4ec; }
+    .plot .separator { stroke: #bfcec6; stroke-width: 1; }
+    .plot .lifeline { stroke: #99ada4; stroke-width: 1; stroke-dasharray: 4 5; }
+    .plot .dot { fill: var(--accent); }
+    .plot-tools { display: none; }
+    .notes { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 26px; margin-top: 20px; }
+    .notes h2 { font-size: 15px; letter-spacing: -.02em; margin-bottom: 5px; }
+    .notes p, .notes li { font-size: 13px; color: var(--muted); word-break: keep-all; }
+    .notes ul { margin: 0; padding-left: 16px; }
+    .notes li + li { margin-top: 4px; }
+    .sources a, .related a { color: var(--accent-ink); }
+    .related { border-top: 1px solid var(--rule); margin-top: 22px; padding-top: 10px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 17px; font-size: 13px; }
+    .related strong { color: var(--muted); font-weight: 650; }
+    .related a { display: inline-flex; align-items: center; gap: 3px; }
+    @media (max-width: 1080px) {
+      .shell { grid-template-columns: 192px minmax(0, 1fr); }
+      .brand { padding-left: 15px; }
+      main { padding-inline: 24px; }
+      .overview-canvas { grid-template-columns: minmax(0, 1.16fr) minmax(240px, 1fr); }
+      .layer-list { padding-right: 13px; }
+      .layer { margin-block: 2px; padding-block: 4px; }
+      .layer-heading { font-size: 15px; }
+      .layer p, .layer-topics a { line-height: 1.4; }
+    }
+    @media (max-width: 1040px) {
+      .shell { display: block; }
+      .sidebar { position: relative; height: auto; flex-direction: row; justify-content: space-between; align-items: center; border-right: 0; border-bottom: 1px solid var(--rule); gap: 10px; padding: 0 14px; }
+      .brand { padding: 13px 0; }
+      .sidebar nav { display: none; }
+      .mobile-picker { display: block; width: min(43%, 250px); min-height: 40px; padding: 5px; background: var(--white); border: 1px solid var(--rule); border-radius: 5px; font-size: 13px; }
+      main { padding-top: 25px; }
+    }
+    @media (max-width: 870px) {
+      main { padding-inline: 14px; }
+      .page-head { margin-bottom: 17px; }
+      .page-head > p:last-child { font-size: 14px; }
+      .panel-head, .panel-foot { padding-inline: 12px; }
+      .panel-head h2 { font-size: 14px; }
+      .type-tag { font-size: 9px; padding: 4px 5px; }
+      .overview-canvas { grid-template-columns: 1fr; }
+      .stack { width: 100%; max-width: 420px; max-height: none; margin-inline: auto; }
+      .stack .long-leader, .stack .leader-end { display: none; }
+      .stack .short-leader, .stack .plate-label { display: initial; }
+      .stack .plate-label { fill: var(--ink); font: 680 19px var(--sans); pointer-events: none; }
+      .layer-list { padding: 0 11px 12px; gap: 8px; grid-template: auto / repeat(2, minmax(0, 1fr)); contain: none; }
+      .layer-list::before { display: none; }
+      .layer { margin: 0; padding: 8px; justify-content: start; }
+      .layer:last-child:nth-child(odd) { grid-column: 1 / -1; }
+      .layer-heading { font-size: 14px; }
+      .layer p, .layer-topics a { font-size: 11px; }
+      .example-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .example-link { padding-inline: 10px; }
+      .example-link:nth-child(3n) { border-right-width: 1px; }
+      .example-link:nth-child(2n) { border-right-width: 0; }
+      .example-link:nth-last-child(3) { border-bottom-width: 1px; }
+      .plot-tools { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 5px; padding: 3px 10px 3px 12px; background: #eef3ee; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--rule); }
+      .plot-tools button { flex: none; min-height: 30px; border: 1px solid #b9cbc0; border-radius: 4px; background: var(--white); color: var(--accent-ink); padding: 3px 8px; cursor: pointer; }
+      .plot:not(.zoomed) svg { min-width: 0; }
+      .notes { grid-template-columns: 1fr; gap: 14px; }
+    }
+    @media print {
+      .sidebar, .skip, .related, .plot-tools { display: none; }
+      .shell, .panel { display: block; }
+      main { padding: 0; }
+      .plot { overflow: visible; }
+      .plot svg { min-width: 0; }
+      .panel, .example-grid { break-inside: avoid; }
+      * { print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#content">본문으로 건너뛰기</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="Health Watch Tower 전체 구조">
+        <svg aria-hidden="true" viewBox="0 0 36 36">
+          <rect width="36" height="36" rx="8" fill="#173439"/>
+          <path d="M9 14 18 8l9 6M12 14v6m12-6v6m-12 5-2 4m14-4 2 4M13 26h10" fill="none" stroke="#f7fbf7" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M6.5 21H14l2.5-4 2.7 7 2.2-3H30" fill="none" stroke="#48d5ae" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span><strong>Health Watch Tower</strong><small>아키텍처 탐색기</small></span>
+      </a>
+      <nav id="menu" aria-label="다이어그램"></nav>
+      <select id="mobile-picker" class="mobile-picker" aria-label="다이어그램 선택"></select>
+    </aside>
+    <main id="content" tabindex="-1"></main>
+  </div>
+  <noscript>이 아키텍처 탐색기를 사용하려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
+  <script>
+    'use strict';
+
+    const layers = [
+      { id: 'clients', name: '클라이언트', description: 'AI 에이전트와 기기가 Watch Tower에 연결됩니다.', topics: ['clients'] },
+      { id: 'identity', name: '신원과 정책', description: '외부 신원을 주체에 연결하고 접근 범위를 확인합니다.', topics: ['identity', 'access'] },
+      { id: 'ingestion', name: '이벤트 수집', description: '입력 경로별 권한과 이벤트 형식을 검사합니다.', topics: ['ingestion'] },
+      { id: 'timetable', name: '계획과 판단', description: '실행을 계획과 연결하고 상태와 목표를 계산합니다.', topics: ['timetable', 'rules', 'workflow'] },
+      { id: 'records', name: '저장과 운영', description: '기록, 시계열, 상태 이력을 저장하고 조회합니다.', topics: ['records', 'series', 'connector', 'deployment'] }
+    ];
+
+    const views = {};
+    const systemIds = layers.flatMap(layer => layer.topics);
+    const exampleIds = ['exercise', 'medication', 'nutrition', 'sleep', 'wearable', 'study'];
+    const main = document.querySelector('main');
+    const menu = document.querySelector('#menu');
+    const picker = document.querySelector('#mobile-picker');
+
+    function escapeHtml(value) {
+      const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      return String(value).replace(/[&<>"']/g, character => entities[character]);
+    }
+
+    const icons = {
+      arrow: 'M4 8h8m-3.5-3.5L12 8l-3.5 3.5',
+      overview: 'M8 2.5 14 6 8 9.5 2 6 8 2.5Zm-6 6L8 12l6-3.5M2 11l6 3.5 6-3.5',
+      architecture: 'M3 3h4v4H3zM9 9h4v4H9zM7 5h4v4M5 7v4h4',
+      flowchart: 'M8 2 12 6 8 10 4 6 8 2Zm0 8v4M12 6h2v5',
+      'data-flow': 'M2 4h4m-4 4h4m-4 4h4m0-8v8m0-4h8m-3-3 3 3-3 3',
+      er: 'M2.5 3h5v10h-5zM10 5h3.5v6H10zM7.5 8H10M3.5 6h3m-3 2h3m-3 2h3',
+      state: 'M4 5a2 2 0 1 1 0 4 2 2 0 0 1 0-4Zm8 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4ZM6 7h4m0 4v2H4v-2',
+      sequence: 'M3 2v12M13 2v12M3 5h10m-3-2 3 2-3 2m3 4H3m3-2-3 2 3 2',
+      timeline: 'M2 8h12M4 5v6m4-8v10m4-8v6',
+      deployment: 'M2 3h12v10H2zM2 6h12M5 9h2m2 0h2m-6 2h2m2 0h2',
+      swimlane: 'M2 3h12v10H2zM2 8h12M5 5h3m0 0v5h3',
+      'event-modeling': 'M2.5 2.5h4v3h-4zM9.5 10.5h4v3h-4zM4.5 5.5v3h7v2'
+    };
+
+    function icon(name) {
+      return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${icons[name]}" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+
+    function diagram(id, type, description, body, height) {
+      return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${id}-title ${id}-desc" data-diagram-type="${type}" viewBox="0 0 960 ${height}">
+        <title id="${id}-title">${escapeHtml(views[id].title)}</title><desc id="${id}-desc">${escapeHtml(description)}</desc>
+        <defs>
+          <marker id="${id}-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#627d75"/></marker>
+          <marker id="${id}-focus" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#087960"/></marker>
+        </defs>${body}</svg>`;
+    }
+
+    function svgText(x, y, value, style = 'label', anchor = 'middle') {
+      return `<text x="${x}" y="${y}" class="${style}" text-anchor="${anchor}">${escapeHtml(value)}</text>`;
+    }
+
+    function roundedPath(points) {
+      let path = `M${points[0].join(' ')}`;
+      for (let index = 1; index < points.length - 1; index++) {
+        const [x, y] = points[index];
+        const [prevX, prevY] = points[index - 1];
+        const [nextX, nextY] = points[index + 1];
+        const radius = Math.min(8, (Math.abs(x - prevX) + Math.abs(y - prevY)) / 2,
+          (Math.abs(x - nextX) + Math.abs(y - nextY)) / 2);
+        path += `L${x + Math.sign(prevX - x) * radius} ${y + Math.sign(prevY - y) * radius}`;
+        path += `Q${x} ${y} ${x + Math.sign(nextX - x) * radius} ${y + Math.sign(nextY - y) * radius}`;
+      }
+      return `${path}L${points.at(-1).join(' ')}`;
+    }
+
+    function connector(id, points, style = '', arrow = true) {
+      const marker = style.includes('emphasis') ? 'focus' : 'arrow';
+      return `<path class="connector ${style}" d="${roundedPath(points)}"${arrow ? ` marker-end="url(#${id}-${marker})"` : ''}/>`;
+    }
+
+    function node(x, y, w, h, title, sub = '', style = '') {
+      const center = x + w / 2;
+      const baseline = y + h / 2 + (sub ? -3 : 6);
+      let shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" class="node ${style}"/>`;
+      if (style.includes('terminal')) {
+        shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" class="node ${style}"/>`;
+      } else if (style.includes('decision')) {
+        shape = `<path class="node ${style}" d="M${center} ${y} ${x + w} ${y + h / 2} ${center} ${y + h} ${x} ${y + h / 2}Z"/>`;
+      }
+      return shape + svgText(center, baseline, title, 'node-title') +
+        (sub ? svgText(center, baseline + 21, sub, 'node-sub') : '');
+    }
+
+    function zone(x, y, w, h, title, style = '') {
+      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" class="zone ${style}"/>` +
+        svgText(x + 15, y + 23, title, 'zone-title', 'start');
+    }
+
+    function graph(id, { height, nodes, paths, labels = [], zones = [] }) {
+      const body = zones.map(item => zone(...item)).join('') +
+        paths.map(([points, style]) => connector(id, points, style)).join('') +
+        labels.map(item => svgText(...item)).join('') + nodes.map(item => node(...item)).join('');
+      return diagram(id, views[id].type, views[id].caption, body, height);
+    }
+
+    function sequence(id, actors, messages) {
+      const firstY = 115;
+      const gap = 47;
+      const height = firstY + gap * messages.length + 1;
+      const centers = actors.map((_, index) => 112 + index * 736 / (actors.length - 1));
+      const body = centers.map(x => `<path class="lifeline" d="M${x} 78V${height - 24}"/>`).join('') +
+        actors.map(([name, sub], index) => node(centers[index] - 90, 22, 180, 56, name, sub)).join('') +
+        messages.map(([from, to, label, style], index) => {
+          const y = firstY + index * gap;
+          const start = centers[from];
+          const end = centers[to];
+          return connector(id, [[start, y], [end, y]], style) + svgText((start + end) / 2, y - 10, label);
+        }).join('');
+      return diagram(id, 'sequence', views[id].caption, body, height);
+    }
+
+    function entity(x, y, w, title, fields, focal = false) {
+      const h = 46 + fields.length * 24;
+      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" class="node${focal ? ' focal' : ''}"/>
+        <path class="separator" d="M${x} ${y + 40}h${w}"/>` + svgText(x + 14, y + 26, title, 'node-title tech', 'start') +
+        fields.map((field, index) => svgText(x + 14, y + 63 + index * 24, field, 'node-sub tech', 'start')).join('');
+    }
+
+    function gridDiagram(id, { lanes, stages, cells, paths }) {
+      const left = 132;
+      const column = (936 - left) / stages.length;
+      const row = 82;
+      const top = 49;
+      const height = top + lanes.length * row + 18;
+      const position = (lane, stage) => [left + (stage + .5) * column, top + (lane + .5) * row];
+      const width = Math.min(176, column - 20);
+      const band = lanes.map((label, index) => {
+        const y = top + index * row;
+        return `<rect x="24" y="${y}" width="912" height="${row}" fill="${index % 2 ? '#f9fbf8' : '#edf3ed'}"/>
+          <path class="separator" d="M24 ${y}H936"/>` + svgText(34, y + row / 2 + 5, label, 'zone-title', 'start');
+      }).join('');
+      const links = paths.map(([from, to, style = '']) => {
+        const [x1, y1] = position(...from);
+        const [x2, y2] = position(...to);
+        if (x1 === x2) return connector(id, [[x1, y1 + 27], [x2, y2 - 27]], style);
+        if (y1 === y2) return connector(id, [[x1 + width / 2, y1], [x2 - width / 2, y2]], style);
+        return connector(id, [[x1 + width / 2, y1], [x2, y1], [x2, y2 + (y2 > y1 ? -27 : 27)]], style);
+      }).join('');
+      const body = band + stages.map((label, index) => svgText(position(0, index)[0], 30, label, 'zone-title')).join('') +
+        links + cells.map(([lane, stage, title, sub, style]) => {
+          const [x, y] = position(lane, stage);
+          return node(x - width / 2, y - 27, width, 54, title, sub, style);
+        }).join('');
+      return diagram(id, views[id].type, views[id].caption, body, height);
+    }
+
+    function timeline(id, ticks, events, range) {
+      const xAt = time => 78 + (time - range[0]) * 804 / (range[1] - range[0]);
+      const baseline = 137;
+      const body = `<path d="M60 ${baseline}H902" class="connector"/>` +
+        ticks.map(([time, label]) => {
+          const x = xAt(time);
+          return `<path d="M${x} 130v14" class="separator"/>` + svgText(x, 164, label, 'node-sub tech');
+        }).join('') + events.map(([time, title, sub, direction, focal]) => {
+          const x = xAt(time);
+          const top = direction === 'up';
+          return `<path d="M${x} ${baseline}V${top ? 88 : 187}" class="separator"/>
+            <circle cx="${x}" cy="${baseline}" r="${focal ? 7 : 5}" class="dot"/>` +
+            svgText(x, top ? 54 : 211, title, 'node-title') + svgText(x, top ? 75 : 233, sub, 'node-sub');
+        }).join('');
+      return diagram(id, 'timeline', views[id].caption, body, 266);
+    }
+
+    const typeNames = {
+      architecture: 'Architecture', flowchart: 'Flowchart', 'data-flow': 'Data flow', er: 'ER / Data model',
+      state: 'State machine', sequence: 'Sequence', timeline: 'Timeline', deployment: 'Deployment',
+      swimlane: 'Swimlane', 'event-modeling': 'Event modeling'
+    };
+
+    const runtime = ['', '런타임과 배포'];
+    const ingestion = ['', '이벤트 수집과 데이터 유형'];
+    const stateMachines = ['', 'CEL 상태 머신'];
+    const did = ['', '데이터와 권한'];
+    const schema = ['', 'DB 스키마와 정책 마이그레이션'];
+    const howItWorks = ['', 'GitBook · 동작 방식'];
+
+    Object.assign(views, {
+      clients: {
+        title: '외부 클라이언트 연결', short: 'MCP 연결', type: 'architecture',
+        intro: 'AI 클라이언트는 공용 MCP에 연결합니다. 기기와 외부 수집기는 등록된 소스로 백그라운드에서 데이터를 전달합니다.',
+        caption: '공용 MCP에서 소스 연결을 시작하고, 기기·게이트웨이·수집기가 공통 MCP 또는 HTTP로 데이터를 보냅니다.',
+        notes: ['공급자 인증, 웹훅, 폴링과 원본 변환은 외부 에이전트 또는 수집기가 담당합니다. 승인된 소스는 AI 세션이 닫힌 뒤에도 데이터를 보낼 수 있습니다.', 'mqtt 프로필은 단일 소스의 이벤트를 받습니다. mqtt-scoped 프로필에서는 등록된 소스마다 별도의 브로커 계정과 발행 토픽을 발급합니다.'],
+        sources: [['', 'AI Agent 연결과 확인 범위'], ingestion, runtime],
+        related: ['identity', 'access', 'ingestion'],
+        draw: () => graph('clients', {
+          height: 344,
+          zones: [[40, 32, 352, 276, 'Watch Tower 외부'], [548, 32, 372, 276, 'Watch Tower']],
+          nodes: [
+            [64, 76, 304, 56, 'AI 클라이언트', 'OpenHuman의 AI Agent · 외부 MCP 클라이언트', 'external'],
+            [64, 156, 304, 56, '기기와 게이트웨이', 'HTTP · MQTT 브리지', 'external'],
+            [64, 236, 304, 56, '외부 에이전트·수집기', '공급자 인증 · 원본 검증·변환', 'external'],
+            [572, 76, 324, 56, '공용 MCP 게이트웨이', '소스 연결 · 조회 · 기록 · 계획', 'focal'],
+            [572, 156, 324, 56, '공통 이벤트·시계열 수집', '소스 토큰 · 등록된 유형'],
+            [572, 236, 324, 56, '공통 기록 수집', '등록된 유형 · 출처 · 버전']
+          ],
+          paths: [[[[368, 104], [572, 104]], 'emphasis'], [[[368, 184], [572, 184]]], [[[368, 264], [572, 264]]]],
+          labels: [[470, 92, '/mcp', 'label tech'], [470, 172, 'HTTP', 'label tech'], [470, 252, 'MCP / HTTP', 'label tech']]
+        })
+      },
+      identity: {
+        title: '신원 연결과 외부 계정 정책', short: '신원과 정책', type: 'architecture',
+        intro: 'Watch Tower는 외부 OIDC 신원을 내부 주체에 연결하고, 정책에 따라 외부 계정 ID를 연결합니다.',
+        caption: '운영자가 신원을 등록한 뒤, MCP는 요청마다 활성 연결과 접근 권한을 확인합니다.',
+        notes: ['`provision-person`은 `external_bindings`의 유형별 클라이언트 제한과 외부 ID 길이·형식을 검사합니다. 연결이 허용되면 `identity_link`와 해당 외부 계정 연결을 저장합니다.', 'MCP는 검증된 OIDC 신원의 `issuer`, `client_id`, `sub`로 활성 주체와 계정 연결을 찾습니다. 이어서 작업 범위, 유효한 도메인 동의, OpenFGA 관계를 확인합니다.'],
+        sources: [runtime, ['', '신원 등록과 연결 정책'],
+          ['', '활성 신원과 외부 계정 조회'],
+          ['', 'MCP 도메인 권한 판정']],
+        related: ['access', 'ingestion', 'clients'],
+        draw: () => graph('identity', {
+          height: 406,
+          zones: [[24, 24, 912, 140, '운영자 등록'], [24, 208, 912, 166, 'MCP 요청 처리']],
+          nodes: [[48, 76, 184, 66, '외부 신원 등록', 'provision-person'],
+            [280, 76, 188, 66, '계정 연결 정책 검사', 'identity_binding_policy', 'focal'],
+            [516, 76, 220, 66, '신원·계정 연결 저장', 'identity_link · 외부 계정', 'store'],
+            [48, 260, 184, 66, 'OIDC 토큰 검증', 'issuer · client_id · sub'],
+            [280, 260, 188, 66, '활성 신원 조회', '철회 여부 · 주체 상태'],
+            [516, 260, 220, 66, '내부 주체와 연결 계정', 'subject_id · 외부 계정 ID'],
+            [780, 260, 132, 66, '접근 판정', '범위 · 동의 · 관계', 'focal']],
+          paths: [[[[232, 109], [280, 109]]], [[[468, 109], [516, 109]], 'emphasis'],
+            [[[626, 142], [626, 185], [374, 185], [374, 260]], 'return'],
+            [[[232, 293], [280, 293]]], [[[468, 293], [516, 293]]], [[[736, 293], [780, 293]], 'emphasis']],
+          labels: [[499, 176, '저장된 연결 조회']]
+        })
+      },
+      ingestion: {
+        title: '이벤트 수집과 저장', short: '이벤트 수집', type: 'data-flow',
+        intro: 'MCP, HTTP, MQTT에서 들어온 이벤트를 검증하고, 저장이 끝날 때까지 JetStream에서 전달을 관리합니다.',
+        caption: 'MCP와 두 HTTP 경로가 수집 검증에서 합쳐집니다. MQTT는 Mosquitto와 Telegraf를 거쳐 전용 브리지 엔드포인트로 들어갑니다.',
+        notes: ['MCP는 인증된 사용자와 도메인 쓰기 권한을 확인합니다. 장치 HTTP와 이 그림의 Telegraf 경로는 활성 소스 토큰으로 주체, 도메인, 소스 ID와 허용 이벤트 유형을 확인합니다.', '등록된 JSON Schema를 검증합니다. 계획과 연결된 이벤트는 커밋 전에 최신 계획과 다시 대조합니다.', 'DB 트랜잭션은 이벤트 키, 이벤트, 상태 전이 결과를 함께 저장합니다. 커밋 뒤 JetStream 메시지를 ACK합니다.'],
+        sources: [ingestion, stateMachines, runtime],
+        related: ['identity', 'access'],
+        draw: () => graph('ingestion', {
+          height: 350,
+          zones: [[28, 28, 288, 292, '입력 경로'], [336, 28, 596, 292, 'Watch Tower · 이벤트 처리']],
+          nodes: [[48, 76, 244, 56, 'AI 클라이언트', 'MCP · write_data_event', 'external'],
+            [48, 160, 244, 56, '장치 HTTP', '소스 토큰 · /ingest/v1/events', 'external'],
+            [48, 244, 244, 56, 'Mosquitto → Telegraf', '/ingest/v1/telegraf', 'external'],
+            [360, 116, 150, 104, '수집 검증', '스키마 · 계획 링크'],
+            [544, 116, 148, 104, 'JetStream', '파일 기반 버퍼', 'focal'],
+            [728, 116, 180, 104, 'DB 트랜잭션', '이벤트 · 키 · 상태 전이', 'store']],
+          paths: [[[[292, 104], [324, 104], [324, 148], [360, 148]]], [[[292, 188], [360, 188]]],
+            [[[292, 272], [324, 272], [324, 204], [360, 204]]], [[[510, 168], [544, 168]], 'emphasis'], [[[692, 168], [728, 168]], 'emphasis'],
+            [[[818, 220], [818, 264], [619, 264], [619, 220]], 'return']],
+          labels: [[718, 253, '커밋 후 ACK']]
+        })
+      },
+      access: {
+        title: 'MCP 요청의 권한 판정', short: '권한과 동의', type: 'flowchart',
+        intro: '개인 기록을 읽거나 쓰려면 인증된 사용자, 필요한 범위, 유효한 동의, 도메인 관계 권한이 모두 필요합니다.',
+        caption: '예시는 개인 기록에 접근하는 사용자 MCP 요청입니다. 검증 실패 시 작업을 거절합니다.',
+        notes: ['OIDC 계정을 Watch Tower subject에 연결합니다. 각 도구에 필요한 읽기 또는 쓰기 범위를 적용합니다.', '동의를 철회하면 해당 범위의 후속 접근이 차단됩니다. 연결 제공자의 데이터에는 제공자 권한도 적용됩니다.'],
+        sources: [runtime, ['', 'OpenFGA 모델'], did],
+        related: ['identity', 'ingestion'],
+        draw: () => graph('access', {
+          height: 464,
+          nodes: [[272, 24, 216, 44, '개인 기록 MCP 요청', '', 'terminal'],
+            [244, 100, 272, 68, '인증 및 사용자 연결', 'OIDC → Watch Tower subject'],
+            [208, 204, 344, 104, '접근 조건 충족?', '범위 · 동의 · OpenFGA 관계', 'decision focal'],
+            [264, 368, 232, 56, '요청한 작업 실행', '', 'terminal focal'],
+            [640, 228, 224, 56, '접근 거절', '', 'terminal warn']],
+          paths: [[[[380, 68], [380, 100]]], [[[380, 168], [380, 204]]], [[[516, 134], [752, 134], [752, 228]]],
+            [[[552, 256], [640, 256]]], [[[380, 308], [380, 368]], 'emphasis']],
+          labels: [[420, 191, '연결됨'], [642, 122, '인증 또는 연결 실패'], [596, 243, '미충족'], [410, 344, '충족']]
+        })
+      },
+      timetable: {
+        title: 'Timetable의 계획과 실행', short: 'Timetable', type: 'er',
+        intro: '반복 활동은 필요한 날짜에 발생 계획을 만들고, 실제 실행은 맞는 계획에 연결할 수 있습니다.',
+        caption: '반복 활동 → 날짜별 계획 → 실행 기록의 개념 모델입니다. 일회성 계획과 계획 없는 기록도 저장할 수 있습니다.',
+        notes: ['날짜가 필요한 반복 활동만 발생 계획을 만듭니다. 일정이 없어도 일간·주간 목표에 실제 기록을 집계할 수 있습니다.', '기록 또는 이벤트에 맞는 계획 ID를 넘깁니다. 날짜별 조회는 계획과 실제, 이벤트, 습관 진행을 함께 보여줍니다.'],
+        sources: [['', 'Timetable 용어'], runtime, ingestion],
+        draw: () => {
+          const shapes = [entity(30, 96, 232, 'Recurring action', ['일간 · 주간 목표', '선택적 현지 시간 일정']),
+            entity(364, 96, 232, 'Timetable plan', ['계획일 · 기록 유형', '선택적 응답 시간 창'], true),
+            entity(698, 96, 232, 'Actual', ['기록 또는 등록 이벤트', '발생 시각 · 계획 연결'])];
+          const relations = connector('timetable', [[262, 128], [364, 128]], '', false) +
+            connector('timetable', [[596, 128], [698, 128]], '', false) +
+            svgText(313, 111, '일정 생성') + svgText(647, 111, '실행 연결') +
+            svgText(313, 154, '0..1 ↔ 여러 날', 'node-sub') + svgText(647, 154, '계획 선택적', 'node-sub');
+          return diagram('timetable', 'er', views.timetable.caption, relations + shapes.join(''), 266);
+        }
+      },
+      rules: {
+        title: 'CEL 상태 전이', short: 'CEL 규칙', type: 'state',
+        intro: '등록한 규칙이 현재 상태와 입력값을 읽고, 조건이 참일 때 등록된 다음 상태로 전이합니다.',
+        caption: '문서의 독서 세션 예시입니다. 양의 분량 입력이 계획을 진행 중으로, 30분 이상 입력이 진행 중을 완료로 바꿉니다.',
+        notes: ['`data`는 입력의 JSON, `state`는 현재 상태입니다. 이벤트나 생성·정정·삭제된 기록을 입력으로 등록할 수 있습니다.', '조건이 일치한 전이에 검토 역할이 연결되어 있으면 후속 요청을 만들 수 있습니다.'],
+        sources: [stateMachines, runtime],
+        draw: () => {
+          const data = graph('rules', {
+            height: 260,
+            nodes: [[92, 108, 156, 60, '계획됨', 'planned'], [398, 108, 164, 60, '진행 중', 'in_progress'],
+              [712, 108, 156, 60, '완료', 'completed', 'focal']],
+            paths: [[[[58, 138], [92, 138]]], [[[248, 138], [398, 138]]], [[[562, 138], [712, 138]], 'emphasis']],
+            labels: [[322, 123, 'data.minutes > 0', 'label tech'], [636, 123, 'data.minutes ≥ 30', 'label tech'],
+              [480, 216, '입력 유형  reading.session', 'node-sub tech']]
+          });
+          return data.replace('</svg>', '<circle cx="54" cy="138" r="5" fill="#142f36"/></svg>');
+        }
+      },
+      workflow: {
+        title: '후속 요청과 Workflow', short: '후속 Workflow', type: 'swimlane',
+        intro: 'Watch Tower는 후속 요청과 권한을 관리하고, 연결된 Workflow worker가 실행을 맡습니다.',
+        caption: '판정, 권한 재확인, 요청 인계, 외부 Workflow 실행, 결과 기록 순으로 처리됩니다.',
+        notes: ['후속 요청을 전달하기 전에 현재 동의, 규칙 버전과 원본 기록 revision을 재확인합니다.', '연결된 기록이 정정되면 기존 요청에 취소가 필요할 수 있습니다. Workflow가 취소 및 필요한 보상 작업의 결과를 보고합니다.'],
+        sources: [runtime, howItWorks],
+        draw: () => gridDiagram('workflow', {
+          lanes: ['Watch Tower', '외부 Workflow'], stages: ['조건 충족', '전달 준비', '실행', '결과'],
+          cells: [[0, 0, '후속 요청 생성', '규칙 · 목표 · 검토'], [0, 1, '권한 재확인', '동의 · 원본 revision', 'focal'],
+            [1, 2, 'Workflow 실행', '요청 키 · heartbeat'], [0, 3, '결과 반영', '상태 · MCP 기록']],
+          paths: [[[0, 0], [0, 1]], [[0, 1], [1, 2], 'emphasis'], [[1, 2], [0, 3]]]
+        })
+      },
+      records: {
+        title: '공통 기록과 변경 이력', short: '공통 기록', type: 'er',
+        intro: '운동, 식사, 복약 같은 기록은 공통 형식에 담고, 변경 이력과 필요한 세부 항목을 연결합니다.',
+        caption: '공통 기록은 현재 버전, revision은 변경 이력, 세부 항목은 한 기록에 속한 항목을 담습니다.',
+        notes: ['기록은 subject와 domain에 속합니다. 정정·삭제는 현재 revision을 확인하고 변경 이력을 남깁니다.', '일반 삭제는 논리 삭제입니다. 별도 물리 삭제 절차는 보존 보류와 Workflow 취소 조건을 확인합니다.'],
+        sources: [schema, runtime, did],
+        draw: () => {
+          const shapes = [entity(60, 120, 304, 'record', ['# subject_id · domain_id · id', 'record_type · revision', 'payload · occurred_at'], true),
+            entity(604, 44, 292, 'record_revision', ['→ record_id', '# revision · 변경 payload']),
+            entity(604, 208, 292, 'timetable_record_item', ['→ record_id', '# item_key · 세트 등 세부 항목'])];
+          const relations = connector('records', [[364, 154], [460, 154], [460, 96], [604, 96]], '', false) +
+            connector('records', [[364, 208], [500, 208], [500, 260], [604, 260]], '', false) +
+            svgText(534, 82, '변경 이력') + svgText(552, 246, '세부 항목') + svgText(382, 144, '1', 'node-sub tech') +
+            svgText(582, 115, '1..N', 'node-sub tech') + svgText(382, 229, '1', 'node-sub tech') +
+            svgText(582, 281, '0..N', 'node-sub tech');
+          return diagram('records', 'er', views.records.caption, relations + shapes.join(''), 346);
+        }
+      },
+      series: {
+        title: '시계열 샘플의 쓰기와 조회', short: '시계열', type: 'sequence',
+        intro: '같은 시계열 저장소에 시각이 붙은 샘플을 저장하고, 시간 범위와 출처로 조회합니다.',
+        caption: '샘플 쓰기와 조회의 대표 경로입니다. 연동 소스에서 온 샘플은 현재 소스 권한을 적용합니다.',
+        notes: ['시계열과 샘플의 스키마를 등록합니다. API는 배치 데이터를 검사하고 저장합니다.', '조회 시 기간과 선택적 source_id를 넘깁니다. 커넥터 표본에는 제공 가능한 출처 정보가 포함됩니다.'],
+        sources: [ingestion, runtime, ['', '시계열 저장']],
+        draw: () => sequence('series', [['AI 클라이언트', 'MCP'], ['Watch Tower', '권한 · 샘플 계약'], ['시계열 저장소', 'PostgreSQL']], [
+          [0, 1, 'write_data_series'], [1, 2, '검증된 샘플 배치 저장', 'emphasis'], [1, 0, '기록 응답', 'return'],
+          [0, 1, 'get_data_series'], [1, 2, '시간 범위 · 출처로 조회'], [2, 1, '저장된 샘플', 'return'],
+          [1, 0, '샘플과 출처 반환', 'return emphasis']])
+      },
+      connector: {
+        title: '상태 전이와 저널 재생', short: '상태 머신', type: 'data-flow',
+        intro: '사용자가 등록한 상태 머신은 도메인의 기록과 이벤트를 CEL 규칙으로 평가합니다.',
+        caption: '기록과 이벤트가 정의된 전이를 일으키면 저널과 현재 상태에 반영합니다. 저널은 같은 정의로 재생할 수 있습니다.',
+        notes: ['기록 정정은 새 revision으로 처리합니다. 영구 삭제는 연결된 저널 데이터를 지우고 상태를 다시 계산합니다.', '상태는 사용자와 도메인, 머신 단위로 분리합니다. 외부 Workflow의 실행과 취소는 별도입니다.'],
+        sources: [stateMachines, runtime, did],
+        draw: () => graph('connector', {
+          height: 316,
+          nodes: [[36, 44, 216, 56, '기록 revision', '생성 · 정정 · 삭제'], [36, 124, 216, 56, '수집 이벤트', '등록된 유형과 입력 스키마'],
+            [36, 204, 216, 56, '상태 머신 정의', '등록된 CEL 규칙과 버전'],
+            [368, 104, 216, 96, '상태 머신 저널', 'CEL 규칙으로 전이 평가', 'focal'],
+            [700, 116, 224, 72, '현재 상태', '사용자·도메인·머신별 조회', 'store']],
+          paths: [[[[252, 72], [306, 72], [306, 128], [368, 128]]], [[[252, 152], [368, 152]]],
+            [[[252, 232], [330, 232], [330, 176], [368, 176]]], [[[584, 152], [700, 152]], 'emphasis']],
+          labels: [[642, 138, '반영 또는 재생']]
+        })
+      },
+      deployment: {
+        title: '단독 Docker Compose 배포', short: '배포 구조', type: 'deployment',
+        intro: '한 호스트의 Compose 네트워크에서 API, JetStream과 DB가 동작합니다. MQTT는 선택 프로필입니다.',
+        caption: 'Compose 기본 구성의 Watch Tower API만 호스트 loopback에 게시됩니다. OIDC와 OpenFGA는 외부 설정입니다.',
+        notes: ['기본 API 포트는 127.0.0.1:17842입니다. DB와 JetStream은 Compose 서비스 네트워크에서 접근합니다.', 'MQTT 프로필을 켜면 Mosquitto의 loopback 포트와 Telegraf 브리지가 추가됩니다. 외부 클라이언트 연결은 별도 네트워크 구성이 필요합니다.'],
+        sources: [['', 'Compose 서비스 정의'], runtime, ingestion],
+        draw: () => graph('deployment', {
+          height: 364,
+          zones: [[248, 28, 680, 308, 'Docker Compose · 사설 서비스 네트워크'], [582, 196, 320, 116, '선택 · mqtt 프로필', 'optional']],
+          nodes: [[36, 74, 176, 56, '로컬 클라이언트', '호스트 loopback', 'external'],
+            [270, 74, 236, 56, 'Watch Tower API', 'health-watch-tower:local', 'focal'],
+            [644, 58, 228, 52, 'DB', 'TimescaleDB 2.31.2 · PG 17', 'store'],
+            [644, 126, 228, 52, 'JetStream', 'NATS 2.12.15'],
+            [598, 232, 138, 60, 'Telegraf', '1.40.4'], [756, 232, 130, 60, 'Mosquitto', '2.0.23']],
+          paths: [[[[212, 102], [270, 102]], 'emphasis'], [[[506, 92], [574, 92], [574, 84], [644, 84]]],
+            [[[506, 115], [554, 115], [554, 152], [644, 152]]], [[[756, 262], [736, 262]], 'return'],
+            [[[598, 262], [390, 262], [390, 130]], 'return']],
+          labels: [[240, 87, '17842', 'label tech'], [602, 72, '5432', 'label tech'], [598, 141, '4222', 'label tech'],
+            [495, 248, 'HTTP 이벤트 전달']]
+        })
+      }
+    });
+
+    Object.assign(views, {
+      exercise: {
+        title: '운동 계획과 실제 세트', short: '운동', type: 'event-modeling', example: '계획 3세트 · 실제 2세트',
+        intro: '바벨 스쿼트 계획 3세트 중 실제 수행한 2세트가 Timetable에 어떻게 표시되는지 보여주는 가상 예시입니다.',
+        caption: '계획과 실행은 별도 기록입니다. 실제 세트를 계획의 해당 항목에 연결합니다.',
+        notes: ['두 단계는 작업 순서입니다. 가상의 숫자이며 시간 간격을 나타내지 않습니다.', '사용자가 검토를 요청하면 저장한 기록에 요청을 연결할 수 있습니다.'],
+        sources: [['https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/workout-plan-and-actual.md', '운동 계획과 실제 수행 예시'], runtime],
+        related: ['timetable', 'records', 'workflow'],
+        draw: () => gridDiagram('exercise', {
+          lanes: ['작업 요청', '기록된 사실', '조회 화면'], stages: ['운동 전', '운동 후'],
+          cells: [[0, 0, '운동 계획 만들기', 'write_data_plan'], [1, 0, '계획이 저장됨', '40 kg · 8회 × 3세트'], [2, 0, '오늘 운동 계획', '예정 3세트'],
+            [0, 1, '실제 세트 기록하기', '계획 항목과 연결'], [1, 1, '수행이 저장됨', '40 kg · 8회 × 2세트', 'focal'], [2, 1, '계획과 실제 조회', '예정 3 · 수행 2']],
+          paths: [[[0, 0], [1, 0]], [[1, 0], [2, 0]], [[0, 1], [1, 1], 'emphasis'], [[1, 1], [2, 1]]]
+        })
+      },
+      medication: {
+        title: '복약 응답 시간 창', short: '복약', type: 'timeline', example: '예정과 응답 기록',
+        intro: '예정된 복약 계획을 불러온 뒤 사용자가 확인한 응답을 계획에 연결하는 가상 예시입니다.',
+        caption: '20:00부터 21:00 직전까지가 가상의 응답 시간 창입니다. 20:20의 복용 응답을 연결합니다.',
+        notes: ['계획에 응답 시간 창이 있으면 시작 시각은 포함되고 종료 시각은 제외됩니다.', '응답은 사용자가 확인한 내용입니다. 해당 계획을 읽고 기록을 남기려면 각각의 권한이 필요합니다.'],
+        sources: [['https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/medication-confirmation.md', '복약 확인 예시'], runtime],
+        related: ['timetable', 'access', 'records'],
+        draw: () => timeline('medication', [[0, '20:00'], [20, '20:20'], [40, '20:40'], [60, '21:00']], [
+          [0, '응답 가능', '시작 시각 포함', 'up'], [20, '복용으로 기록', '실제 응답을 계획에 연결', 'down', true],
+          [60, '응답 창 종료', '종료 시각 제외', 'up']], [-9, 70])
+      },
+      nutrition: {
+        title: '식사 기록과 영양 합계', short: '식사·수분', type: 'swimlane', example: '사용자 확인과 일간 집계',
+        intro: '사용자가 음식과 양을 확인하면 식사로 저장되고, 해당 날짜의 영양 합계를 조회할 수 있습니다.',
+        caption: '사용자 확인을 거쳐 식사를 기록하고 일간 영양 합계를 조회합니다. 수분도 유형을 선택해 같은 기록 도구로 남깁니다.',
+        notes: ['식품 카탈로그를 연결하면 기준 단위가 식사 단위와 일치하는 경우 영양값과 출처를 더합니다.', '식사량 정정 시 영향을 받은 날짜의 합계를 다시 계산합니다. 수분은 `water` 유형으로 기록할 수 있습니다.'],
+        sources: [['https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/meal-and-nutrition.md', '식사 기록 예시'], ['https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/water-intake.md', '수분 기록 예시'], runtime],
+        related: ['records', 'timetable'],
+        draw: () => gridDiagram('nutrition', {
+          lanes: ['사용자', 'AI 에이전트', 'Watch Tower'], stages: ['입력', '확인', '저장', '조회'],
+          cells: [[0, 0, '먹은 음식 말하기', '현미밥 150 g'], [0, 1, '음식과 양 확인', '필요하면 카탈로그 사용'],
+            [1, 1, '기록 요청', '확인한 내용 전달'], [2, 2, '식사 일지 저장', 'write_data_record', 'focal'],
+            [2, 3, '일간 영양 합계', '에너지 · 3대 영양소']],
+          paths: [[[0, 0], [0, 1]], [[0, 1], [1, 1]], [[1, 1], [2, 2]], [[2, 2], [2, 3], 'emphasis']]
+        })
+      },
+      sleep: {
+        title: '수면 비교의 기록 누락', short: '수면', type: 'timeline', example: '같은 기간과 누락 표시',
+        intro: '7일씩 비교하되 수면 기록이 있는 날짜 수를 함께 보여주는 가상 예시입니다.',
+        caption: '14일을 동일한 간격으로 표시합니다. 최근 7일 예시에서 24일과 27일은 기록 누락입니다.',
+        notes: ['날짜 수와 평균 수면 시간을 함께 표시합니다. 예시에서 최근 7일은 기록된 5일을 기준으로 계산합니다.', '실제 조회에서는 날짜 범위와 기록 누락 여부를 확인한 뒤 같은 기준으로 비교합니다.'],
+        sources: [['https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/sleep-review.md', '수면 비교 예시'], runtime],
+        related: ['timetable', 'series', 'wearable'],
+        draw: () => timeline('sleep', Array.from({ length: 14 }, (_, day) => [day, `${16 + day}일`]), [
+          [3, '이전 7일', '11월 16–22일', 'up'], [7, '최근 7일 시작', '11월 23–29일', 'down'],
+          [8, '기록 누락', '11월 24일', 'up', true], [11, '기록 누락', '11월 27일', 'down', true]], [-1, 14])
+      },
+      wearable: {
+        title: '웨어러블 동기화와 활동 조회', short: '웨어러블', type: 'sequence', example: '걸음 수·운동 세션 조회',
+        intro: '외부 수집기가 웨어러블 측정과 활동을 공통 시계열·기록으로 변환해 보냅니다.',
+        caption: 'AI가 소스 연결을 시작하고 외부 수집기가 승인된 원본을 가져옵니다. 동기화 주기는 외부 제공자와 기기에 따라 다릅니다.',
+        notes: ['사용자가 수집기에 필요한 제공자 권한을 부여합니다. 수집기는 원본 ID와 버전을 보존합니다.', '그림은 지원된 수집 경로의 역할을 설명합니다. 실제 기기 연결부터 백그라운드 동기화까지의 검증 범위는 README를 참고하세요.'],
+        sources: [['https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/wearable-activity.md', '웨어러블 활동 예시'], ['', '외부 수집기'], ingestion],
+        related: ['clients', 'series', 'access'],
+        draw: () => sequence('wearable', [['AI 에이전트', '사용자 요청'], ['Watch Tower', '공통 수집 · 조회'], ['외부 수집기', '인증 · 변환'], ['외부 제공자', '웨어러블 데이터']], [
+          [0, 1, 'MCP로 소스 연결 시작'], [1, 0, '일회용 클레임 코드', 'return'], [0, 2, '승인된 수집기에 코드 전달'],
+          [2, 1, '코드를 소스 토큰으로 교환'], [2, 3, '승인된 데이터 조회'], [3, 2, '원본 기록과 측정값', 'return'],
+          [2, 1, '공통 형식으로 수집'], [0, 1, '기간별 활동 조회'], [1, 0, '저장된 기록·시계열', 'return emphasis']])
+      },
+      study: {
+        title: '학습 기록과 주간 목표', short: '학습·습관', type: 'flowchart', example: '집중 시간과 목표 판정',
+        intro: '학습에도 같은 Timetable을 사용합니다. 마감된 기간의 집중 시간을 합산해 주간 목표를 판정합니다.',
+        caption: '기록을 모은 뒤 닫힌 기간을 평가합니다. 목표 미달이고 후속 역할이 지정돼 있으면 요청을 만들 수 있습니다.',
+        notes: ['count 또는 sum 집계에 선택적 CEL 필터를 적용할 수 있습니다. 예를 들어 집중 세션만 합산할 수 있습니다.', '닫힌 기간 평가는 클라이언트나 스케줄러가 요청합니다. 후속 역할이 있을 때 미달 요청이 큐에 들어갑니다.'],
+        sources: [['', '학습 목표 예시'], ['', '습관과 Timetable 예시'], ingestion],
+        related: ['timetable', 'rules', 'workflow'],
+        draw: () => graph('study', {
+          height: 444,
+          nodes: [[92, 32, 236, 56, '집중 세션 기록', 'study.focus_session'],
+            [92, 120, 236, 56, '닫힌 주간을 집계', 'evaluate_data_habit'],
+            [66, 210, 288, 90, '목표를 달성했나?', '', 'decision focal'],
+            [92, 352, 236, 48, '목표 달성', '', 'terminal focal'],
+            [428, 212, 224, 86, '후속 역할 지정?', '', 'decision'],
+            [708, 226, 210, 58, '후속 요청', 'Watch Tower queue'],
+            [438, 352, 204, 48, '평가 결과 저장', '', 'terminal']],
+          paths: [[[[210, 88], [210, 120]]], [[[210, 176], [210, 210]]], [[[210, 300], [210, 352]], 'emphasis'],
+            [[[354, 255], [428, 255]]], [[[652, 255], [708, 255]]], [[[540, 298], [540, 352]]]],
+          labels: [[238, 331, '달성'], [392, 241, '미달'], [680, 242, '지정'], [570, 331, '미지정']]
+        })
+      }
+    });
+
+    // All slab and face-mark coordinates use the same 2:1 dimetric projection.
+    const slabWidth = 192;
+    const slabDepth = 176;
+    const slabRadius = 13;
+    const slabThickness = 12;
+    const levelGap = 100;
+    const stackMargin = 36;
+    const stackRise = levelGap * (layers.length - 1);
+    const stackHeight = 2 * stackMargin + stackRise + (slabWidth + slabDepth) / 2 + slabThickness;
+    const layerSpacing = 100 * levelGap / stackHeight;
+    const firstLayerOffset = 100 * (stackMargin + (slabWidth + slabThickness - levelGap) / 2) / stackHeight;
+
+    function project(x, y, z) {
+      return [265 + x - y, stackMargin + stackRise + (x + y) / 2 - z];
+    }
+
+    function plate(z) {
+      const w = slabWidth;
+      const d = slabDepth;
+      const r = slabRadius;
+      const cut = r / Math.sqrt(2);
+      const p = (x, y, height = z) => project(x, y, height).map(value => value.toFixed(2)).join(' ');
+      const arc = `${(r * Math.sqrt(2)).toFixed(2)} ${(r / Math.sqrt(2)).toFixed(2)} 0 0`;
+      const right = [w - r + cut, r - cut];
+      const left = [r - cut, d - r + cut];
+      const floor = z - slabThickness;
+      const front = `A${arc} 1 ${p(w, r)}L${p(w, d - r)}A${arc} 1 ${p(w - r, d)}L${p(r, d)}A${arc} 1 ${p(...left)}`;
+      const rear = `A${arc} 1 ${p(0, d-r)}L${p(0, r)}A${arc} 1 ${p(r, 0)}L${p(w - r, 0)}A${arc} 1 ${p(...right)}`;
+      const frontBottom = `A${arc} 0 ${p(r, d, floor)}L${p(w - r, d, floor)}A${arc} 0 ${p(w, d - r, floor)}L${p(w, r, floor)}A${arc} 0 ${p(...right, floor)}`;
+      return `<path class="side" d="M${p(...right)}${front}L${p(...left, floor)}${frontBottom}Z"/>
+        <path class="face" d="M${p(...right)}${front}${rear}Z"/>`;
+    }
+
+    function faceMarks(index, z) {
+      const marks = [
+        { tiles: [[42, 40, 106, 102], [115, 52, 149, 103]], lines: [
+          [[49, 49], [99, 49], [99, 88], [49, 88], [49, 49]], [[59, 95], [89, 95]],
+          [[123, 62], [141, 62], [141, 92], [123, 92], [123, 62]], [[127, 97], [137, 97]]] },
+        { tiles: [[52, 92, 111, 145], [120, 108, 150, 137]], lines: [
+          [[66, 116], [96, 116], [96, 135], [66, 135], [66, 116]],
+          [[72, 116], [72, 107], [77, 101], [86, 101], [91, 107], [91, 116]],
+          [[81, 123], [81, 129]], [[126, 122], [133, 129], [144, 115]]] },
+        { tiles: [[43, 87, 65, 114], [72, 49, 93, 76], [104, 89, 133, 117]], lines: [
+          [[65, 101], [82, 101], [82, 76]], [[93, 63], [119, 63], [119, 89]], [[112, 104], [117, 109], [129, 97]]] },
+        { tiles: [[44, 88, 110, 143], [120, 107, 147, 134]], lines: [
+          [[44, 101], [110, 101]], [[62, 105], [62, 143]], [[87, 105], [87, 143]],
+          [[48, 122], [107, 122]], [[126, 119], [132, 125], [143, 113]]] },
+        { tiles: [[43, 88, 146, 148]], lines: [
+          [[55, 101], [134, 101]], [[55, 118], [134, 118]], [[55, 135], [134, 135]],
+          [[66, 94], [66, 142]], [[87, 94], [87, 142]], [[108, 94], [108, 142]]] }
+      ];
+      const points = coordinates => coordinates.map(([x, y]) => project(x, y, z).join(',')).join(' ');
+      return marks[index].tiles.map(([x, y, right, bottom]) =>
+        `<polygon class="inset" points="${points([[x, y], [right, y], [right, bottom], [x, bottom]])}"/>`).join('') +
+        marks[index].lines.map(line => `<polyline class="art" points="${points(line)}"/>`).join('');
+    }
+
+    function drawStack() {
+      const guides = [[slabWidth, 0], [0, slabDepth], [slabWidth, slabDepth]].map(([x, y]) =>
+        `<path class="guide" d="M${project(x, y, stackRise).join(' ')}L${project(x, y, -slabThickness).join(' ')}"/>`).join('');
+      const slabs = layers.map((layer, index) => {
+        const z = stackRise - levelGap * index;
+        const [x, y] = project(slabWidth, 0, z - 6);
+        return `<a href="#${layer.id}" class="slab${layer.id === 'identity' ? ' feature' : ''}" data-layer="${layer.id}" aria-label="${layer.name} 상세 보기">
+          <title>${layer.name}</title>${plate(z)}${faceMarks(index, z)}
+          <path class="leader long-leader" d="M${x - 4} ${y}H588"/><circle class="leader-end" cx="588" cy="${y}" r="2.5"/>
+          <path class="leader short-leader" d="M${x - 4} ${y}H474"/><text class="plate-label" x="480" y="${y + 6}">${layer.name}</text>
+        </a>`;
+      }).reverse().join('');
+      return `<svg class="stack" viewBox="0 0 600 ${stackHeight}" data-diagram-type="exploded-axonometric" role="group" aria-labelledby="stack-title stack-desc">
+        <title id="stack-title">Health Watch Tower의 전체 계층</title>
+        <desc id="stack-desc">${layers.map(layer => layer.name).join(', ')} 순서의 분해 축측도입니다. 각 판을 선택해 상세 화면으로 이동합니다.</desc>${guides}${slabs}</svg>`;
+    }
+
+    function overview() {
+      return `<header class="page-head">
+          <p class="eyebrow">Health Watch Tower</p>
+          <h1>시스템 아키텍처</h1>
+          <p>AI와 기기가 보내는 데이터를 공통 기록으로 모으고, 계획·목표·건강 상태와 연결합니다. 개발 버전 기준입니다.</p>
+        </header>
+        <figure class="panel">
+          <div class="panel-head"><h2>전체 구조</h2><span class="type-tag">Exploded axonometric</span></div>
+          <div class="overview-canvas">${drawStack()}
+            <div class="layer-list" style="--layer-count:${layers.length}; --first-layer-offset:${firstLayerOffset}%; --layer-spacing:${layerSpacing}%">${layers.map(layer => `<div class="layer" data-layer="${layer.id}">
+              <a class="layer-heading" href="#${layer.id}">${layer.name}${icon('arrow')}</a>
+              <p>${layer.description}</p>
+              ${layer.topics.length > 1 ? `<div class="layer-topics">${layer.topics.filter(id => views[id].short !== layer.name).map(id => `<a href="#${id}">${views[id].short}</a>`).join('')}</div>` : ''}
+            </div>`).join('')}</div>
+          </div>
+          <figcaption class="panel-foot">레이어나 항목 이름을 선택하면 상세 다이어그램이 열립니다.</figcaption>
+        </figure>
+        <section class="examples" aria-labelledby="example-heading"><h2 id="example-heading">활용 예시</h2>
+          <div class="example-grid">${exampleIds.map(id => `<a href="#${id}" class="example-link">
+            <span><strong>${views[id].short}</strong><small>${views[id].example}</small></span>${icon('arrow')}
+          </a>`).join('')}</div>
+        </section>`;
+    }
+
+    function formatNote(note) {
+      return escapeHtml(note).replace(/`([^`]+)`/g, '<code>$1</code>');
+    }
+
+    function detail(id) {
+      const view = views[id];
+      const example = exampleIds.includes(id);
+      const group = layers.find(layer => layer.topics.includes(id));
+      const layerLinks = group && group.topics.length > 1 ? group.topics : systemIds.slice(0, 3);
+      const related = (view.related || layerLinks).filter(other => other !== id);
+      const sourceLinks = view.sources.map(([path, label]) => path
+        ? `<li><a href="${escapeHtml(path)}" target="_blank" rel="noopener">${escapeHtml(label)}</a></li>`
+        : `<li>${escapeHtml(label)} <small>· 개발 문서</small></li>`).join('');
+      return `<header class="page-head">
+          <p class="breadcrumb"><a href="#overview">전체 구조</a><span aria-hidden="true">/</span><span>${example ? '활용 예시' : group.name}</span></p>
+          <h1>${view.title}</h1><p>${view.intro}</p>
+        </header>
+        <figure class="panel">
+          <div class="panel-head"><h2>${view.short}</h2><span class="type-tag">${typeNames[view.type]}</span></div>
+          <div class="plot-tools"><span>확대하면 좌우로 이동할 수 있습니다.</span><button type="button" aria-controls="detail-plot" aria-pressed="false">확대 보기</button></div>
+          <div id="detail-plot" class="plot" tabindex="0" role="region" aria-label="${view.title} 다이어그램">${view.draw()}</div>
+          <figcaption class="panel-foot">${view.caption}</figcaption>
+        </figure>
+        <section class="notes" aria-label="해설과 출처">
+          <div><h2>동작 설명</h2><ul>${view.notes.map(note => `<li>${formatNote(note)}</li>`).join('')}</ul></div>
+          <div class="sources"><h2>근거 문서</h2><ul>${sourceLinks}</ul></div>
+        </section>
+        <nav class="related" aria-label="관련 다이어그램"><strong>관련 다이어그램</strong>
+          ${related.map(other => `<a href="#${other}">${views[other].short}${icon('arrow')}</a>`).join('')}
+        </nav>`;
+    }
+
+    function menuLink(id, label, symbol) {
+      return `<a class="menu-link" href="#${id}">${icon(symbol)}${label}</a>`;
+    }
+
+    function menuGroup(label, ids) {
+      return `<section class="menu-group"><h2>${label}</h2>${ids.map(id => menuLink(id, views[id].short, views[id].type)).join('')}</section>`;
+    }
+
+    function pickerGroup(label, ids) {
+      return `<optgroup label="${label}">${ids.map(id => `<option value="${id}">${views[id].short}</option>`).join('')}</optgroup>`;
+    }
+
+    function connectLayerHighlights() {
+      for (const group of layers) {
+        const elements = [...main.querySelectorAll(`[data-layer="${group.id}"]`)];
+        const highlight = active => elements.forEach(element => element.classList.toggle('is-highlighted', active));
+        for (const element of elements) {
+          element.addEventListener('mouseenter', () => highlight(true));
+          element.addEventListener('mouseleave', () => highlight(false));
+          element.addEventListener('focusin', () => highlight(true));
+          element.addEventListener('focusout', () => highlight(false));
+        }
+      }
+    }
+
+    function render({ moveFocus = false } = {}) {
+      const route = location.hash.slice(1);
+      const id = Object.hasOwn(views, route) ? route : 'overview';
+      const isOverview = id === 'overview';
+      document.title = `Health Watch Tower · ${isOverview ? '시스템 아키텍처' : views[id].title}`;
+      main.innerHTML = isOverview ? overview() : detail(id);
+      if (isOverview) connectLayerHighlights();
+      for (const link of menu.querySelectorAll('a')) {
+        if (link.hash === `#${id}`) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      }
+      picker.value = id;
+      if (moveFocus) {
+        window.scrollTo(0, 0);
+        main.focus({ preventScroll: true });
+      }
+    }
+
+    menu.innerHTML = menuLink('overview', '전체 구조', 'overview') + menuGroup('시스템', systemIds) + menuGroup('활용 예시', exampleIds);
+    picker.innerHTML = '<option value="overview">전체 구조</option>' + pickerGroup('시스템', systemIds) + pickerGroup('활용 예시', exampleIds);
+    picker.addEventListener('change', event => { location.hash = event.target.value; });
+    main.addEventListener('click', event => {
+      const button = event.target.closest('.plot-tools button');
+      if (!button) return;
+      const plot = main.querySelector('#detail-plot');
+      const zoomed = plot.classList.toggle('zoomed');
+      button.setAttribute('aria-pressed', String(zoomed));
+      button.textContent = zoomed ? '전체 보기' : '확대 보기';
+    });
+    window.addEventListener('hashchange', () => {
+      if (location.hash !== '#content') render({ moveFocus: true });
+    });
+    render();
+  </script>
+</body>
+</html>
