@@ -1,10 +1,10 @@
 $schema: https://api.gitbook.com/gitbook-docs.yaml
 site:
-  title: Health Watch Tower Docs
+  title: Super Tower Docs
   structure:
     - type: space
       key: health-watch-tower-docs
-      title: Health Watch Tower
+      title: Super Tower
       path: docs
       default: true
       content:

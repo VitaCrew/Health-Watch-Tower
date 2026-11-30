@@ -55,7 +55,7 @@ pub async fn fetch(provider: Provider, query: &str) -> Result<Value> {
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(
-            "Watch-Tower-Reference-Collector/0.1 (https://github.com/VitaCrew/Health-Watch-Tower)",
+            "Watch-Tower-Reference-Collector/0.1 (https://github.com/VitaCrew/Super-Tower)",
         )
         .build()?;
     let request = match provider {

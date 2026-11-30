@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/assets/health-watch-tower-logo.png" width="120" height="120" alt="Watch Tower logo">
+<img src="docs/assets/super-tower-logo.png" width="120" height="120" alt="Super Tower logo">
 
-# Watch Tower
+# Super Tower
 
 **A self-hosted tracker for personal data, plans, and habits, with a shared MCP server for AI agents.**
 
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
 <p align="center">
-  Run your own Watch Tower MCP server and connect the AI assistant you already use. View health records, check your plans, and log your progress in that same conversation.
+  Run your own Super Tower MCP server and connect the AI assistant you already use. View health records, check your plans, and log your progress in that same conversation.
 </p>
 
 <p align="center">
@@ -17,14 +17,14 @@
   <a href="#connect-an-ai-agent"><strong>Connect an AI Agent</strong></a> ·
   <a href="gitbook/data-catalog.md"><strong>Data Catalog</strong></a> ·
   <a href="#examples"><strong>Examples</strong></a> ·
-  <a href="https://vitacrew.github.io/Health-Watch-Tower/#overview"><strong>Watch Tower Docs</strong></a>
+  <a href="https://vitacrew.github.io/Super-Tower/#overview"><strong>Super Tower Docs</strong></a>
 </p>
 
-[Features](#features) · [Architecture](#architecture) · [Documentation](#documentation) · [Issues](https://github.com/VitaCrew/Health-Watch-Tower/issues)
+[Features](#features) · [Architecture](#architecture) · [Documentation](#documentation) · [Issues](https://github.com/VitaCrew/Super-Tower/issues)
 
 </div>
 
-Watch Tower brings together personal health data, clinical records, and external data so AI can use them to help with everyday health management.
+Super Tower brings together personal health data, clinical records, and external data so AI can use them to help with everyday health management.
 
 **Example** · Check your sleep and today's plan, then log your water intake in the same conversation.
 
@@ -32,15 +32,15 @@ Watch Tower brings together personal health data, clinical records, and external
 >
 > **AI**　Your tracker recorded 7 hours of sleep last night, and you have a workout planned today. I logged 500 mL of water, bringing your total to 1 L of your 2 L goal.
 
-![How Watch Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
+![How Super Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
 
 ## Quick Start
 
 With Docker Compose available, clone the repository and create a local environment file.
 
 ```sh
-git clone https://github.com/VitaCrew/Health-Watch-Tower.git
-cd Health-Watch-Tower
+git clone https://github.com/VitaCrew/Super-Tower.git
+cd Super-Tower
 cp .env.example .env
 ```
 
@@ -51,27 +51,27 @@ docker compose up --build --wait
 curl --fail http://127.0.0.1:17842/healthz
 ```
 
-The Watch Tower API is ready when `/healthz` returns HTTP 200.
+The Super Tower API is ready when `/healthz` returns HTTP 200.
 
 ## Getting Started
 
 ### Connect an AI Agent
 
 1. Configure your OIDC provider, OpenFGA store, and HTTPS reverse proxy. Register the client's OAuth callback, allowlist its client ID in `WATCH_TOWER_OIDC_CLIENT_IDS`, and set `WATCH_TOWER_PUBLIC_URL` to the HTTPS origin. The proxy forwards to the local gateway on port `17842`. [Runtime setup](docs/runtime.md) · [Authorization model](services/watch-tower-api/openfga/README.md)
-2. Link the authenticated identity to a Watch Tower subject. Grant `records.read` consent and a reader or writer relationship to read personal records. Grant `records.write` consent and a writer relationship to write them.
+2. Link the authenticated identity to a Super Tower subject. Grant `records.read` consent and a reader or writer relationship to read personal records. Grant `records.write` consent and a writer relationship to write them.
 3. Add the reachable `/mcp` endpoint as a custom server, for example `https://health.example.com/mcp`. Sign in with OAuth, then use `list_data_types` to discover schemas and `get_data_timetable` to read the timeline. [MCP usage](docs/generic-event-ingestion.md#connect-an-ai-agent)
 
-ChatGPT, Claude, Gemini CLI, and Gemini Enterprise document custom MCP setup. Watch Tower sign-in and tool calls in those clients remain unverified. [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) · [Gemini Enterprise](https://docs.cloud.google.com/gemini/enterprise/docs/connectors/custom-mcp-server/set-up-custom-mcp-server)
+ChatGPT, Claude, Gemini CLI, and Gemini Enterprise document custom MCP setup. Super Tower sign-in and tool calls in those clients remain unverified. [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) · [Gemini Enterprise](https://docs.cloud.google.com/gemini/enterprise/docs/connectors/custom-mcp-server/set-up-custom-mcp-server)
 
 ### Connect Devices and External Sources
 
 An authorized AI agent can start a source connection over MCP and choose which registered data types the source can submit. A device, gateway, or background runtime claims that connection over HTTP and can keep syncing while the AI client is offline. Devices that already send the registered format can submit it directly over HTTP. [Background connection setup](docs/generic-event-ingestion.md#connect-a-background-runtime)
 
-One optional Bento service handles MQTT, incoming webhooks, and scheduled API requests in the same Compose deployment. The `mqtt-scoped` profile uses Mosquitto to accept events and series samples with per-source broker credentials. The `mqtt` profile accepts events using one source credential. The `sync` profile polls Hevy and Liftosaur and writes workouts and sets as registered Watch Tower records and items. It also receives signed Hevy workout notifications when a signing secret is configured. [MQTT setup](docs/generic-event-ingestion.md#mqtt-devices-through-mosquitto-and-bento) · [Hevy setup](docs/generic-event-ingestion.md#sync-hevy-with-bento) · [Liftosaur setup](docs/generic-event-ingestion.md#sync-liftosaur-with-bento)
+One optional Bento service handles MQTT, incoming webhooks, and scheduled API requests in the same Compose deployment. The `mqtt-scoped` profile uses Mosquitto to accept events and series samples with per-source broker credentials. The `mqtt` profile accepts events using one source credential. The `sync` profile polls Hevy and Liftosaur and writes workouts and sets as registered Super Tower records and items. It also receives signed Hevy workout notifications when a signing secret is configured. [MQTT setup](docs/generic-event-ingestion.md#mqtt-devices-through-mosquitto-and-bento) · [Hevy setup](docs/generic-event-ingestion.md#sync-hevy-with-bento) · [Liftosaur setup](docs/generic-event-ingestion.md#sync-liftosaur-with-bento)
 
 ## Overview
 
-Watch Tower gives AI agents and external sources a shared place to track what someone planned, what they did, and how they are progressing toward a goal. You can ask an assistant to show today's workout, log the sets you completed, and check your weekly target in the same conversation. Study sessions use the same record, plan, and habit tools with a different domain and schema.
+Super Tower gives AI agents and external sources a shared place to track what someone planned, what they did, and how they are progressing toward a goal. You can ask an assistant to show today's workout, log the sets you completed, and check your weekly target in the same conversation. Study sessions use the same record, plan, and habit tools with a different domain and schema.
 
 ## Features
 
@@ -100,7 +100,7 @@ Watch Tower gives AI agents and external sources a shared place to track what so
 
 ```mermaid
 flowchart LR
-    Agent[AI agent] <-->|MCP| API[Watch Tower API]
+    Agent[AI agent] <-->|MCP| API[Super Tower API]
     Source[Device or collector] -->|HTTP| API
     Source -->|MQTT| Broker[Mosquitto]
     Broker --> Bento[Bento]
@@ -126,8 +126,8 @@ JetStream buffers validated events, and the writer acknowledges each message aft
 
 ## Contributing
 
-Report bugs and propose changes in [GitHub Issues](https://github.com/VitaCrew/Health-Watch-Tower/issues). Include reproduction steps and the intake path when a report concerns ingestion.
+Report bugs and propose changes in [GitHub Issues](https://github.com/VitaCrew/Super-Tower/issues). Include reproduction steps and the intake path when a report concerns ingestion.
 
 ## License
 
-Watch Tower is licensed under the [GNU General Public License v3.0](LICENSE).
+Super Tower is licensed under the [GNU General Public License v3.0](LICENSE).

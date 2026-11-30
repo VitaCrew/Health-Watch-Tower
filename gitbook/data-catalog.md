@@ -49,11 +49,11 @@ The tables describe the implemented ingestion and read paths. Available data dep
 | **Strong** | Past workouts, exercises, sets, repetitions, and weight | Strong CSV |
 | **Hevy** | Past workouts, exercises, sets, repetitions, and weight | Hevy CSV |
 
-**FIT** files from supported providers can include sessions, laps, segments, swim lengths, heart rate, HRV, speed, power, GPS, sets, sensor data, and events. [Workout CSV import example](https://github.com/VitaCrew/Health-Watch-Tower/blob/main/example/workout-csv-import.md)
+**FIT** files from supported providers can include sessions, laps, segments, swim lengths, heart rate, HRV, speed, power, GPS, sets, sensor data, and events. [Workout CSV import example](https://github.com/VitaCrew/Super-Tower/blob/main/example/workout-csv-import.md)
 
 ### Clinical Records
 
-An authorized AI agent can convert FHIR resources into registered Watch Tower records and submit them with `write_data_record`. The agent verifies the source patient and preserves the original resource identifier and version as provenance. [Importing agent-normalized data](../docs/generic-event-ingestion.md#submit-agent-normalized-source-records)
+An authorized AI agent can convert FHIR resources into registered Super Tower records and submit them with `write_data_record`. The agent verifies the source patient and preserves the original resource identifier and version as provenance. [Importing agent-normalized data](../docs/generic-event-ingestion.md#submit-agent-normalized-source-records)
 
 ### Food and Medication Reference Data
 

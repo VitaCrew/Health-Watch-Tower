@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues and specs are tracked in GitHub Issues for `VitaCrew/Health-Watch-Tower`. See `docs/agents/issue-tracker.md`.
+Issues and specs are tracked in GitHub Issues for `VitaCrew/Super-Tower`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
