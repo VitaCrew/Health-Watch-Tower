@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <link rel="icon" type="image/png" href="super-tower-logo.png">
+  <link rel="icon" type="image/png" href="assets/super-tower-logo.png">
   <title>Super Tower · 시스템 아키텍처</title>
   <style>
     :root {
@@ -185,7 +185,7 @@
   <div class="shell">
     <aside class="sidebar">
       <a class="brand" href="#overview" aria-label="Super Tower 전체 구조">
-        <img src="super-tower-logo.png" width="35" height="35" alt="">
+        <img src="assets/super-tower-logo.png" width="35" height="35" alt="">
         <span><strong>Super Tower</strong><small>아키텍처 탐색기</small></span>
       </a>
       <nav id="menu" aria-label="다이어그램"></nav>
@@ -200,9 +200,9 @@
     const layers = [
       { id: 'clients', name: '클라이언트', description: 'AI 에이전트와 기기가 Super Tower에 연결됩니다.', topics: ['clients'] },
       { id: 'identity', name: '신원과 정책', description: '외부 신원을 주체에 연결하고 접근 범위를 확인합니다.', topics: ['identity', 'access'] },
-      { id: 'ingestion', name: '이벤트 수집', description: '입력 경로별 권한과 이벤트 형식을 검사합니다.', topics: ['ingestion'] },
-      { id: 'timetable', name: '계획과 판단', description: '실행을 계획과 연결하고 상태와 목표를 계산합니다.', topics: ['timetable', 'rules', 'workflow'] },
-      { id: 'records', name: '저장과 운영', description: '기록, 시계열, 상태 이력을 저장하고 조회합니다.', topics: ['records', 'series', 'connector', 'deployment'] }
+      { id: 'ingestion', name: '이벤트 수집', description: '입력을 검증하고 JetStream에서 저장까지 전달을 추적합니다.', topics: ['ingestion', 'delivery'] },
+      { id: 'timetable', name: '계획과 판단', description: '실행을 계획과 연결하고 상태와 목표를 계산합니다.', topics: ['timetable', 'goals', 'rules', 'workflow'] },
+      { id: 'records', name: '저장과 운영', description: '공통 기록과 시계열을 저장하고 PostgreSQL과 런타임을 운영합니다.', topics: ['records', 'series', 'connector', 'components', 'deployment'] }
     ];
 
     const views = {};
@@ -367,12 +367,12 @@
       swimlane: 'Swimlane', 'event-modeling': 'Event modeling'
     };
 
-    const runtime = ['', '런타임과 배포'];
-    const ingestion = ['', '이벤트 수집과 데이터 유형'];
-    const stateMachines = ['', 'CEL 상태 머신'];
-    const did = ['', '데이터와 권한'];
-    const schema = ['', 'DB 스키마와 정책 마이그레이션'];
-    const howItWorks = ['', 'GitBook · 동작 방식'];
+    const runtime = ['runtime.md', '런타임과 배포'];
+    const ingestion = ['generic-event-ingestion.md', '이벤트 수집과 데이터 유형'];
+    const stateMachines = ['generic-state-machines.md', 'CEL 상태 머신'];
+    const did = ['../gitbook/data-and-permissions.md', '데이터와 권한'];
+    const schema = ['../services/watch-tower-core/migrations/', 'DB 스키마와 정책 마이그레이션'];
+    const howItWorks = ['../gitbook/README.md', '시스템 동작 방식'];
 
     Object.assign(views, {
       clients: {
@@ -380,7 +380,7 @@
         intro: 'AI 클라이언트는 공용 MCP에 연결합니다. 기기와 외부 수집기는 등록된 소스로 백그라운드에서 데이터를 전달합니다.',
         caption: '공용 MCP에서 소스 연결을 시작하고, 기기·게이트웨이·수집기가 공통 MCP 또는 HTTP로 데이터를 보냅니다.',
         notes: ['공급자 인증, 웹훅, 폴링과 원본 변환은 외부 에이전트 또는 수집기가 담당합니다. 승인된 소스는 AI 세션이 닫힌 뒤에도 데이터를 보낼 수 있습니다.', 'mqtt 프로필은 단일 소스의 이벤트를 받습니다. mqtt-scoped 프로필에서는 등록된 소스마다 별도의 브로커 계정과 발행 토픽을 발급합니다.'],
-        sources: [['', 'AI Agent 연결과 확인 범위'], ingestion, runtime],
+        sources: [['../README.md#connect-an-ai-agent', 'AI Agent 연결과 확인 범위'], ingestion, runtime],
         related: ['identity', 'access', 'ingestion'],
         draw: () => graph('clients', {
           height: 344,
@@ -402,9 +402,9 @@
         intro: 'Super Tower는 외부 OIDC 신원을 내부 주체에 연결하고, 정책에 따라 외부 계정 ID를 연결합니다.',
         caption: '운영자가 신원을 등록한 뒤, MCP는 요청마다 활성 연결과 접근 권한을 확인합니다.',
         notes: ['`provision-person`은 `external_bindings`의 유형별 클라이언트 제한과 외부 ID 길이·형식을 검사합니다. 연결이 허용되면 `identity_link`와 해당 외부 계정 연결을 저장합니다.', 'MCP는 검증된 OIDC 신원의 `issuer`, `client_id`, `sub`로 활성 주체와 계정 연결을 찾습니다. 이어서 작업 범위, 유효한 도메인 동의, OpenFGA 관계를 확인합니다.'],
-        sources: [runtime, ['', '신원 등록과 연결 정책'],
-          ['', '활성 신원과 외부 계정 조회'],
-          ['', 'MCP 도메인 권한 판정']],
+        sources: [runtime, ['../services/watch-tower-api/src/provision.rs', '신원 등록과 연결 정책'],
+          ['../services/watch-tower-api/src/store.rs', '활성 신원과 외부 계정 조회'],
+          ['../services/watch-tower-api/src/unified_mcp/tool_policy.rs', 'MCP 도메인 권한 판정']],
         related: ['access', 'ingestion', 'clients'],
         draw: () => graph('identity', {
           height: 406,
@@ -425,19 +425,19 @@
       ingestion: {
         title: '이벤트 수집과 저장', short: '이벤트 수집', type: 'data-flow',
         intro: 'MCP, HTTP, MQTT에서 들어온 이벤트를 검증하고, 저장이 끝날 때까지 JetStream에서 전달을 관리합니다.',
-        caption: 'MCP와 두 HTTP 경로가 수집 검증에서 합쳐집니다. MQTT는 Mosquitto와 Telegraf를 거쳐 전용 브리지 엔드포인트로 들어갑니다.',
-        notes: ['MCP는 인증된 사용자와 도메인 쓰기 권한을 확인합니다. 장치 HTTP와 이 그림의 Telegraf 경로는 활성 소스 토큰으로 주체, 도메인, 소스 ID와 허용 이벤트 유형을 확인합니다.', '등록된 JSON Schema를 검증합니다. 계획과 연결된 이벤트는 커밋 전에 최신 계획과 다시 대조합니다.', 'DB 트랜잭션은 이벤트 키, 이벤트, 상태 전이 결과를 함께 저장합니다. 커밋 뒤 JetStream 메시지를 ACK합니다.'],
+        caption: 'MCP와 HTTP 입력은 공통 수집 검증을 거칩니다. MQTT는 Mosquitto와 Bento를 거쳐 공통 수집 API로 들어갑니다.',
+        notes: ['MCP는 인증된 사용자와 도메인 쓰기 권한을 확인합니다. 장치 HTTP와 MQTT 경로는 활성 소스 정보를 사용해 주체, 도메인, 소스 ID와 허용 데이터 유형을 확인합니다.', '등록된 JSON Schema를 검증합니다. 계획과 연결된 이벤트는 커밋 전에 최신 계획과 다시 대조합니다.', '일반 저장 경로는 이벤트 키와 이벤트, 해당하는 계획 연결과 상태 전이를 한 트랜잭션에서 반영합니다. 시계열 샘플은 별도 API로 저장합니다.'],
         sources: [ingestion, stateMachines, runtime],
-        related: ['identity', 'access'],
+        related: ['delivery', 'identity', 'series'],
         draw: () => graph('ingestion', {
           height: 350,
           zones: [[28, 28, 288, 292, '입력 경로'], [336, 28, 596, 292, 'Super Tower · 이벤트 처리']],
           nodes: [[48, 76, 244, 56, 'AI 클라이언트', 'MCP · write_data_event', 'external'],
             [48, 160, 244, 56, '장치 HTTP', '소스 토큰 · /ingest/v1/events', 'external'],
-            [48, 244, 244, 56, 'Mosquitto → Telegraf', '/ingest/v1/telegraf', 'external'],
+            [48, 244, 244, 56, 'Mosquitto → Bento', '/ingest/v1/mqtt', 'external'],
             [360, 116, 150, 104, '수집 검증', '스키마 · 계획 링크'],
             [544, 116, 148, 104, 'JetStream', '파일 기반 버퍼', 'focal'],
-            [728, 116, 180, 104, 'DB 트랜잭션', '이벤트 · 키 · 상태 전이', 'store']],
+            [728, 116, 180, 104, '이벤트 writer', 'PostgreSQL 트랜잭션', 'store']],
           paths: [[[[292, 104], [324, 104], [324, 148], [360, 148]]], [[[292, 188], [360, 188]]],
             [[[292, 272], [324, 272], [324, 204], [360, 204]]], [[[510, 168], [544, 168]], 'emphasis'], [[[692, 168], [728, 168]], 'emphasis'],
             [[[818, 220], [818, 264], [619, 264], [619, 220]], 'return']],
@@ -449,7 +449,7 @@
         intro: '개인 기록을 읽거나 쓰려면 인증된 사용자, 필요한 범위, 유효한 동의, 도메인 관계 권한이 모두 필요합니다.',
         caption: '예시는 개인 기록에 접근하는 사용자 MCP 요청입니다. 검증 실패 시 작업을 거절합니다.',
         notes: ['OIDC 계정을 Super Tower subject에 연결합니다. 각 도구에 필요한 읽기 또는 쓰기 범위를 적용합니다.', '동의를 철회하면 해당 범위의 후속 접근이 차단됩니다. 연결 제공자의 데이터에는 제공자 권한도 적용됩니다.'],
-        sources: [runtime, ['', 'OpenFGA 모델'], did],
+        sources: [runtime, ['../services/watch-tower-api/openfga/README.md', 'OpenFGA 모델'], did],
         related: ['identity', 'ingestion'],
         draw: () => graph('access', {
           height: 464,
@@ -467,8 +467,9 @@
         title: 'Timetable의 계획과 실행', short: 'Timetable', type: 'er',
         intro: '반복 활동은 필요한 날짜에 발생 계획을 만들고, 실제 실행은 맞는 계획에 연결할 수 있습니다.',
         caption: '반복 활동 → 날짜별 계획 → 실행 기록의 개념 모델입니다. 일회성 계획과 계획 없는 기록도 저장할 수 있습니다.',
-        notes: ['날짜가 필요한 반복 활동만 발생 계획을 만듭니다. 일정이 없어도 일간·주간 목표에 실제 기록을 집계할 수 있습니다.', '기록 또는 이벤트에 맞는 계획 ID를 넘깁니다. 날짜별 조회는 계획과 실제, 이벤트, 습관 진행을 함께 보여줍니다.'],
-        sources: [['', 'Timetable 용어'], runtime, ingestion],
+        notes: ['날짜가 필요한 반복 활동만 발생 계획을 만듭니다. 일정이 없어도 일간·주간 목표에 실제 기록을 집계할 수 있습니다. 집계와 기간 평가의 흐름은 목표 상세에서 볼 수 있습니다.', '기록 또는 이벤트에 맞는 계획 ID를 넘깁니다. 날짜별 조회는 계획과 실제, 이벤트, 습관 진행을 함께 보여줍니다.'],
+        sources: [['../GLOSSARY.md', 'Timetable 용어'], runtime, ingestion],
+        related: ['goals', 'rules', 'records'],
         draw: () => {
           const shapes = [entity(30, 96, 232, 'Recurring action', ['일간 · 주간 목표', '선택적 현지 시간 일정']),
             entity(364, 96, 232, 'Timetable plan', ['계획일 · 기록 유형', '선택적 응답 시간 창'], true),
@@ -534,7 +535,7 @@
         intro: '같은 시계열 저장소에 시각이 붙은 샘플을 저장하고, 시간 범위와 출처로 조회합니다.',
         caption: '샘플 쓰기와 조회의 대표 경로입니다. 연동 소스에서 온 샘플은 현재 소스 권한을 적용합니다.',
         notes: ['시계열과 샘플의 스키마를 등록합니다. API는 배치 데이터를 검사하고 저장합니다.', '조회 시 기간과 선택적 source_id를 넘깁니다. 커넥터 표본에는 제공 가능한 출처 정보가 포함됩니다.'],
-        sources: [ingestion, runtime, ['', '시계열 저장']],
+        sources: [ingestion, runtime, ['../gitbook/README.md#time-series-storage', '시계열 저장']],
         draw: () => sequence('series', [['AI 클라이언트', 'MCP'], ['Super Tower', '권한 · 샘플 계약'], ['시계열 저장소', 'PostgreSQL']], [
           [0, 1, 'write_data_series'], [1, 2, '검증된 샘플 배치 저장', 'emphasis'], [1, 0, '기록 응답', 'return'],
           [0, 1, 'get_data_series'], [1, 2, '시간 범위 · 출처로 조회'], [2, 1, '저장된 샘플', 'return'],
@@ -557,12 +558,84 @@
           labels: [[642, 138, '반영 또는 재생']]
         })
       },
+
+      delivery: {
+        title: 'JetStream 이벤트 처리 결과', short: '저장과 재시도', type: 'flowchart',
+        intro: '이벤트가 스트림에 들어간 뒤 API 프로세스의 writer가 배달 결과를 결정합니다.',
+        caption: '저장 완료, 일시적 오류, 영구 거절에 따라 writer가 JetStream에 서로 다른 응답을 보냅니다.',
+        notes: [
+          'writer는 트랜잭션 안에서 주체와 입력 정책을 다시 확인합니다. 이미 동일하게 처리된 이벤트는 ACK하고, 삭제된 주체의 이벤트는 데이터를 복원하지 않고 ACK합니다.',
+          '같은 이벤트 키에 다른 입력 시각, 스키마, 페이로드 또는 계획 연결을 넘기면 거절합니다. 일시적인 DB 오류는 지연 후 재전달할 수 있습니다.'
+        ],
+        sources: [['../services/watch-tower-api/src/jetstream.rs', 'writer와 JetStream 응답'], ingestion],
+        related: ['ingestion', 'connector', 'components'],
+        draw: () => graph('delivery', {
+          height: 364,
+          nodes: [[42, 147, 178, 58, 'JetStream 배달', 'Durable consumer', 'terminal'],
+            [333, 118, 262, 116, '저장 결과', 'writer · DB 트랜잭션', 'decision focal'],
+            [720, 50, 198, 56, 'ACK', '커밋 또는 처리 완료', 'terminal'],
+            [720, 148, 198, 56, 'NAK', '지연 후 재전달', 'terminal'],
+            [720, 246, 198, 56, 'TERM', '해당 배달 종료', 'terminal warn']],
+          paths: [[[[220, 176], [333, 176]]],
+            [[[464, 118], [464, 78], [720, 78]], 'emphasis'],
+            [[[595, 176], [720, 176]]],
+            [[[464, 234], [464, 274], [720, 274]]]],
+          labels: [[278, 163, '이벤트'], [606, 65, '처리 완료'], [654, 163, '일시 오류'], [605, 261, '영구 거절']]
+        })
+      },
+      goals: {
+        title: '반복 활동과 기간 목표 평가', short: '기간 목표', type: 'swimlane',
+        intro: '반복 활동의 기록과 이벤트를 현지 일간·주간 기간에 집계합니다. 닫힌 기간 평가는 클라이언트가 요청합니다.',
+        caption: '반복 활동 정의와 실적 집계를 바탕으로 기간을 평가하고, 설정된 경우 후속 요청을 생성합니다.',
+        notes: [
+          'CEL 필터는 목표 집계에 포함할 기록과 이벤트를 좁힙니다. 규칙에 따라 건수, 합계, 체크인, 계획 이행을 집계합니다.',
+          '클라이언트나 외부 스케줄러가 evaluate_data_habit을 호출합니다. 대상 역할은 도메인에 등록되어야 하며, 요청 전달은 연결된 Workflow worker가 맡습니다.'
+        ],
+        sources: [['../GLOSSARY.md', '반복 활동과 목표 기간'], ['../services/watch-tower-api/src/timetable/goals.rs', '목표 정의와 평가'], stateMachines],
+        related: ['timetable', 'workflow', 'rules'],
+        draw: () => gridDiagram('goals', {
+          lanes: ['외부 클라이언트', 'Super Tower'], stages: ['활동 설정', '실적 집계', '기간 종료', '후속 처리'],
+          cells: [[0, 0, '반복 활동 등록', '목표 · 시간대'],
+            [1, 1, '기간별 실적', '기록 · 이벤트 · CEL'],
+            [0, 2, '기간 평가 요청', 'evaluate_data_habit'],
+            [1, 3, '필요 시 요청 생성', '등록 역할 · 평가 결과', 'focal']],
+          paths: [[[0, 0], [1, 1]], [[1, 1], [0, 2]], [[0, 2], [1, 3], 'emphasis']]
+        })
+      },
+      components: {
+        title: 'API와 공통 코어의 경계', short: '런타임 구성', type: 'architecture',
+        intro: '외부 클라이언트는 하나의 API에 연결합니다. API가 공통 Rust 코어를 사용하고 내부에서 이벤트 writer를 시작합니다.',
+        caption: '코어는 API에 링크됩니다. NATS JetStream과 PostgreSQL은 별도 서비스입니다.',
+        notes: [
+          'watch-tower-api는 HTTP, MCP, 인가, Timetable과 이벤트 writer를 구동합니다. watch-tower-core는 공통 스키마, 계약과 상태 머신·저널을 제공합니다.',
+          '직접 기록과 시계열 요청은 PostgreSQL을 사용합니다. 등록 이벤트는 JetStream에 들어가고 API 내부 writer가 소비합니다.'
+        ],
+        sources: [['../services/watch-tower-api/src/main.rs', 'API와 writer 기동'], ['../services/watch-tower-core/README.md', '공통 코어 계약'], runtime],
+        related: ['deployment', 'delivery', 'identity'],
+        draw: () => graph('components', {
+          height: 390,
+          zones: [[244, 24, 418, 330, 'API 프로세스 · Rust']],
+          nodes: [[34, 75, 160, 58, '외부 클라이언트', 'MCP · HTTP', 'external'],
+            [276, 75, 180, 58, 'Super Tower API', '권한 · 조회 · 기록', 'focal'],
+            [276, 224, 180, 62, '공통 코어', '계약 · 스키마 · CEL'],
+            [480, 224, 150, 62, '이벤트 writer', '내부 백그라운드 작업'],
+            [738, 75, 184, 58, 'JetStream', '등록 이벤트'],
+            [738, 224, 184, 62, 'PostgreSQL', 'TimescaleDB', 'store']],
+          paths: [[[[194, 104], [276, 104]]],
+            [[[456, 90], [738, 90]], 'emphasis'],
+            [[[366, 133], [366, 224]], 'return'],
+            [[[456, 121], [468, 121], [468, 324], [830, 324], [830, 286]]],
+            [[[830, 133], [830, 183], [555, 183], [555, 224]]],
+            [[[630, 255], [738, 255]], 'emphasis']],
+          labels: [[596, 77, '검증된 이벤트 발행'], [782, 171, '배달'], [673, 312, '기록·시계열'], [684, 243, '이벤트 저장']]
+        })
+      },
       deployment: {
         title: '단독 Docker Compose 배포', short: '배포 구조', type: 'deployment',
         intro: '한 호스트의 Compose 네트워크에서 API, JetStream과 DB가 동작합니다. MQTT는 선택 프로필입니다.',
         caption: 'Compose 기본 구성의 Super Tower API만 호스트 loopback에 게시됩니다. OIDC와 OpenFGA는 외부 설정입니다.',
-        notes: ['기본 API 포트는 127.0.0.1:17842입니다. DB와 JetStream은 Compose 서비스 네트워크에서 접근합니다.', 'MQTT 프로필을 켜면 Mosquitto의 loopback 포트와 Telegraf 브리지가 추가됩니다. 외부 클라이언트 연결은 별도 네트워크 구성이 필요합니다.'],
-        sources: [['', 'Compose 서비스 정의'], runtime, ingestion],
+        notes: ['기본 API 포트는 127.0.0.1:17842입니다. DB와 JetStream은 Compose 서비스 네트워크에서 접근합니다.', 'MQTT 프로필은 Mosquitto와 Bento를 실행합니다. sync 프로필은 같은 Bento 서비스에서 웹훅 수신과 API 주기 조회를 실행합니다.'],
+        sources: [['../compose.yaml', 'Compose 서비스 정의'], runtime, ingestion],
         draw: () => graph('deployment', {
           height: 364,
           zones: [[248, 28, 680, 308, 'Docker Compose · 사설 서비스 네트워크'], [582, 196, 320, 116, '선택 · mqtt 프로필', 'optional']],
@@ -570,7 +643,7 @@
             [270, 74, 236, 56, 'Super Tower API', 'health-watch-tower:local', 'focal'],
             [644, 58, 228, 52, 'DB', 'TimescaleDB 2.31.2 · PG 17', 'store'],
             [644, 126, 228, 52, 'JetStream', 'NATS 2.12.15'],
-            [598, 232, 138, 60, 'Telegraf', '1.40.4'], [756, 232, 130, 60, 'Mosquitto', '2.0.23']],
+            [598, 232, 138, 60, 'Bento', '1.23.0'], [756, 232, 130, 60, 'Mosquitto', '2.0.23']],
           paths: [[[[212, 102], [270, 102]], 'emphasis'], [[[506, 92], [574, 92], [574, 84], [644, 84]]],
             [[[506, 115], [554, 115], [554, 152], [644, 152]]], [[[756, 262], [736, 262]], 'return'],
             [[[598, 262], [390, 262], [390, 130]], 'return']],
@@ -586,7 +659,7 @@
         intro: '바벨 스쿼트 계획 3세트 중 실제 수행한 2세트가 Timetable에 어떻게 표시되는지 보여주는 가상 예시입니다.',
         caption: '계획과 실행은 별도 기록입니다. 실제 세트를 계획의 해당 항목에 연결합니다.',
         notes: ['두 단계는 작업 순서입니다. 가상의 숫자이며 시간 간격을 나타내지 않습니다.', '사용자가 검토를 요청하면 저장한 기록에 요청을 연결할 수 있습니다.'],
-        sources: [['https://github.com/VitaCrew/Super-Tower/blob/main/example/workout-plan-and-actual.md', '운동 계획과 실제 수행 예시'], runtime],
+        sources: [['../example/workout-plan-and-actual.md', '운동 계획과 실제 수행 예시'], runtime],
         related: ['timetable', 'records', 'workflow'],
         draw: () => gridDiagram('exercise', {
           lanes: ['작업 요청', '기록된 사실', '조회 화면'], stages: ['운동 전', '운동 후'],
@@ -600,7 +673,7 @@
         intro: '예정된 복약 계획을 불러온 뒤 사용자가 확인한 응답을 계획에 연결하는 가상 예시입니다.',
         caption: '20:00부터 21:00 직전까지가 가상의 응답 시간 창입니다. 20:20의 복용 응답을 연결합니다.',
         notes: ['계획에 응답 시간 창이 있으면 시작 시각은 포함되고 종료 시각은 제외됩니다.', '응답은 사용자가 확인한 내용입니다. 해당 계획을 읽고 기록을 남기려면 각각의 권한이 필요합니다.'],
-        sources: [['https://github.com/VitaCrew/Super-Tower/blob/main/example/medication-confirmation.md', '복약 확인 예시'], runtime],
+        sources: [['../example/medication-confirmation.md', '복약 확인 예시'], runtime],
         related: ['timetable', 'access', 'records'],
         draw: () => timeline('medication', [[0, '20:00'], [20, '20:20'], [40, '20:40'], [60, '21:00']], [
           [0, '응답 가능', '시작 시각 포함', 'up'], [20, '복용으로 기록', '실제 응답을 계획에 연결', 'down', true],
@@ -611,7 +684,7 @@
         intro: '사용자가 음식과 양을 확인하면 식사로 저장되고, 해당 날짜의 영양 합계를 조회할 수 있습니다.',
         caption: '사용자 확인을 거쳐 식사를 기록하고 일간 영양 합계를 조회합니다. 수분도 유형을 선택해 같은 기록 도구로 남깁니다.',
         notes: ['식품 카탈로그를 연결하면 기준 단위가 식사 단위와 일치하는 경우 영양값과 출처를 더합니다.', '식사량 정정 시 영향을 받은 날짜의 합계를 다시 계산합니다. 수분은 `water` 유형으로 기록할 수 있습니다.'],
-        sources: [['https://github.com/VitaCrew/Super-Tower/blob/main/example/meal-and-nutrition.md', '식사 기록 예시'], ['https://github.com/VitaCrew/Super-Tower/blob/main/example/water-intake.md', '수분 기록 예시'], runtime],
+        sources: [['../example/meal-and-nutrition.md', '식사 기록 예시'], ['../example/water-intake.md', '수분 기록 예시'], runtime],
         related: ['records', 'timetable'],
         draw: () => gridDiagram('nutrition', {
           lanes: ['사용자', 'AI 에이전트', 'Super Tower'], stages: ['입력', '확인', '저장', '조회'],
@@ -626,7 +699,7 @@
         intro: '7일씩 비교하되 수면 기록이 있는 날짜 수를 함께 보여주는 가상 예시입니다.',
         caption: '14일을 동일한 간격으로 표시합니다. 최근 7일 예시에서 24일과 27일은 기록 누락입니다.',
         notes: ['날짜 수와 평균 수면 시간을 함께 표시합니다. 예시에서 최근 7일은 기록된 5일을 기준으로 계산합니다.', '실제 조회에서는 날짜 범위와 기록 누락 여부를 확인한 뒤 같은 기준으로 비교합니다.'],
-        sources: [['https://github.com/VitaCrew/Super-Tower/blob/main/example/sleep-review.md', '수면 비교 예시'], runtime],
+        sources: [['../example/sleep-review.md', '수면 비교 예시'], runtime],
         related: ['timetable', 'series', 'wearable'],
         draw: () => timeline('sleep', Array.from({ length: 14 }, (_, day) => [day, `${16 + day}일`]), [
           [3, '이전 7일', '11월 16–22일', 'up'], [7, '최근 7일 시작', '11월 23–29일', 'down'],
@@ -637,7 +710,7 @@
         intro: '외부 수집기가 웨어러블 측정과 활동을 공통 시계열·기록으로 변환해 보냅니다.',
         caption: 'AI가 소스 연결을 시작하고 외부 수집기가 승인된 원본을 가져옵니다. 동기화 주기는 외부 제공자와 기기에 따라 다릅니다.',
         notes: ['사용자가 수집기에 필요한 제공자 권한을 부여합니다. 수집기는 원본 ID와 버전을 보존합니다.', '그림은 지원된 수집 경로의 역할을 설명합니다. 실제 기기 연결부터 백그라운드 동기화까지의 검증 범위는 README를 참고하세요.'],
-        sources: [['https://github.com/VitaCrew/Super-Tower/blob/main/example/wearable-activity.md', '웨어러블 활동 예시'], ['', '외부 수집기'], ingestion],
+        sources: [['../example/wearable-activity.md', '웨어러블 활동 예시'], ['../collectors/http-intake/README.md', '외부 수집기'], ingestion],
         related: ['clients', 'series', 'access'],
         draw: () => sequence('wearable', [['AI 에이전트', '사용자 요청'], ['Super Tower', '공통 수집 · 조회'], ['외부 수집기', '인증 · 변환'], ['외부 제공자', '웨어러블 데이터']], [
           [0, 1, 'MCP로 소스 연결 시작'], [1, 0, '일회용 클레임 코드', 'return'], [0, 2, '승인된 수집기에 코드 전달'],
@@ -649,7 +722,7 @@
         intro: '학습에도 같은 Timetable을 사용합니다. 마감된 기간의 집중 시간을 합산해 주간 목표를 판정합니다.',
         caption: '기록을 모은 뒤 닫힌 기간을 평가합니다. 목표 미달이고 후속 역할이 지정돼 있으면 요청을 만들 수 있습니다.',
         notes: ['count 또는 sum 집계에 선택적 CEL 필터를 적용할 수 있습니다. 예를 들어 집중 세션만 합산할 수 있습니다.', '닫힌 기간 평가는 클라이언트나 스케줄러가 요청합니다. 후속 역할이 있을 때 미달 요청이 큐에 들어갑니다.'],
-        sources: [['', '학습 목표 예시'], ['', '습관과 Timetable 예시'], ingestion],
+        sources: [['../example/study-timetable.md', '학습 목표 예시'], ['../example/habit-timetable.md', '습관과 Timetable 예시'], ingestion],
         related: ['timetable', 'rules', 'workflow'],
         draw: () => graph('study', {
           height: 444,
@@ -745,7 +818,7 @@
       return `<header class="page-head">
           <p class="eyebrow">Super Tower</p>
           <h1>시스템 아키텍처</h1>
-          <p>AI와 기기가 보내는 데이터를 공통 기록으로 모으고, 계획·목표·건강 상태와 연결합니다. 개발 버전 기준입니다.</p>
+          <p>AI와 기기가 보내는 데이터를 공통 기록으로 모으고, 계획·목표·건강 상태와 연결합니다.</p>
         </header>
         <figure class="panel">
           <div class="panel-head"><h2>전체 구조</h2><span class="type-tag">Exploded axonometric</span></div>
@@ -769,15 +842,20 @@
       return escapeHtml(note).replace(/`([^`]+)`/g, '<code>$1</code>');
     }
 
+    function sourceHref(path) {
+      if (location.protocol === 'file:') return path;
+      const sourcePath = new URL(path, 'https://example.invalid/docs/');
+      const target = sourcePath.pathname.endsWith('/') ? 'tree' : 'blob';
+      return `https://github.com/VitaCrew/Super-Tower/${target}/main${sourcePath.pathname}${sourcePath.hash}`;
+    }
+
     function detail(id) {
       const view = views[id];
       const example = exampleIds.includes(id);
       const group = layers.find(layer => layer.topics.includes(id));
       const layerLinks = group && group.topics.length > 1 ? group.topics : systemIds.slice(0, 3);
       const related = (view.related || layerLinks).filter(other => other !== id);
-      const sourceLinks = view.sources.map(([path, label]) => path
-        ? `<li><a href="${escapeHtml(path)}" target="_blank" rel="noopener">${escapeHtml(label)}</a></li>`
-        : `<li>${escapeHtml(label)} <small>· 개발 문서</small></li>`).join('');
+      const sourceLinks = view.sources.map(([path, label]) => `<li><a href="${escapeHtml(sourceHref(path))}">${escapeHtml(label)}</a></li>`).join('');
       return `<header class="page-head">
           <p class="breadcrumb"><a href="#overview">전체 구조</a><span aria-hidden="true">/</span><span>${example ? '활용 예시' : group.name}</span></p>
           <h1>${view.title}</h1><p>${view.intro}</p>
