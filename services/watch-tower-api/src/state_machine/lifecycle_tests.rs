@@ -699,12 +699,21 @@ async fn expired_event_rewinds_calculated_state_without_replaying_side_effects()
             "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":86400,"schema":{"type":"object"}
         }),"fixture").await?;
     }
+    db.batch_execute(
+        "INSERT INTO watch_tower.followup_role(domain_id,role) VALUES ('expiration','reviewer');
+         INSERT INTO watch_tower.consent_grant(grant_id,subject_id,client_id,scope,version,granted_by_identity)
+         VALUES ('expiry-read','expiration-owner','fixture','expiration.read',1,'fixture'),
+                ('expiry-write','expiration-owner','fixture','expiration.write',1,'fixture');",
+    ).await?;
     let transitions = json!(["retained","expiring"].into_iter().map(|kind| json!({
-        "kind":kind,"when_cel":"true","to_state_cel":"{'total': state.total + data.value}"
+        "kind":kind,"when_cel":"true","to_state_cel":"{'total': state.total + data.value}",
+        "follow_up":{"role":"reviewer","reason_code":"review_expiry","urgency":"routine"}
     })).collect::<Vec<_>>());
     db.execute(
-        "INSERT INTO watch_tower.state_machine_definition(domain_id,machine_id,version,entity_key_field,initial_state,transitions,registered_by)
-         VALUES ($1,$2,1,'entity',$3,$4,'fixture')", &[&domain,&machine,&json!({"total":0}),&transitions],
+        "INSERT INTO watch_tower.state_machine_definition(subject_id,domain_id,machine_id,version,entity_key_field,
+            initial_state,transitions,registered_by,consent_client_id,consent_read_grant,consent_write_grant)
+         VALUES ($5,$1,$2,1,'entity',$3,$4,'fixture','fixture','expiry-read','expiry-write')",
+        &[&domain,&machine,&json!({"total":0}),&transitions,&subject],
     ).await?;
     let now: chrono::DateTime<chrono::Utc> = db.query_one("SELECT now()",&[]).await?.get(0);
     let event = |key: &str, kind: &str, entity: &str, value, at| crate::jetstream::Event {
@@ -721,12 +730,49 @@ async fn expired_event_rewinds_calculated_state_without_replaying_side_effects()
     let mixed=json!({"domain_id":domain,"machine_id":machine,"entity_id":"mixed"});
     let fallback=json!({"domain_id":domain,"machine_id":machine,"entity_id":"fallback"});
     assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],17);
+    let key: String = db.query_one(
+        "SELECT idempotency_key FROM watch_tower.state_rule_followup WHERE input_key='suffix'", &[],
+    ).await?.get(0);
+    db.execute(
+        "UPDATE watch_tower.followup_request SET dispatch_state='dispatched',workflow_run_id='running'
+         WHERE idempotency_key=$1",&[&key],
+    ).await?;
     db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1 AND kind='expiring'",&[&domain]).await?;
-    crate::jetstream::purge_expired(&pool).await?;
     assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],2);
     assert_eq!(get_state(&pool,subject,&fallback).await?["state"]["total"],0);
+    let invalid: String = db.query_one(
+        "SELECT watch_tower.input_followup_invalid_reason($1)", &[&key],
+    ).await?.get(0);
+    assert_eq!(invalid,"state_input_invalidated");
+
     crate::jetstream::persist(&pool,&event("new","retained","mixed",3,now)).await?;
     assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],5);
+    assert!(db.query_one(
+        "SELECT EXISTS(SELECT FROM watch_tower.ingest_event WHERE event_key='expiry')
+          AND EXISTS(SELECT FROM watch_tower.followup_request WHERE idempotency_key=$1
+            AND dispatch_state='cancelled' AND cancellation_reason='state_input_invalidated'
+            AND cancellation_acknowledged_at IS NULL)",
+        &[&key],
+    ).await?.get::<_,bool>(0));
+    assert!(crate::store::acknowledge_followup_cancellation(&pool,&key,Some("running"),"compensation_required").await?);
+    let alerts=crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
+    assert!(alerts["alerts"].as_array().context("operator alerts")?.iter().any(|alert|
+        alert["idempotency_key"]==key && alert["cancellation_outcome"]=="compensation_required"));
+    assert!(crate::store::acknowledge_followup_cancellation(&pool,&key,Some("running"),"compensation_completed").await?);
+
+    crate::jetstream::purge_expired(&pool).await?;
+    assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],5);
+    assert_eq!(get_state(&pool,subject,&fallback).await?["state"]["total"],0);
+    assert!(db.query_one(
+        "SELECT EXISTS(SELECT FROM watch_tower.state_rule_followup s
+           JOIN watch_tower.followup_request f USING(idempotency_key)
+           WHERE s.input_key='only' AND f.dispatch_state='cancelled'
+             AND f.cancellation_outcome='cancelled' AND f.cancellation_reason='state_input_invalidated')
+          AND NOT EXISTS(SELECT FROM watch_tower.followup_request f
+            WHERE f.idempotency_key=$1 AND watch_tower.followup_cancellation_pending(
+               f.cancellation_requested_at,f.cancellation_acknowledged_at,f.cancellation_outcome))",
+        &[&key],
+    ).await?.get::<_,bool>(0));
     let count: i64 = db.query_one(
         "SELECT count(*) FROM watch_tower.state_machine_transition WHERE subject_id=$1", &[&subject],
     ).await?.get(0);

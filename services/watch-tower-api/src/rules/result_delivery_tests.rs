@@ -294,17 +294,36 @@ async fn operator_alerts_include_each_rule_processing_stage() -> Result<()> {
         SELECT 'page-'||i,'audit-owner','audit-alerts','fixture','fixture-'||i,'fixture','reviewer','routine','2025-01-01T00:00:00Z'
         FROM generate_series(1,205) i;
     ").await?;
+    db.batch_execute("
+        UPDATE watch_tower.rule_result_delivery
+           SET status='waiting',available_at=now(),last_error_code=NULL,failed_at=NULL;
+        INSERT INTO watch_tower.rule_evaluation_queue
+          (domain_id,subject_id,record_id,record_revision,rule_id,rule_version,status,created_at,lease_until)
+        SELECT domain_id,subject_id,'late-failure',record_revision,rule_id,rule_version,
+               'claimed','2024-01-01T00:00:00Z',now()+interval '1 hour'
+        FROM watch_tower.rule_evaluation_queue LIMIT 1;
+    ").await?;
     let mut args=json!({});
     let mut seen=std::collections::BTreeSet::new();
-    for expected in [200,200,24] {
+    for (index,expected) in [200,200,25].into_iter().enumerate() {
         let page=crate::store::list_followup_delivery_alerts(&pool,&args).await?;
         let rows=page["processing_alerts"].as_array().context("processing page")?;
         assert_eq!(rows.len(),expected);
         assert!(rows.iter().all(|row| seen.insert(row.to_string())));
         args=json!({"processing_cursor":page["processing_next_cursor"]});
         assert_eq!(page["processing_truncated"],expected==200);
+        if index==0 {
+            db.execute("UPDATE watch_tower.rule_evaluation_queue
+                        SET status='failed',completed_at=clock_timestamp(),last_error_code='late-evaluation'
+                        WHERE record_id='late-failure'",&[]).await?;
+            crate::rule_projection::project_pending(&pool).await?;
+        }
+        if index==2 {
+            assert!(rows.iter().any(|row| row["record_id"]=="late-failure"));
+            assert!(rows.iter().any(|row| row["stage"]=="result_delivery" && row["last_error_code"]=="23514"));
+        }
     }
-    assert_eq!(seen.len(),424);
+    assert_eq!(seen.len(),425);
     assert!(args["processing_cursor"].is_null());
 
     let first=crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;

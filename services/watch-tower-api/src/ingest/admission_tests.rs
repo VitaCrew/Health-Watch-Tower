@@ -71,24 +71,21 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
             "schema_version":version,"occurred_at":occurred_at,"payload":{"minutes":minutes}
         })
     };
+    let event = |key, minutes| {
+        json!({
+            "kind":kind,"event_key":key,"schema_version":version,
+            "occurred_at":occurred_at,"payload":{"minutes":minutes}
+        })
+    };
     let http_event = |key, minutes| {
         http.post(format!("{url}/events"))
             .bearer_auth(token)
-            .json(&json!({
-                "kind":kind,"event_key":key,"schema_version":version,
-                "occurred_at":occurred_at,"payload":{"minutes":minutes}
-            }))
+            .json(&event(key, minutes))
     };
-    let metric = |key, minutes| {
-        json!({
-            "name":kind,"tags":{"kind":kind,"event_key":key,"schema_version":version.to_string()},
-            "fields":{"minutes":minutes},"timestamp":occurred_at.timestamp_millis()
-        })
-    };
-    let telegraf = |metrics| {
-        http.post(format!("{url}/telegraf"))
+    let http_batch = |events| {
+        http.post(format!("{url}/events"))
             .bearer_auth(token)
-            .json(&json!({"metrics":metrics}))
+            .json(&json!({"events":events}))
     };
 
     let rejected = write_mcp_event(&pool, &subject, &mcp_event("bad-mcp", json!("invalid")))
@@ -104,16 +101,16 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         rejected.text().await?,
         "payload does not match registered JSON Schema"
     );
-    let rejected = telegraf(vec![
-        metric("valid-metric-in-rejected-batch", json!(12)),
-        metric("bad-mqtt", json!("invalid")),
+    let rejected = http_batch(vec![
+        event("valid-metric-in-rejected-batch", json!(12)),
+        event("bad-mqtt", json!("invalid")),
     ])
     .send()
     .await?;
     assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         rejected.text().await?,
-        "Telegraf fields do not match registered JSON Schema"
+        "payload does not match registered JSON Schema"
     );
     assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
 
@@ -152,9 +149,9 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         .text()
         .await?
         .contains("outside the plan response window"));
-    let mut late_metric = metric("late-mqtt", json!(12));
-    late_metric["tags"]["plan_id"] = json!("closed-plan");
-    let response = telegraf(vec![metric("otherwise-valid", json!(12)), late_metric])
+    let mut late_metric = event("late-mqtt", json!(12));
+    late_metric["plan_id"] = json!("closed-plan");
+    let response = http_batch(vec![event("otherwise-valid", json!(12)), late_metric])
         .send()
         .await?;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -174,7 +171,7 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         let response = http_event("retry", json!(12)).send().await?;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         assert_eq!(response.json::<Value>().await?, expected);
-        let response = telegraf(vec![metric("retry", json!(12)), metric("other", json!(5))])
+        let response = http_batch(vec![event("retry", json!(12)), event("other", json!(5))])
             .send()
             .await?;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
@@ -419,18 +416,18 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
             {"sample_key":"one","occurred_at":occurred_at,"value":7}
         ]
     })).send();
-    let send_metric = || http.post(format!("{url}/telegraf")).bearer_auth(delegated)
-        .json(&json!({"metrics":[metric("delegated-mqtt",json!(7))]})).send();
+    let send_batch = || http.post(format!("{url}/events")).bearer_auth(delegated)
+        .json(&json!({"events":[event("delegated-batch",json!(7))]})).send();
     let send_event = |key| http.post(format!("{url}/events")).bearer_auth(delegated)
         .json(&json!({"kind":kind,"event_key":key,"schema_version":version,
                      "occurred_at":occurred_at,"payload":{"minutes":7}})).send();
     assert_eq!(send_event("delegated-http").await?.status(),StatusCode::ACCEPTED);
-    assert_eq!(send_metric().await?.status(),StatusCode::ACCEPTED);
+    assert_eq!(send_batch().await?.status(),StatusCode::ACCEPTED);
     assert_eq!(send_series().await?.status(),StatusCode::OK);
     assert_eq!(db.execute("UPDATE watch_tower.consent_grant SET expires_at=now()
         WHERE grant_id='source-grant'",&[]).await?,1);
     assert_eq!(send_event("delegated-after-expiry").await?.status(),StatusCode::UNAUTHORIZED);
-    assert_eq!(send_metric().await?.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(send_batch().await?.status(),StatusCode::UNAUTHORIZED);
     assert_eq!(send_series().await?.status(),StatusCode::UNAUTHORIZED);
     assert_eq!(http.get(format!("{url}/source")).bearer_auth(delegated).send().await?.status(),StatusCode::UNAUTHORIZED);
     assert!(!db.query_one(

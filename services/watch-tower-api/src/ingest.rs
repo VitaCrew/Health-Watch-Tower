@@ -46,7 +46,6 @@ pub fn router(pool: Pool, admin_token: String, event_ingest: bool) -> Router {
         .route("/ingest/v1/series", post(series_http::write));
     let app = if event_ingest {
         app.route("/ingest/v1/events", post(ingest_event))
-            .route("/ingest/v1/telegraf", post(ingest_telegraf))
     } else {
         app
     };
@@ -1023,111 +1022,31 @@ struct EventRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TelegrafBatch {
-    metrics: Vec<TelegrafMetric>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TelegrafMetric {
-    name: String,
-    tags: std::collections::HashMap<String, String>,
-    fields: Value,
-    timestamp: i64,
+struct EventBatch {
+    events: Vec<EventRequest>,
 }
 
-async fn ingest_telegraf(
-    State(state): State<StateData>,
-    headers: HeaderMap,
-    Json(batch): Json<TelegrafBatch>,
-) -> std::result::Result<(StatusCode, Json<Value>), (StatusCode, String)> {
-    if batch.metrics.is_empty() || batch.metrics.len() > 500 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Telegraf batches must contain 1 to 500 metrics".into(),
-        ));
-    }
-    let hash = source_token_hash(&headers)?;
-    let mut client = state.pool.get().await.map_err(internal)?;
-    let tx = client.transaction().await.map_err(internal)?;
-    let row=tx.query_opt(
-        "SELECT subject_id,domain_id,source_id,allowed_kinds FROM watch_tower.lock_ingest_source($1)",&[&hash],
-    ).await.map_err(internal)?.ok_or((StatusCode::UNAUTHORIZED,"invalid source token".into()))?;
-    let subject: String = row.get(0);
-    let domain: String = row.get(1);
-    let source: String = row.get(2);
-    let allowed: Vec<String> = row.get(3);
-    let mut events = Vec::with_capacity(batch.metrics.len());
-    for metric in batch.metrics {
-        let kind = metric
-            .tags
-            .get("kind")
-            .cloned()
-            .unwrap_or_else(|| metric.name.clone());
-        let event_key = metric.tags.get("event_key").cloned().ok_or((
-            StatusCode::BAD_REQUEST,
-            "Telegraf metric tag 'event_key' is required".into(),
-        ))?;
-        let version = metric
-            .tags
-            .get("schema_version")
-            .and_then(|v| v.parse::<i32>().ok())
-            .ok_or((
-                StatusCode::BAD_REQUEST,
-                "Telegraf metric tag 'schema_version' is required".into(),
-            ))?;
-        if !allowed.iter().any(|item| item == &kind) {
-            return Err((
-                StatusCode::FORBIDDEN,
-                "source is not allowed to write this kind".into(),
-            ));
-        }
-        ensure_identifier(&kind, "kind")?;
-        ensure_identifier(&event_key, "event_key")?;
-        let occurred_at = DateTime::<Utc>::from_timestamp_millis(metric.timestamp).ok_or((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid Telegraf timestamp".into(),
-        ))?;
-        let event = Event {
-            subject_id: subject.clone(),
-            domain_id: domain.clone(),
-            kind,
-            schema_version: version,
-            source_id: source.clone(),
-            event_key,
-            occurred_at,
-            payload: metric.fields,
-            plan_id: metric.tags.get("plan_id").cloned(),
-        };
-        admission::validate(&*tx, &event)
-            .await
-            .map_err(|error| admission_http_error(error, "Telegraf fields do not match registered JSON Schema"))?;
-        events.push(event);
-    }
-    crate::jetstream::enqueue_many(&events)
-        .await
-        .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({"status":"queued","accepted":events.len()})),
-    ))
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EventIntake {
+    Batch(EventBatch),
+    Single(EventRequest),
 }
 
 async fn ingest_event(
     State(state): State<StateData>,
     headers: HeaderMap,
-    Json(request): Json<EventRequest>,
+    Json(request): Json<EventIntake>,
 ) -> std::result::Result<(StatusCode, Json<Value>), (StatusCode, String)> {
     let hash = mqtt_http::ingest_source_hash(&state, &headers, "event").await?;
-    write_source_event(&state.pool, &hash, request).await
-}
-
-async fn write_source_event(
-    pool: &Pool,
-    hash: &[u8],
-    request: EventRequest,
-) -> std::result::Result<(StatusCode, Json<Value>), (StatusCode, String)> {
-    let mut client = pool.get().await.map_err(internal)?;
+    let (requests, batch) = match request {
+        EventIntake::Single(event) => (vec![event], false),
+        EventIntake::Batch(batch) if (1..=500).contains(&batch.events.len()) => (batch.events, true),
+        EventIntake::Batch(_) => {
+            return Err((StatusCode::BAD_REQUEST, "event batches must contain 1 to 500 events".into()));
+        }
+    };
+    let mut client = state.pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
     let row = tx
         .query_opt(
@@ -1141,34 +1060,41 @@ async fn write_source_event(
     let domain_id: String = row.get(1);
     let source_id: String = row.get(2);
     let allowed: Vec<String> = row.get(3);
-    if !allowed.iter().any(|kind| kind == &request.kind) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "source is not allowed to write this kind".into(),
-        ));
+    let mut events = Vec::with_capacity(requests.len());
+    for request in requests {
+        if !allowed.contains(&request.kind) {
+            return Err((StatusCode::FORBIDDEN, "source is not allowed to write this kind".into()));
+        }
+        ensure_identifier(&request.kind, "kind")?;
+        ensure_identifier(&request.event_key, "event_key")?;
+        let event = Event {
+            subject_id: subject_id.clone(),
+            domain_id: domain_id.clone(),
+            source_id: source_id.clone(),
+            kind: request.kind,
+            schema_version: request.schema_version,
+            event_key: request.event_key,
+            occurred_at: request.occurred_at,
+            payload: request.payload,
+            plan_id: request.plan_id,
+        };
+        admission::validate(&*tx, &event)
+            .await
+            .map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
+        events.push(event);
     }
-    ensure_identifier(&request.kind, "kind")?;
-    ensure_identifier(&request.event_key, "event_key")?;
-    let event = Event {
-        subject_id,
-        domain_id,
-        kind: request.kind,
-        schema_version: request.schema_version,
-        source_id,
-        event_key: request.event_key,
-        occurred_at: request.occurred_at,
-        payload: request.payload,
-        plan_id: request.plan_id,
+    // Validate the whole batch before publishing any messages. If a publish
+    // times out after partial admission, the event receipts make replay safe.
+    let receipt = if batch {
+        crate::jetstream::enqueue_many(&events).await.map_err(internal)?;
+        json!({"status":"queued","accepted":events.len()})
+    } else {
+        let event = &events[0];
+        let stream = crate::jetstream::enqueue(event).await.map_err(internal)?;
+        json!({"status":"queued","stream":stream,"event_key":event.event_key})
     };
-    admission::validate(&*tx, &event)
-        .await
-        .map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
-    let stream = crate::jetstream::enqueue(&event).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({"status":"queued","stream":stream,"event_key":event.event_key})),
-    ))
+    Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 
 fn admission_http_error(error: Rejection, payload_message: &str) -> (StatusCode, String) {

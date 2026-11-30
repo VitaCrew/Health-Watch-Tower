@@ -105,7 +105,7 @@ MQTT -> Mosquitto -> Bento -> HTTP ┘                    ├─ store event and
 
 An event is committed with its state-machine result. A durable revision queue evaluates record inputs after the record commits. The journal deduplicates event keys and record revisions. Late events and new revisions are evaluated against the current state at processing time. The server validates expressions at registration and limits their size and evaluation work.
 
-The retention sweep and record erasure use the same state cleanup. When calculated state may depend on a removed input, cleanup restores the last unaffected state or the registered initial state. Existing follow-up actions are not replayed.
+State reads, new transitions, retention sweeps, and record erasure share the state input validity policy. An expired input is excluded from the current state before the next sweep. When calculated state depends on invalidated input, the machine resumes from the last unaffected state or the registered initial state. Pending follow-up work is cancelled, and a Workflow that already started uses the existing cancellation and compensation acknowledgements.
 
 The record queue retries transient database failures. A terminal failure rolls back the revision's state changes and records a reason code in `watch_tower.record_rule_failure`. Affected state reads fall back to the last valid state before that record contributed, and later revisions resume from that state.
 

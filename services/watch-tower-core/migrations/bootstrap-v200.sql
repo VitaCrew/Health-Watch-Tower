@@ -807,80 +807,83 @@ END $$;
 -- Name: erase_record_rule_history(text, text, text); Type: FUNCTION; Schema: watch_tower; Owner: -
 --
 
-CREATE FUNCTION watch_tower.discarded_state_inputs(p_subject text, p_domain text, p_record text)
-RETURNS TABLE(subject_id text, domain_id text, machine_id text, entity_id text,
-              processed_at timestamptz, input_kind text, kind text, source_id text, event_key text)
+CREATE FUNCTION watch_tower.state_input_invalidations(
+    p_subject text,p_domain text,p_machine text,p_entity text,
+    p_record text DEFAULT NULL,p_online boolean DEFAULT true
+) RETURNS TABLE(input_kind text,kind text,source_id text,event_key text,reason text)
 LANGUAGE sql STABLE AS $$
-    SELECT t.subject_id,t.domain_id,t.machine_id,t.entity_id,t.processed_at,
-           t.input_kind,t.kind,t.source_id,t.event_key
-    FROM watch_tower.state_machine_transition t
-    WHERE (p_subject IS NULL OR t.subject_id=p_subject)
-      AND (p_domain IS NULL OR t.domain_id=p_domain)
-      AND CASE WHEN p_record IS NOT NULL THEN t.origin_record_id=p_record ELSE
-        t.input_kind='event' AND EXISTS (
-            SELECT FROM watch_tower.ingest_type i
-            WHERE (i.domain_id,i.kind,i.schema_version)=(t.domain_id,t.kind,t.schema_version)
-              AND NOT watch_tower.retention_allows(t.occurred_at,i.retention)
-        ) END;
+    WITH transitions AS MATERIALIZED (
+        SELECT t.*,coalesce(t.origin_record_id=p_record,false)
+                    OR watch_tower.state_transition_expired(t,p_online) AS discarded
+        FROM watch_tower.state_machine_transition t
+        WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=(p_subject,p_domain,p_machine,p_entity)
+          AND t.source_invalidated_at IS NULL
+    ), cutoffs AS (
+        SELECT (SELECT min(t.processed_at) FROM transitions t WHERE t.discarded) AS expiry,
+               CASE WHEN p_online THEN watch_tower.state_source_cutoff(p_subject,p_domain,p_machine,p_entity) END AS access
+    ), dependency AS (
+        SELECT c.*,EXISTS (
+            SELECT FROM transitions t
+            JOIN watch_tower.state_machine_definition d ON
+                 (d.subject_id,d.domain_id,d.machine_id,d.version)=
+                 (t.definition_owner,t.domain_id,t.machine_id,t.definition_version)
+            WHERE t.processed_at>=c.expiry AND t.applied AND (d.transitions->t.transition_index) ? 'to_state_cel'
+        ) AS calculated
+        FROM cutoffs c
+    )
+    SELECT t.input_kind,t.kind,t.source_id,t.event_key,
+           CASE WHEN t.discarded OR (t.processed_at>=d.expiry AND (d.calculated OR NOT t.applied))
+                THEN 'state_input_invalidated' ELSE 'consent_revoked' END
+    FROM transitions t CROSS JOIN dependency d
+    WHERE t.discarded OR t.processed_at>=d.access
+       OR (t.processed_at>=d.expiry AND (d.calculated OR NOT t.applied));
+$$;
+
+CREATE FUNCTION watch_tower.cancel_state_transition_followups(
+    p_subject text,p_domain text,p_machine text,p_version integer,p_input_kind text,
+    p_kind text,p_source text,p_key text,p_reason text
+) RETURNS void LANGUAGE sql AS $$
+    SELECT watch_tower.cancel_followup(request.id,p_reason,request.superseded_by_revision,true)
+    FROM watch_tower.state_rule_followup f JOIN watch_tower.followup_request request USING(idempotency_key)
+    WHERE (f.subject_id,f.domain_id,f.machine_id,f.definition_version,f.input_kind,f.kind,f.source_id)=
+          (p_subject,p_domain,p_machine,p_version,p_input_kind,p_kind,p_source)
+      AND CASE WHEN p_input_kind='record' THEN f.input_key||':'||f.record_revision ELSE f.input_key END=p_key;
 $$;
 
 CREATE FUNCTION watch_tower.discard_state_inputs(p_subject text, p_domain text, p_record text)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     entry record;
-    latest record;
-    derived boolean;
+    removed record;
 BEGIN
     FOR entry IN
-        SELECT t.subject_id,t.domain_id,t.machine_id,t.entity_id,min(t.processed_at) AS cutoff
-        FROM watch_tower.discarded_state_inputs(p_subject,p_domain,p_record) t
-        GROUP BY t.subject_id,t.domain_id,t.machine_id,t.entity_id
-        ORDER BY t.subject_id,t.domain_id,t.machine_id,t.entity_id
+        SELECT DISTINCT t.subject_id,t.domain_id,t.machine_id,t.entity_id
+          FROM watch_tower.state_machine_transition t
+         WHERE (p_subject IS NULL OR t.subject_id=p_subject)
+           AND (p_domain IS NULL OR t.domain_id=p_domain)
+           AND CASE WHEN p_record IS NULL THEN t.input_kind='event' AND watch_tower.state_transition_expired(t,false)
+                    ELSE t.origin_record_id=p_record END
+         ORDER BY t.subject_id,t.domain_id,t.machine_id,t.entity_id
     LOOP
         PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array(
             'state-instance',entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)::text,0));
-
-        -- Calculated states can carry earlier input. Preserve the unaffected
-        -- prefix without invoking rules or issuing follow-ups again.
-        SELECT EXISTS (
-            SELECT FROM watch_tower.state_machine_transition t
-            JOIN watch_tower.state_machine_definition d
-              ON (d.subject_id,d.domain_id,d.machine_id,d.version)
-                =(t.definition_owner,t.domain_id,t.machine_id,t.definition_version)
-            WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)
-                =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
-              AND t.processed_at>=entry.cutoff AND t.applied
-              AND (d.transitions->t.transition_index) ? 'to_state_cel'
-        ) INTO derived;
-        DELETE FROM watch_tower.state_machine_transition t
-         WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)
-             =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
-           AND ((t.processed_at>=entry.cutoff AND (derived OR NOT t.applied))
-             OR EXISTS (
-                SELECT FROM watch_tower.discarded_state_inputs(entry.subject_id,entry.domain_id,p_record) x
-                 WHERE (x.machine_id,x.entity_id,x.input_kind,x.kind,x.source_id,x.event_key)=
-                       (t.machine_id,t.entity_id,t.input_kind,t.kind,t.source_id,t.event_key)
-             ));
-
-        SELECT t.definition_version,t.definition_owner,t.current_state INTO latest
-          FROM watch_tower.state_machine_transition t
-         WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)
-             =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
-           AND t.applied AND t.source_invalidated_at IS NULL
-         ORDER BY t.processed_at DESC,t.source_id DESC,t.event_key DESC LIMIT 1;
-        IF FOUND THEN
-            UPDATE watch_tower.state_machine_current c
-               SET definition_version=latest.definition_version,definition_owner=latest.definition_owner,
-                   state=latest.current_state,revision=c.revision+1,updated_at=now()
-             WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)
-                 =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
-               AND (c.definition_version,c.definition_owner,c.state) IS DISTINCT FROM
-                   (latest.definition_version,latest.definition_owner,latest.current_state);
-        ELSE
-            DELETE FROM watch_tower.state_machine_current c
-             WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)
-                 =(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id);
-        END IF;
+        FOR removed IN
+            DELETE FROM watch_tower.state_machine_transition t
+             WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=
+                   (entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id)
+               AND (t.invalidation_reason='state_input_invalidated'
+                    OR coalesce(t.origin_record_id=p_record,false)
+                    OR (t.input_kind='event' AND watch_tower.state_transition_expired(t,false))
+                    OR EXISTS (SELECT FROM watch_tower.state_input_invalidations(
+                        entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id,p_record,false) i
+                        WHERE (i.input_kind,i.kind,i.source_id,i.event_key)=(t.input_kind,t.kind,t.source_id,t.event_key)))
+             RETURNING t.definition_version,t.input_kind,t.kind,t.source_id,t.event_key
+        LOOP
+            PERFORM watch_tower.cancel_state_transition_followups(
+                entry.subject_id,entry.domain_id,entry.machine_id,removed.definition_version,removed.input_kind,
+                removed.kind,removed.source_id,removed.event_key,'state_input_invalidated');
+        END LOOP;
+        PERFORM watch_tower.restore_state_machine_current(entry.subject_id,entry.domain_id,entry.machine_id,entry.entity_id);
     END LOOP;
 END;
 $$;
@@ -1753,23 +1756,24 @@ END $$;
 CREATE FUNCTION watch_tower.read_state_machine_current(p_subject text, p_domain text, p_machine text, p_entity text) RETURNS TABLE(state jsonb, revision bigint, definition_version integer, updated_at timestamp with time zone)
     LANGUAGE sql STABLE
     AS $$
-    SELECT CASE WHEN d.visibility_handler IS NOT NULL THEN
-                    watch_tower.invoke_record_lifecycle_consumer(d.visibility_handler,
-                       jsonb_build_object('subject_id',p_subject,'domain_id',p_domain,'state',c.state),true)
-                WHEN access.cutoff IS NULL THEN c.state
-                ELSE coalesce(prefix.current_state,d.initial_state) END,
-           c.revision+(access.cutoff IS NOT NULL)::integer,
-           coalesce(prefix.definition_version,c.definition_version),c.updated_at
+    SELECT CASE WHEN d.visibility_handler IS NULL THEN visible.state
+           ELSE watch_tower.invoke_record_lifecycle_consumer(d.visibility_handler,
+               jsonb_build_object('subject_id',p_subject,'domain_id',p_domain,'state',visible.state),true)
+           END, c.revision+affected.invalid::integer,
+           CASE WHEN affected.invalid THEN coalesce(valid.definition_version,c.definition_version)
+                ELSE c.definition_version END, c.updated_at
       FROM watch_tower.state_machine_current c
       JOIN watch_tower.state_machine_definition d
         ON (d.subject_id,d.domain_id,d.machine_id,d.version)=
            (c.definition_owner,c.domain_id,c.machine_id,c.definition_version)
       CROSS JOIN LATERAL (
-          SELECT watch_tower.state_source_cutoff(c.subject_id,c.domain_id,c.machine_id,c.entity_id) AS cutoff
-      ) access
-      LEFT JOIN LATERAL watch_tower.state_source_prefix(
-          c.subject_id,c.domain_id,c.machine_id,c.entity_id,access.cutoff
-      ) prefix ON true
+          SELECT EXISTS(SELECT FROM watch_tower.state_input_invalidations(p_subject,p_domain,p_machine,p_entity)) AS invalid
+      ) affected
+      LEFT JOIN LATERAL watch_tower.state_valid_transition(p_subject,p_domain,p_machine,p_entity) valid
+        ON affected.invalid
+      CROSS JOIN LATERAL (
+          SELECT CASE WHEN affected.invalid THEN coalesce(valid.current_state,d.initial_state) ELSE c.state END AS state
+      ) visible
      WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)=(p_subject,p_domain,p_machine,p_entity);
 $$;
 
@@ -1966,11 +1970,9 @@ CREATE FUNCTION watch_tower.rewind_state_source_access(p_subject text, p_domain 
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    cutoff timestamptz;
-    prefix watch_tower.state_machine_transition;
+    invalid record;
+    rewound boolean := false;
 BEGIN
-    -- Hold source grants while evaluating the next transition, including
-    -- grants for earlier inputs. Missing or revoked roots are handled below.
     PERFORM watch_tower.lock_record_source_inputs(p_subject,p_domain,ARRAY(
         SELECT DISTINCT t.origin_record_id
         FROM watch_tower.state_machine_transition t
@@ -1978,21 +1980,21 @@ BEGIN
           AND t.applied AND t.source_invalidated_at IS NULL AND t.origin_record_id IS NOT NULL
     ));
 
-    cutoff := watch_tower.state_source_cutoff(p_subject,p_domain,p_machine,p_entity);
-    IF cutoff IS NULL THEN RETURN; END IF;
-
-    SELECT * INTO prefix FROM watch_tower.state_source_prefix(p_subject,p_domain,p_machine,p_entity,cutoff);
-    UPDATE watch_tower.state_machine_transition t SET source_invalidated_at=now()
-     WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=(p_subject,p_domain,p_machine,p_entity)
-       AND t.processed_at>=cutoff AND t.source_invalidated_at IS NULL;
-    UPDATE watch_tower.state_machine_current c
-       SET state=coalesce(prefix.current_state,d.initial_state),revision=c.revision+1,updated_at=now(),
-           definition_version=coalesce(prefix.definition_version,c.definition_version),
-           definition_owner=coalesce(prefix.definition_owner,c.definition_owner)
-      FROM watch_tower.state_machine_definition d
-     WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)=(p_subject,p_domain,p_machine,p_entity)
-       AND (d.subject_id,d.domain_id,d.machine_id,d.version)=
-           (c.definition_owner,c.domain_id,c.machine_id,c.definition_version);
+    FOR invalid IN
+        UPDATE watch_tower.state_machine_transition t
+           SET source_invalidated_at=now(),invalidation_reason=i.reason
+          FROM watch_tower.state_input_invalidations(p_subject,p_domain,p_machine,p_entity) i
+         WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=(p_subject,p_domain,p_machine,p_entity)
+           AND (t.input_kind,t.kind,t.source_id,t.event_key)=(i.input_kind,i.kind,i.source_id,i.event_key)
+         RETURNING t.definition_version,t.input_kind,t.kind,t.source_id,t.event_key,i.reason
+    LOOP
+        rewound := true;
+        PERFORM watch_tower.cancel_state_transition_followups(p_subject,p_domain,p_machine,
+            invalid.definition_version,invalid.input_kind,invalid.kind,invalid.source_id,invalid.event_key,invalid.reason);
+    END LOOP;
+    IF rewound THEN
+        PERFORM watch_tower.restore_state_machine_current(p_subject,p_domain,p_machine,p_entity);
+    END IF;
 END $$;
 
 
@@ -2146,14 +2148,7 @@ CREATE FUNCTION watch_tower.state_followup_invalid_reason(p_key text) RETURNS te
         OR NOT coalesce(write_grant.active AND CASE WHEN d.consent_write_grant IS NULL THEN write_grant.version=d.consent_write_version
                ELSE write_grant.grant_id=d.consent_write_grant END,false)
         THEN 'consent_revoked'
-      WHEN EXISTS (
-          SELECT FROM watch_tower.state_machine_transition t
-           WHERE (t.subject_id,t.domain_id,t.machine_id,t.definition_version,t.input_kind,t.kind,t.source_id)=
-                 (f.subject_id,f.domain_id,f.machine_id,f.definition_version,f.input_kind,f.kind,f.source_id)
-             AND t.event_key=CASE WHEN f.input_kind='record' THEN f.input_key||':'||f.record_revision ELSE f.input_key END
-             AND (t.source_invalidated_at IS NOT NULL OR t.processed_at>=watch_tower.state_source_cutoff(
-                  t.subject_id,t.domain_id,t.machine_id,t.entity_id))
-      ) THEN 'consent_revoked'
+      WHEN invalid.reason IS NOT NULL THEN invalid.reason
       WHEN f.input_kind='record' THEN watch_tower.record_followup_invalid_reason(
           f.subject_id,f.domain_id,f.input_key,f.record_revision)
       WHEN f.input_kind='event' AND NOT EXISTS (
@@ -2173,6 +2168,20 @@ CREATE FUNCTION watch_tower.state_followup_invalid_reason(p_key text) RETURNS te
         read_grant ON true
     LEFT JOIN LATERAL watch_tower.domain_grant(f.subject_id,d.consent_client_id,f.domain_id,'records.write')
         write_grant ON true
+    LEFT JOIN LATERAL (
+        SELECT coalesce(t.invalidation_reason,
+                    CASE WHEN t.source_invalidated_at IS NOT NULL THEN 'consent_revoked' END,i.reason) AS reason
+          FROM watch_tower.state_machine_transition t
+          LEFT JOIN LATERAL (
+              SELECT x.reason FROM watch_tower.state_input_invalidations(t.subject_id,t.domain_id,t.machine_id,t.entity_id) x
+              WHERE (x.input_kind,x.kind,x.source_id,x.event_key)=(t.input_kind,t.kind,t.source_id,t.event_key)
+          ) i ON t.source_invalidated_at IS NULL
+         WHERE (t.subject_id,t.domain_id,t.machine_id,t.definition_version,t.input_kind,t.kind,t.source_id)=
+               (f.subject_id,f.domain_id,f.machine_id,f.definition_version,f.input_kind,f.kind,f.source_id)
+           AND t.event_key=CASE WHEN f.input_kind='record' THEN f.input_key||':'||f.record_revision ELSE f.input_key END
+           AND (t.source_invalidated_at IS NOT NULL OR i.reason IS NOT NULL)
+         ORDER BY t.entity_id LIMIT 1
+    ) invalid ON true
     WHERE f.idempotency_key=p_key;
 $$;
 
@@ -2227,22 +2236,60 @@ CASE
     ELSE NULL::text
 END) STORED,
     source_invalidated_at timestamp with time zone,
+    invalidation_reason text,
     CONSTRAINT state_machine_transition_input_kind_check CHECK ((input_kind = ANY (ARRAY['event'::text, 'record'::text]))),
     CONSTRAINT state_machine_transition_schema_version_check CHECK ((schema_version > 0))
 );
 
 
 --
--- Name: state_source_prefix(text, text, text, text, timestamp with time zone); Type: FUNCTION; Schema: watch_tower; Owner: -
+-- Shared state input retention and current projection.
 --
 
-CREATE FUNCTION watch_tower.state_source_prefix(p_subject text, p_domain text, p_machine text, p_entity text, p_cutoff timestamp with time zone) RETURNS SETOF watch_tower.state_machine_transition
-    LANGUAGE sql STABLE
-    AS $$
+CREATE FUNCTION watch_tower.state_transition_expired(t watch_tower.state_machine_transition,p_records boolean)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT CASE t.input_kind WHEN 'event' THEN EXISTS (
+        SELECT FROM watch_tower.ingest_type i
+        WHERE (i.domain_id,i.kind,i.schema_version)=(t.domain_id,t.kind,t.schema_version)
+          AND NOT watch_tower.retention_allows(t.occurred_at,i.retention)
+    ) ELSE p_records AND EXISTS (
+        SELECT FROM watch_tower.record r
+        JOIN watch_tower.timetable_record_type i ON (i.domain_id,i.id)=(r.domain_id,r.record_type)
+        WHERE (r.subject_id,r.domain_id,r.id)=(t.subject_id,t.domain_id,t.origin_record_id)
+          AND NOT watch_tower.retention_allows(least(t.occurred_at,r.occurred_at),i.retention)
+    ) END;
+$$;
+
+CREATE FUNCTION watch_tower.state_valid_transition(p_subject text,p_domain text,p_machine text,p_entity text)
+RETURNS SETOF watch_tower.state_machine_transition LANGUAGE sql STABLE AS $$
     SELECT t.* FROM watch_tower.state_machine_transition t
      WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=(p_subject,p_domain,p_machine,p_entity)
-       AND t.applied AND t.source_invalidated_at IS NULL AND t.processed_at<p_cutoff
-     ORDER BY t.processed_at DESC,t.source_id,t.event_key LIMIT 1;
+       AND t.applied AND t.source_invalidated_at IS NULL
+       AND NOT EXISTS (
+           SELECT FROM watch_tower.state_input_invalidations(p_subject,p_domain,p_machine,p_entity) i
+           WHERE (i.input_kind,i.kind,i.source_id,i.event_key)=(t.input_kind,t.kind,t.source_id,t.event_key)
+       )
+     ORDER BY t.processed_at DESC,t.source_id DESC,t.event_key DESC LIMIT 1;
+$$;
+
+CREATE FUNCTION watch_tower.restore_state_machine_current(p_subject text,p_domain text,p_machine text,p_entity text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    latest watch_tower.state_machine_transition;
+BEGIN
+    SELECT * INTO latest FROM watch_tower.state_valid_transition(p_subject,p_domain,p_machine,p_entity);
+    IF FOUND THEN
+        UPDATE watch_tower.state_machine_current c
+           SET definition_version=latest.definition_version,definition_owner=latest.definition_owner,
+               state=latest.current_state,revision=c.revision+1,updated_at=now()
+         WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)=(p_subject,p_domain,p_machine,p_entity)
+           AND (c.definition_version,c.definition_owner,c.state) IS DISTINCT FROM
+               (latest.definition_version,latest.definition_owner,latest.current_state);
+    ELSE
+        DELETE FROM watch_tower.state_machine_current c
+         WHERE (c.subject_id,c.domain_id,c.machine_id,c.entity_id)=(p_subject,p_domain,p_machine,p_entity);
+    END IF;
+END;
 $$;
 
 
@@ -2925,7 +2972,7 @@ CREATE TABLE watch_tower.followup_request (
     domain_id text NOT NULL,
     CONSTRAINT followup_cancellation_ack_check CHECK ((((cancellation_acknowledged_at IS NULL) AND (cancellation_outcome IS NULL)) OR ((cancellation_requested_at IS NOT NULL) AND (cancellation_acknowledged_at IS NOT NULL) AND (cancellation_outcome IS NOT NULL)))),
     CONSTRAINT followup_cancellation_outcome_check CHECK (((cancellation_outcome IS NULL) OR (cancellation_outcome = ANY (ARRAY['cancelled'::text, 'completed_without_effect'::text, 'compensation_required'::text, 'compensation_completed'::text])))),
-    CONSTRAINT followup_cancellation_reason_check CHECK (((cancellation_reason IS NULL) OR (cancellation_reason = ANY (ARRAY['record_corrected'::text, 'record_erased'::text, 'rule_version_superseded'::text, 'consent_revoked'::text])))),
+    CONSTRAINT followup_cancellation_reason_check CHECK (((cancellation_reason IS NULL) OR (cancellation_reason = ANY (ARRAY['record_corrected'::text, 'record_erased'::text, 'rule_version_superseded'::text, 'consent_revoked'::text, 'state_input_invalidated'::text])))),
     CONSTRAINT followup_request_assignees_check CHECK ((jsonb_typeof(assignees) = 'array'::text)),
     CONSTRAINT followup_request_dispatch_state_check CHECK ((dispatch_state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'dispatched'::text, 'finished'::text, 'cancelled'::text]))),
     CONSTRAINT followup_request_record_revision_check CHECK ((record_revision > 0)),
@@ -3680,6 +3727,7 @@ CREATE TABLE watch_tower.rule_result_delivery (
     attempts integer NOT NULL DEFAULT 1 CHECK (attempts>=0),
     available_at timestamp with time zone NOT NULL DEFAULT now(),
     last_error_code text,
+    failed_at timestamptz,
     CHECK ((status='delivered')=(consumer_reference IS NOT NULL)),
     CHECK ((status IN ('waiting','delivered'))=(last_error_code IS NULL))
 );

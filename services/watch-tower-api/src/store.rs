@@ -636,34 +636,41 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
     let row = client.query_one(
         "WITH evaluation AS MATERIALIZED (
             SELECT id AS queue_id,subject_id,record_id,record_revision,rule_id,rule_version,
-                   status,attempts,last_error_code,created_at,domain_id
+                   status,attempts,last_error_code,created_at,domain_id,
+                   CASE status WHEN 'failed' THEN coalesce(completed_at,created_at)
+                               WHEN 'claimed' THEN lease_until
+                               ELSE created_at+interval '5 minutes' END AS alert_at
               FROM watch_tower.rule_evaluation_queue
              WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes')
                  OR (status='claimed' AND lease_until<=now())
          ), legacy_evaluation AS (
             SELECT * FROM evaluation ORDER BY created_at,queue_id LIMIT 201
          ), rule_processing AS (
-            SELECT created_at, 'evaluation' AS stage, queue_id::text AS work_key, to_jsonb(e) AS details
+            SELECT alert_at, 'evaluation' AS stage, queue_id::text AS work_key, to_jsonb(e) AS details
               FROM evaluation e
             UNION ALL
             SELECT f.failed_at,'state_application',jsonb_build_array(f.subject_id,f.domain_id,f.record_id,f.revision)::text,
                    jsonb_build_object('subject_id',f.subject_id,'domain_id',f.domain_id,'record_id',f.record_id,
                        'record_revision',f.revision,'status','failed','attempts',f.attempts,
-                       'last_error_code',f.reason_code,'sqlstate',f.sqlstate,'created_at',f.failed_at)
+                       'last_error_code',f.reason_code,'sqlstate',f.sqlstate,'created_at',f.failed_at,'alert_at',f.failed_at)
               FROM watch_tower.record_rule_failure f
             UNION ALL
-            SELECT d.evaluated_at,'result_delivery',jsonb_build_array(w.decision_id,w.consumer_id)::text,
+            SELECT timing.alert_at,'result_delivery',jsonb_build_array(w.decision_id,w.consumer_id)::text,
                    jsonb_build_object('subject_id',d.subject_id,'domain_id',d.domain_id,'record_id',d.record_id,
                        'record_revision',d.record_revision,'rule_id',d.rule_id,'rule_version',d.rule_version,
                        'decision_id',w.decision_id,'consumer_id',w.consumer_id,'status',w.status,
                        'attempts',w.attempts,'last_error_code',w.last_error_code,'created_at',d.evaluated_at,
-                       'available_at',w.available_at)
+                       'available_at',w.available_at,'alert_at',timing.alert_at)
               FROM watch_tower.rule_result_delivery w
               JOIN watch_tower.rule_decision_result d USING(decision_id)
+              CROSS JOIN LATERAL (
+                  SELECT CASE WHEN w.status='failed' THEN coalesce(w.failed_at,d.evaluated_at)
+                              ELSE d.evaluated_at+interval '5 minutes' END AS alert_at
+              ) timing
              WHERE w.status='failed' OR (w.status IN ('waiting','retry')
                    AND d.evaluated_at<now()-interval '5 minutes')
          ), bounded_rules AS (
-            SELECT * FROM rule_processing ORDER BY created_at,stage,work_key LIMIT 201
+            SELECT * FROM rule_processing ORDER BY alert_at,stage,work_key LIMIT 201
          ), processing AS (
             SELECT * FROM rule_processing
             UNION ALL
@@ -671,27 +678,27 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
                    jsonb_build_object('subject_id',f.subject_id,'domain_id',f.domain_id,'kind',f.kind,
                        'stream_sequence',f.stream_sequence,'published_at',f.published_at,
                        'status','failed','attempts',f.attempts,'last_error_code',f.reason_code,
-                       'sqlstate',f.sqlstate,'created_at',f.failed_at)
+                       'sqlstate',f.sqlstate,'created_at',f.failed_at,'alert_at',f.failed_at)
               FROM watch_tower.ingest_event_failure f
          ), bounded AS (
             SELECT * FROM processing
-             WHERE $1::timestamptz IS NULL OR (created_at,stage,work_key)>($1,$2,$3)
-             ORDER BY created_at,stage,work_key LIMIT 201
+             WHERE $1::timestamptz IS NULL OR (alert_at,stage,work_key)>($1,$2,$3)
+             ORDER BY alert_at,stage,work_key LIMIT 201
          )
          SELECT coalesce((SELECT jsonb_agg(to_jsonb(e) ORDER BY created_at,queue_id)
                FROM (SELECT * FROM legacy_evaluation ORDER BY created_at,queue_id LIMIT 200) e),'[]') AS evaluation,
                 (SELECT count(*)>200 FROM legacy_evaluation),
                 coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
-                       ORDER BY created_at,stage,work_key)
-                 FROM (SELECT * FROM bounded_rules ORDER BY created_at,stage,work_key LIMIT 200) work),'[]'),
+                       ORDER BY alert_at,stage,work_key)
+                 FROM (SELECT * FROM bounded_rules ORDER BY alert_at,stage,work_key LIMIT 200) work),'[]'),
                 (SELECT count(*)>200 FROM bounded_rules),
                 coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
-                           ORDER BY created_at,stage,work_key)
-                 FROM (SELECT * FROM bounded ORDER BY created_at,stage,work_key LIMIT 200) work),'[]'),
+                           ORDER BY alert_at,stage,work_key)
+                 FROM (SELECT * FROM bounded ORDER BY alert_at,stage,work_key LIMIT 200) work),'[]'),
                 (SELECT count(*)>200 FROM bounded),
                 CASE WHEN (SELECT count(*)>200 FROM bounded) THEN
-                    (SELECT jsonb_build_array(created_at,stage,work_key)
-                       FROM bounded ORDER BY created_at,stage,work_key OFFSET 199 LIMIT 1)
+                    (SELECT jsonb_build_array(alert_at,stage,work_key)
+                       FROM bounded ORDER BY alert_at,stage,work_key OFFSET 199 LIMIT 1)
                 END",
         &[&time,&stage,&key],
     ).await?;

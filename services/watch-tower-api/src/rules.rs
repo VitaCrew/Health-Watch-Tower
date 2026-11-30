@@ -617,7 +617,7 @@ async fn fail_attempt(pool: &Pool, work: &Work, code: &str, retry: bool) -> Resu
                     lease_until=NULL,
                     available_at=CASE WHEN $4 AND attempts<8
                       THEN now()+interval '2 seconds'*power(2,attempts) ELSE available_at END,
-                    completed_at=CASE WHEN $4 AND attempts<8 THEN NULL ELSE now() END,
+                    completed_at=CASE WHEN $4 AND attempts<8 THEN NULL ELSE clock_timestamp() END,
                     last_error_code=$3
               WHERE id=$1 AND attempts=$2 AND status='claimed'",
             &[&work.id, &work.attempt, &code, &retry],

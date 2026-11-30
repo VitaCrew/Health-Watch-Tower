@@ -1,0 +1,67 @@
+input:
+  http_server:
+    path: /telegraf
+    ws_path: ""
+    allowed_verbs: [POST]
+    timeout: 25s
+    prefix_metadata_keys: true
+    sync_response:
+      status: '${! @reply_status.or("503") }'
+      headers:
+        Content-Type: application/json
+        Cache-Control: no-store
+pipeline:
+  processors:
+    - try:
+        - mapping: |
+            map occurred_at {
+              let millis = this.int64()
+              let seconds = ($millis / 1000.0).floor()
+              let fraction = $millis - $seconds * 1000
+              root = $seconds.ts_format("2006-01-02T15:04:05", "UTC") + ".%03dZ".format($fraction)
+            }
+            let metrics = if this.metrics.type() == "array" && this.metrics.length() >= 1 && this.metrics.length() <= 500 {
+              this.metrics
+            } else { throw("expected 1 to 500 metrics") }
+            let to_series = this.series_kind != null
+            let converted = if $to_series {
+              {
+                "kind": this.series_kind,
+                "request_key": this.request_key,
+                "samples": $metrics.map_each(m -> {
+                  "sample_key": m.tags.sample_key,
+                  "occurred_at": m.timestamp.apply("occurred_at"),
+                  "value": m.fields
+                })
+              }
+            } else {
+              {"events": $metrics.map_each(m -> {
+                "kind": m.tags.kind.or(m.name),
+                "event_key": m.tags.event_key,
+                "schema_version": if m.tags.schema_version.re_match("^[+-]?[0-9]+$") {
+                  m.tags.schema_version.int64()
+                } else { throw("invalid schema version") },
+                "occurred_at": m.timestamp.apply("occurred_at"),
+                "payload": m.fields,
+                "plan_id": m.tags.plan_id
+              })}
+            }
+            root = $converted
+            meta ingest_endpoint = if $to_series { "series" } else { "events" }
+            meta reply_status = if $to_series { "200" } else { "202" }
+        - http:
+            url: '${WATCH_TOWER_BENTO_API:http://watch-tower-api:17842}/ingest/v1/${! @ingest_endpoint }'
+            verb: POST
+            headers:
+              Authorization: '${! metadata("header_Authorization").or(metadata("header_authorization")).or("") }'
+              Content-Type: application/json
+            timeout: 5s
+            retries: 2
+            drop_on: [400, 401, 403, 404, 405, 409, 413, 415, 422]
+    - catch:
+        - mapping: |
+            let upstream = @http_status_code
+            meta reply_status = if $upstream != null { $upstream.string() } else if @ingest_endpoint != null { "503" } else { "400" }
+            root = {"status": "rejected", "message": if @ingest_endpoint != null { "Super Tower did not accept the batch" } else { "Invalid Telegraf batch" }}
+output:
+  sync_response: {}

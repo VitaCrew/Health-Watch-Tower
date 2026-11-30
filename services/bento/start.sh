@@ -8,6 +8,9 @@ fi
 if [ -n "${WATCH_TOWER_MQTT_BRIDGE_TOKEN:-}" ] && [ -n "${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}" ]; then
     set -- "$@" /etc/watch-tower-bento/mqtt-scoped.yaml
 fi
+if [ "${WATCH_TOWER_TELEGRAF_INTAKE:-0}" = 1 ]; then
+    set -- "$@" /etc/watch-tower-bento/telegraf.yaml
+fi
 if [ "${WATCH_TOWER_HEVY_SYNC:-0}" = 1 ]; then
     : "${WATCH_TOWER_HEVY_API_KEY:?Set the Hevy API key}"
     : "${WATCH_TOWER_HEVY_ACCOUNT_ID:?Set the Hevy account ID}"
