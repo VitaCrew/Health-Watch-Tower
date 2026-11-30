@@ -24,14 +24,14 @@ RETURNS TABLE(kind text,id text) LANGUAGE sql STABLE AS $$
         ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
      WHERE (r.subject_id,r.domain_id,r.timetable_plan_id)=(p_subject,p_domain,p_plan)
        AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL AND NOT r.plan_actual_released
-       AND NOT watch_tower.record_retention_allows(r.occurred_at,t.retention)
+       AND NOT watch_tower.retention_allows(r.occurred_at,t.retention)
     UNION ALL
     SELECT 'event',link.event_key
       FROM watch_tower.timetable_plan_event_actual link
       JOIN watch_tower.ingest_event_key e USING(subject_id,domain_id,kind,source_id,event_key)
       JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
      WHERE (link.subject_id,link.domain_id,link.plan_id)=(p_subject,p_domain,p_plan)
-       AND NOT watch_tower.record_retention_allows(e.occurred_at,t.retention)
+       AND NOT watch_tower.retention_allows(e.occurred_at,t.retention)
     UNION ALL
     SELECT 'detail',link.item_id
       FROM watch_tower.timetable_plan_item_actual link
@@ -39,7 +39,7 @@ RETURNS TABLE(kind text,id text) LANGUAGE sql STABLE AS $$
       JOIN watch_tower.record r ON (r.subject_id,r.domain_id,r.id)=(i.subject_id,i.domain_id,i.record_id)
       JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
      WHERE (link.subject_id,link.domain_id,link.plan_id)=(p_subject,p_domain,p_plan)
-       AND NOT watch_tower.record_retention_allows(r.occurred_at,t.retention);
+       AND NOT watch_tower.retention_allows(r.occurred_at,t.retention);
 $$;
 
 CREATE FUNCTION watch_tower.release_expired_plan_actuals(p_subject text,p_domain text,p_plan text)
@@ -56,7 +56,7 @@ BEGIN
                   FROM watch_tower.timetable_record_type t
                  WHERE (r.subject_id,r.domain_id,r.id,r.timetable_plan_id)=(p_subject,p_domain,expired.id,p_plan)
                    AND (t.domain_id,t.id)=(r.domain_id,r.record_type)
-                   AND NOT watch_tower.record_retention_allows(r.occurred_at,t.retention);
+                   AND NOT watch_tower.retention_allows(r.occurred_at,t.retention);
             WHEN 'event' THEN
                 DELETE FROM watch_tower.timetable_plan_event_actual
                  WHERE (subject_id,domain_id,plan_id,event_key)=(p_subject,p_domain,p_plan,expired.id);

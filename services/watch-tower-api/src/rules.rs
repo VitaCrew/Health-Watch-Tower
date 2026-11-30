@@ -336,7 +336,7 @@ pub async fn replay(database_url: &str, input: &[u8]) -> Result<Value> {
          JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
          WHERE (h.subject_id,h.domain_id,h.record_id,h.revision)=($1,$2,$3,$4)
            AND r.record_type=ANY($5) AND r.erasure_requested_at IS NULL
-           AND watch_tower.record_retention_allows(r.occurred_at,t.retention)
+           AND watch_tower.retention_allows(r.occurred_at,t.retention)
            AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,r.payload)",
         &[&request.subject_id,&domain,&request.record_id,&request.revision,&record_types],
     ).await?.context("requested immutable record revision is unavailable")?;

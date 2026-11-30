@@ -3025,7 +3025,7 @@ CREATE FUNCTION watch_tower_connectors.wearable_series_visible(
     SELECT EXISTS (
         SELECT FROM watch_tower.series_profile p
         WHERE (p.domain_id,p.kind)=('health','wearable.'||p_kind)
-          AND p_time>=watch_tower.series_retention_cutoff(p.retention)
+          AND p_time>=watch_tower.retention_cutoff(p.retention)
     ) AND watch_tower.series_source_access_allowed(
         p_subject,'health','wearable.'||p_kind,watch_tower_connectors.series_source_key(p_provider,p_source,p_source_id),
         jsonb_build_object('provider',p_provider,'source',p_source,'source_id',p_source_id)
@@ -3052,7 +3052,7 @@ BEGIN
           JOIN watch_tower_connectors.wearable_record w
             ON (r.subject_id,r.provider,r.kind,r.source,r.source_id)=
                (w.subject_id,w.provider,w.kind,w.source,w.source_id)
-         WHERE w.started_at < watch_tower.series_retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
+         WHERE w.started_at < watch_tower.retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
          ORDER BY w.started_at LIMIT 2000 FOR UPDATE OF r SKIP LOCKED
     ) DELETE FROM watch_tower_connectors.wearable_workout_route r USING expired e WHERE r.ctid=e.ctid;
     GET DIAGNOSTICS deleted=ROW_COUNT; affected:=affected+deleted;
@@ -3062,7 +3062,7 @@ BEGIN
             ON (t.subject_id,t.provider,t.kind,t.source,t.source_id)=
                (w.subject_id,w.provider,w.kind,w.source,w.source_id)
          WHERE t.route_points IS NOT NULL
-           AND w.started_at < watch_tower.series_retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
+           AND w.started_at < watch_tower.retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
          ORDER BY w.started_at LIMIT 2000 FOR UPDATE OF t SKIP LOCKED
     ) UPDATE watch_tower_connectors.google_workout_tcx t SET route_points=NULL FROM expired e WHERE t.ctid=e.ctid;
     GET DIAGNOSTICS deleted=ROW_COUNT; affected:=affected+deleted;
@@ -3071,7 +3071,7 @@ BEGIN
           JOIN watch_tower_connectors.wearable_record w
             ON w.subject_id=f.subject_id AND w.provider=f.provider
            AND w.kind='workout' AND w.source_id=f.activity_id
-         WHERE w.ended_at < watch_tower.series_retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
+         WHERE w.ended_at < watch_tower.retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
          ORDER BY w.ended_at LIMIT 2000 FOR UPDATE OF f SKIP LOCKED
     ) DELETE FROM watch_tower_connectors.wearable_fit f USING expired e WHERE f.ctid=e.ctid;
     GET DIAGNOSTICS deleted=ROW_COUNT; affected:=affected+deleted;
@@ -3080,7 +3080,7 @@ BEGIN
           JOIN watch_tower_connectors.wearable_record w
             ON w.subject_id=s.subject_id AND w.provider=s.provider AND w.kind=s.kind
            AND w.source=s.source AND w.source_id=s.source_id
-         WHERE w.ended_at < watch_tower.series_retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
+         WHERE w.ended_at < watch_tower.retention_cutoff((SELECT retention FROM watch_tower.series_profile WHERE (domain_id,kind)=('health','wearable.gps')),p_now)
          ORDER BY w.ended_at LIMIT 2000 FOR UPDATE OF s SKIP LOCKED
     ) DELETE FROM watch_tower_connectors.garmin_workout_samples s USING expired e WHERE s.ctid=e.ctid;
     GET DIAGNOSTICS deleted=ROW_COUNT; affected:=affected+deleted;

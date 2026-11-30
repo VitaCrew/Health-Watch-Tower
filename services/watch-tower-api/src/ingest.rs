@@ -1174,7 +1174,7 @@ async fn write_source_event(
 fn admission_http_error(error: Rejection, payload_message: &str) -> (StatusCode, String) {
     let status = match &error {
         Rejection::UnknownType => StatusCode::BAD_REQUEST,
-        Rejection::Timestamp | Rejection::Payload | Rejection::Plan(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        Rejection::Timestamp | Rejection::Payload | Rejection::Plan(_) | Rejection::Replay => StatusCode::UNPROCESSABLE_ENTITY,
         Rejection::Internal(_) => return internal(error.into_error(payload_message)),
     };
     (status, error.into_error(payload_message).to_string())

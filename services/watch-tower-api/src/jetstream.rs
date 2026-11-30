@@ -12,6 +12,7 @@ use futures_util::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ingest::admission::{self, RejectedEvent, Rejection};
 use crate::storage_failure::{postgres_error, retryable};
 
 const STREAM: &str = "WATCH_TOWER_INGEST";
@@ -124,30 +125,40 @@ pub async fn start_writer(pool: Pool) -> Result<()> {
                         break;
                     }
                 };
-                let acknowledgement = match serde_json::from_slice::<Event>(&message.payload) {
-                    Ok(event) => match persist(&pool, &event).await {
-                        Ok(()) => AckKind::Ack,
+                if message.info().is_ok_and(|info| info.delivered > 1) {
+                    let acknowledgement = match terminal_failure_recorded(&pool, &message).await {
+                        Ok(false) => None,
+                        Ok(true) => Some(AckKind::Term),
                         Err(error) => {
+                            eprintln!("Watch Tower could not check terminal event failure: {error}");
+                            Some(AckKind::Nak(Some(RETRY_DELAY)))
+                        }
+                    };
+                    if let Some(acknowledgement) = acknowledgement {
+                        if let Err(error) = message.ack_with(acknowledgement).await {
+                            eprintln!("JetStream acknowledgement failed: {error}");
+                        }
+                        continue;
+                    }
+                }
+                let event = serde_json::from_slice::<Event>(&message.payload);
+                let acknowledgement = match &event {
+                    Ok(event) => match persist(&pool, event).await {
+                        Ok(()) => AckKind::Ack,
+                        Err(error) if retryable(&error) => {
                             let sequence = message.info().ok().map(|info| info.stream_sequence);
-                            let database_code = postgres_error(&error)
-                                .and_then(|error| error.code())
-                                .map(|code| code.code());
-                            if retryable(&error) {
-                                eprintln!("Watch Tower event write will retry: stream_sequence={sequence:?} sqlstate={database_code:?}");
-                                AckKind::Nak(Some(RETRY_DELAY))
-                            } else {
-                                eprintln!("Watch Tower event write rejected: stream_sequence={sequence:?} sqlstate={database_code:?}");
-                                AckKind::Term
-                            }
+                            let sqlstate = postgres_error(&error).and_then(|error| error.code());
+                            eprintln!("Watch Tower event write will retry: stream_sequence={sequence:?} sqlstate={sqlstate:?}");
+                            AckKind::Nak(Some(RETRY_DELAY))
+                        }
+                        Err(error) => {
+                            let code = error.downcast_ref::<RejectedEvent>()
+                                .map_or("event_storage_failed", |error| error.code);
+                            let sqlstate = postgres_error(&error).and_then(|error| error.code());
+                            terminate_delivery(&pool, &message, Some(event), code, sqlstate.map(|code| code.code())).await
                         }
                     },
-                    Err(_) => {
-                        let sequence = message.info().ok().map(|info| info.stream_sequence);
-                        eprintln!(
-                            "Watch Tower event message is invalid: stream_sequence={sequence:?}"
-                        );
-                        AckKind::Term
-                    }
+                    Err(_) => terminate_delivery(&pool, &message, None, "event_message_invalid", None).await,
                 };
                 if let Err(error) = message.ack_with(acknowledgement).await {
                     eprintln!("JetStream acknowledgement failed: {error}");
@@ -155,6 +166,69 @@ pub async fn start_writer(pool: Pool) -> Result<()> {
             }
         }
     });
+    Ok(())
+}
+
+async fn terminate_delivery(
+    pool: &Pool,
+    message: &jetstream::Message,
+    event: Option<&Event>,
+    reason: &str,
+    sqlstate: Option<&str>,
+) -> AckKind {
+    match record_terminal_failure(pool, message, event, reason, sqlstate).await {
+        Ok(()) => AckKind::Term,
+        Err(error) => {
+            eprintln!("Watch Tower could not record terminal event failure: {error}");
+            AckKind::Nak(Some(RETRY_DELAY))
+        }
+    }
+}
+
+fn delivery_identity(message: &jetstream::Message) -> Result<(i64, chrono::DateTime<chrono::Utc>, i64)> {
+    let info = message.info().map_err(|error| anyhow::anyhow!("{error}"))?;
+    let sequence = i64::try_from(info.stream_sequence)?;
+    let published = chrono::DateTime::from_timestamp(
+        info.published.unix_timestamp(), info.published.nanosecond(),
+    ).context("event publication timestamp is out of range")?;
+    Ok((sequence, published, info.delivered))
+}
+
+async fn terminal_failure_recorded(pool: &Pool, message: &jetstream::Message) -> Result<bool> {
+    let (sequence, published, _) = delivery_identity(message)?;
+    Ok(pool.get().await?.query_one(
+        "SELECT EXISTS(SELECT FROM watch_tower.ingest_event_failure
+            WHERE (stream_sequence,published_at)=($1,$2))",
+        &[&sequence,&published],
+    ).await?.get(0))
+}
+
+async fn record_terminal_failure(
+    pool: &Pool,
+    message: &jetstream::Message,
+    event: Option<&Event>,
+    reason: &str,
+    sqlstate: Option<&str>,
+) -> Result<()> {
+    let (sequence, published, attempts) = delivery_identity(message)?;
+    let (subject, domain, kind) = event.map_or((None, None, None), |event| (
+        Some(event.subject_id.as_str()), Some(event.domain_id.as_str()), Some(event.kind.as_str()),
+    ));
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    if let Some(subject) = subject {
+        if !crate::store::lock_active_subject(&*tx, subject).await? {
+            return Ok(());
+        }
+    }
+    tx.execute(
+        "INSERT INTO watch_tower.ingest_event_failure
+          (stream_sequence,published_at,subject_id,domain_id,kind,reason_code,sqlstate,attempts)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
+        &[&sequence,&published,&subject,&domain,&kind,&reason,&sqlstate,&attempts],
+    ).await?;
+    tx.commit().await?;
+    eprintln!("Watch Tower event write terminated: stream_sequence={sequence} reason={reason} sqlstate={sqlstate:?}");
     Ok(())
 }
 
@@ -167,63 +241,23 @@ pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
         return Ok(());
     }
     crate::timetable::goal_followups::lock_domain(&tx, &event.subject_id, &event.domain_id).await?;
-    let linked_record_type = crate::ingest::admission::validate(&*tx, event)
-        .await
-        .map_err(|error| error.into_error("event payload does not match its registered JSON Schema"))?;
-    let encoded_payload = serde_json::to_vec(&event.payload)?;
-    let payload_hash = ring::digest::digest(&ring::digest::SHA256, &encoded_payload)
-        .as_ref()
-        .to_vec();
-    let first_delivery = tx.execute(
-        "INSERT INTO watch_tower.ingest_event_key(subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload_hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
-        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
-          &event.schema_version,&event.occurred_at,&payload_hash],
-    ).await? == 1;
-    if !first_delivery {
-        let same: bool = tx
-            .query_one(
-                "SELECT schema_version=$6 AND occurred_at=$7 AND payload_hash=$8
-             FROM watch_tower.ingest_event_key
-             WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
-                &[
-                    &event.subject_id,
-                    &event.domain_id,
-                    &event.kind,
-                    &event.source_id,
-                    &event.event_key,
-                    &event.schema_version,
-                    &event.occurred_at,
-                    &payload_hash,
-                ],
-            )
-            .await?
-            .get(0);
-        anyhow::ensure!(
-            same,
-            "event key was replayed with different timestamp, schema, or payload"
-        );
-        let linked: Option<String> = tx
-            .query_opt(
-                "SELECT plan_id FROM watch_tower.timetable_plan_event_actual
-                 WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
-                &[
-                    &event.subject_id,
-                    &event.domain_id,
-                    &event.kind,
-                    &event.source_id,
-                    &event.event_key,
-                ],
-            )
-            .await?
-            .map(|row| row.get(0));
-        anyhow::ensure!(
-            linked == event.plan_id,
-            "event replay changed its plan link"
-        );
+    let rejection = |error: Rejection| error.into_error("event payload does not match its registered JSON Schema");
+    admission::validate_contract(&*tx, event).await.map_err(rejection)?;
+    let hash = admission::payload_hash(event)?;
+    if let Some(same) = admission::receipt_matches(&*tx, event, hash.as_ref()).await? {
+        if !same {
+            return Err(rejection(Rejection::Replay));
+        }
         tx.commit().await?;
         return Ok(());
     }
+    let linked_record_type = admission::validate_plan(&*tx, event).await.map_err(rejection)?;
+    tx.execute(
+        "INSERT INTO watch_tower.ingest_event_key(subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload_hash,requested_plan_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
+          &event.schema_version,&event.occurred_at,&hash.as_ref(),&event.plan_id],
+    ).await?;
     let inserted=tx.execute(
         "INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,schema_version,source_id,event_key,occurred_at,payload)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
@@ -300,7 +334,7 @@ pub async fn purge_expired(pool: &Pool) -> Result<()> {
             "DELETE FROM watch_tower.state_machine_transition s
           USING watch_tower.ingest_type t
           WHERE s.input_kind='event' AND t.domain_id=s.domain_id AND t.kind=s.kind AND t.schema_version=s.schema_version
-            AND s.occurred_at < now()-t.retention",
+            AND s.occurred_at < watch_tower.retention_cutoff(t.retention)",
             &[],
         )
         .await?;
@@ -308,17 +342,16 @@ pub async fn purge_expired(pool: &Pool) -> Result<()> {
         "WITH expired AS (
            SELECT e.tableoid,e.ctid FROM watch_tower.ingest_event e
            JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
-           WHERE e.occurred_at<now()-t.retention ORDER BY e.occurred_at LIMIT 5000 FOR UPDATE OF e SKIP LOCKED
-         ) DELETE FROM watch_tower.ingest_event e USING expired x WHERE (e.tableoid,e.ctid)=(x.tableoid,x.ctid)", &[],
+           WHERE e.occurred_at<watch_tower.retention_cutoff(t.retention)
+           ORDER BY e.occurred_at LIMIT 5000 FOR UPDATE OF e SKIP LOCKED
+         ), removed AS (
+           DELETE FROM watch_tower.ingest_event e USING expired x
+           WHERE (e.tableoid,e.ctid)=(x.tableoid,x.ctid)
+           RETURNING e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at
+         )
+         DELETE FROM watch_tower.ingest_event_key k USING removed e
+         WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key,k.occurred_at)=
+               (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at)", &[],
     ).await?;
-    client
-        .execute(
-            "DELETE FROM watch_tower.ingest_event_key k
-         USING watch_tower.ingest_type t
-         WHERE (k.domain_id,k.kind,k.schema_version)=(t.domain_id,t.kind,t.schema_version)
-           AND k.occurred_at<now()-t.retention",
-            &[],
-        )
-        .await?;
     Ok(())
 }

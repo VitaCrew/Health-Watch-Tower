@@ -310,6 +310,31 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     let advisory: Value = serde_json::from_slice(&advisory.payload)?;
     assert_eq!(advisory["stream_seq"], disabled_sequence);
     assert_eq!(advisory["deliveries"], 1);
+    let response = crate::store::list_followup_delivery_alerts(&pool).await?;
+    let alerts = response["processing_alerts"].as_array().context("operator processing alerts")?;
+    assert_eq!(alerts.len(),4);
+    for (sequence, reason) in [
+        (conflict_sequence,"event_replay_conflict"),
+        (malformed_sequence,"event_message_invalid"),
+        (permanent_sequence,"event_storage_failed"),
+        (disabled_sequence,"event_type_unavailable"),
+    ] {
+        let mut matching = alerts.iter().filter(|alert| alert["stream_sequence"]==sequence);
+        let alert = matching.next().context("terminal event must be listed")?;
+        assert!(matching.next().is_none());
+        assert_eq!(alert["stage"],"event_storage");
+        assert_eq!(alert["status"],"failed");
+        assert_eq!(alert["attempts"],1);
+        assert_eq!(alert["last_error_code"],reason);
+        if sequence == malformed_sequence {
+            assert!(alert["subject_id"].is_null());
+        } else {
+            assert_eq!(alert["subject_id"],subject);
+        }
+    }
+    assert!(!alerts.iter().any(|alert| alert["stream_sequence"]==transient_sequence));
+    assert!(response["rule_processing_alerts"].as_array().context("rule alerts")?.is_empty());
+
     assert!(!db.query_one(
         "SELECT EXISTS(SELECT FROM watch_tower.ingest_event
            WHERE subject_id=$1 AND event_key='disabled-after-queue')",
@@ -411,6 +436,44 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
             '{\"authority\":\"registered_source\"}')",
         &[&subject],
     ).await?.get::<_,bool>(0));
+
+    // The original request is valid again, while a newer actual owns the plan.
+    let plan_kind = registration["event_plan_record_type"].as_str().context("event plan type")?;
+    let old = occurred_at - chrono::Duration::hours(2);
+    let plan = write_plan(&pool,&subject,"fixture",&json!({
+        "domain_id":subject,"record_type":plan_kind,"operation":"create_plan",
+        "request_key":"retained-replay-plan","planned_at":old,"payload":{}
+    }),&Default::default()).await?;
+    let plan_id = plan["id"].as_str().context("event plan ID")?;
+    let original = Event {
+        subject_id:subject.clone(),domain_id:subject.clone(),kind:kind.into(),schema_version:version.try_into()?,
+        source_id:device.into(),event_key:"retained-replay".into(),occurred_at:old,
+        payload:json!({"minutes":30}),plan_id:Some(plan_id.into()),
+    };
+    crate::jetstream::persist(&pool,&original).await?;
+    db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1",&[&subject]).await?;
+    let replacement = Event { event_key:"retained-replacement".into(), occurred_at, ..original.clone() };
+    crate::jetstream::persist(&pool,&replacement).await?;
+    db.execute("UPDATE watch_tower.ingest_type SET retention='1 day' WHERE domain_id=$1",&[&subject]).await?;
+    let queued = write_mcp_event(&pool,&subject,&serde_json::to_value(&original)?).await?;
+    assert_eq!(queued["status"],"queued");
+    let replay_sequence = stream.info().await?.state.last_sequence;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while consumer.info().await?.ack_floor.stream_sequence < replay_sequence {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok::<(), anyhow::Error>(())
+    }).await??;
+    assert!(db.query_one(
+        "SELECT c.actual_event_key='retained-replacement'
+         AND (SELECT count(*) FROM watch_tower.ingest_event
+               WHERE subject_id=$1 AND event_key='retained-replay')=1
+         AND NOT EXISTS (SELECT FROM watch_tower.ingest_event_failure WHERE stream_sequence=$3)
+         FROM watch_tower.timetable_plan_completion c
+         WHERE (c.subject_id,c.domain_id,c.plan_id)=($1,$1,$2)",
+        &[&subject,&plan_id,&i64::try_from(replay_sequence)?],
+    ).await?.get::<_,bool>(0));
+
     server.abort();
     Ok(())
 }

@@ -274,7 +274,7 @@ pub async fn submit_record_followup(
            ON (t.id,t.domain_id)=(r.record_type,r.domain_id)
           WHERE (r.subject_id,r.domain_id,r.id,r.revision)=($1,$2,$3,$4)
             AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
-            AND watch_tower.record_retention_allows(r.occurred_at,t.retention) FOR SHARE OF r",
+            AND watch_tower.retention_allows(r.occurred_at,t.retention) FOR SHARE OF r",
         &[&subject,&domain,&request.record_id,&request.record_revision],
     ).await?.is_some();
     anyhow::ensure!(active, "current record revision is unavailable");
@@ -621,7 +621,7 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
              WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes')
                  OR (status='claimed' AND lease_until<=now())
              ORDER BY created_at,id LIMIT 201
-         ), processing AS (
+         ), rule_processing AS (
             SELECT created_at, 'evaluation' AS stage, queue_id::text AS work_key, to_jsonb(e) AS details
               FROM evaluation e
             UNION ALL
@@ -641,6 +641,17 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
               JOIN watch_tower.rule_decision_result d USING(decision_id)
              WHERE w.status='failed' OR (w.status IN ('waiting','retry')
                    AND d.evaluated_at<now()-interval '5 minutes')
+         ), bounded_rules AS (
+            SELECT * FROM rule_processing ORDER BY created_at,stage,work_key,details LIMIT 201
+         ), processing AS (
+            SELECT * FROM bounded_rules
+            UNION ALL
+            SELECT f.failed_at,'event_storage',f.stream_sequence::text,
+                   jsonb_build_object('subject_id',f.subject_id,'domain_id',f.domain_id,'kind',f.kind,
+                       'stream_sequence',f.stream_sequence,'published_at',f.published_at,
+                       'status','failed','attempts',f.attempts,'last_error_code',f.reason_code,
+                       'sqlstate',f.sqlstate,'created_at',f.failed_at)
+              FROM watch_tower.ingest_event_failure f
          ), bounded AS (
             SELECT * FROM processing ORDER BY created_at,stage,work_key,details LIMIT 201
          )
@@ -649,6 +660,10 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
                 (SELECT count(*)>200 FROM evaluation),
                 coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
                        ORDER BY created_at,stage,work_key,details)
+                 FROM (SELECT * FROM bounded_rules ORDER BY created_at,stage,work_key,details LIMIT 200) work),'[]'),
+                (SELECT count(*)>200 FROM bounded_rules),
+                coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
+                           ORDER BY created_at,stage,work_key,details)
                  FROM (SELECT * FROM bounded ORDER BY created_at,stage,work_key,details LIMIT 200) work),'[]'),
                 (SELECT count(*)>200 FROM bounded)",
         &[],
@@ -656,7 +671,8 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
     Ok(serde_json::json!({
         "alerts":alerts,"truncated":alerts.len()==200,
         "rule_evaluation_alerts":row.get::<_,Value>(0),"rule_evaluations_truncated":row.get::<_,bool>(1),
-        "rule_processing_alerts":row.get::<_,Value>(2),"rule_processing_truncated":row.get::<_,bool>(3)
+        "rule_processing_alerts":row.get::<_,Value>(2),"rule_processing_truncated":row.get::<_,bool>(3),
+        "processing_alerts":row.get::<_,Value>(4),"processing_truncated":row.get::<_,bool>(5)
     }))
 }
 

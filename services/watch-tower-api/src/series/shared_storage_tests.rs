@@ -182,6 +182,14 @@ async fn shared_series_policy_uses_the_same_boundary_for_reads_and_deletion() ->
          FROM unnest(ARRAY['counter','sibling']) AS sources(source_id)",
         &[&subject,&domain,&kind],
     ).await?;
+    let clock = db.query_one(
+        "WITH fixture AS (SELECT timestamptz '2026-01-01 12:00:00+00' AS reference)
+         SELECT watch_tower.ingestion_time_allows(reference-interval '1 hour',reference+interval '5 minutes',interval '1 hour',reference)
+            AND NOT watch_tower.ingestion_time_allows(reference-interval '1 hour 1 microsecond',reference,interval '1 hour',reference)
+            AND NOT watch_tower.ingestion_time_allows(reference,reference+interval '5 minutes 1 microsecond',interval '1 hour',reference)
+         FROM fixture", &[],
+    ).await?;
+    assert!(clock.get::<_,bool>(0));
     let authority = json!({"authority":"registered_source"});
     let tx = db.transaction().await?;
     tx.query_one(

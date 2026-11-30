@@ -16,10 +16,6 @@ CREATE INDEX series_sample_parent_record ON watch_tower.series_sample(subject_id
 CREATE INDEX series_batch_parent_record ON watch_tower.series_batch(subject_id,domain_id,parent_record_id)
     WHERE parent_record_id IS NOT NULL;
 
--- A sample at the cutoff remains readable until it is strictly older.
-CREATE FUNCTION watch_tower.series_retention_cutoff(interval,timestamptz DEFAULT now())
-RETURNS timestamptz LANGUAGE sql STABLE STRICT AS $$ SELECT $2-$1 $$;
-
 CREATE OR REPLACE FUNCTION watch_tower.series_source_access_allowed(p_subject text, p_domain text, p_kind text, p_source text, p_provenance jsonb) RETURNS boolean
     LANGUAGE plpgsql STABLE
     AS $$
@@ -136,7 +132,7 @@ BEGIN
     END IF;
     IF EXISTS (
         SELECT FROM jsonb_to_recordset(p_samples) AS s(occurred_at timestamptz)
-        WHERE s.occurred_at<watch_tower.series_retention_cutoff(profile.retention) OR s.occurred_at>now()+interval '5 minutes'
+        WHERE NOT watch_tower.ingestion_time_allows(s.occurred_at,s.occurred_at,profile.retention)
     ) THEN
         RAISE check_violation USING MESSAGE='sample timestamps are outside the ingestion window';
     END IF;
@@ -181,7 +177,7 @@ $$;
 CREATE OR REPLACE VIEW watch_tower.series_read AS
 SELECT s.subject_id,s.domain_id,s.kind,s.source_id,s.occurred_at,s.sample_key,s.value,s.provenance,s.parent_record_id
 FROM watch_tower.series_sample s JOIN watch_tower.series_profile p USING(domain_id,kind)
-WHERE s.occurred_at >= watch_tower.series_retention_cutoff(p.retention)
+WHERE s.occurred_at >= watch_tower.retention_cutoff(p.retention)
   AND (s.parent_record_id IS NULL OR EXISTS (
       SELECT FROM watch_tower.retained_record r
       WHERE (r.subject_id,r.domain_id,r.id)=(s.subject_id,s.domain_id,s.parent_record_id)

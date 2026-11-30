@@ -166,7 +166,7 @@ pub async fn ingest(
     let latest = samples.last().map(|sample| sample.occurred_at);
     let profile = tx
         .query_opt(
-            "SELECT coalesce($3>=watch_tower.series_retention_cutoff(retention) AND $4<=now()+interval '5 minutes',true),sample_schema,write_adapter,requires_record
+            "SELECT coalesce(watch_tower.ingestion_time_allows($3,$4,retention),true),sample_schema,write_adapter,requires_record
          FROM watch_tower.series_profile WHERE domain_id=$1 AND kind=$2",
             &[&domain, &kind, &earliest, &latest],
         )

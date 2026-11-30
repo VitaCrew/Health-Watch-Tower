@@ -31,7 +31,7 @@ pub async fn project_pending(pool: &Pool) -> Result<()> {
              LEFT JOIN watch_tower.rule_result_delivery work
                ON (work.decision_id,work.consumer_id)=(d.decision_id,c.id)
              WHERE d.status<>'redacted' AND input.deleted_at IS NULL AND input.erasure_requested_at IS NULL
-               AND watch_tower.record_retention_allows(input.occurred_at,t.retention)
+               AND watch_tower.retention_allows(input.occurred_at,t.retention)
                AND NOT (d.decision_id=ANY($1))
                AND (work.decision_id IS NULL OR work.status='waiting'
                     OR (work.status='retry' AND work.available_at<=now()))

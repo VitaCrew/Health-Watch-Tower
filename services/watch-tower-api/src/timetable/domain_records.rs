@@ -103,13 +103,21 @@ pub(crate) async fn write(
             .context("record is unavailable or its revision has changed")?,
         )
     };
+    let time = if deleted {
+        None
+    } else {
+        let time: DateTime<Utc> = field(args, "occurred_at")?.parse()?;
+        Some(DateTime::from_timestamp_micros(time.timestamp_micros())
+            .context("record timestamp is not representable in PostgreSQL")?)
+    };
     let registry = tx
         .query_opt(
-            "SELECT quantity_field,record_schema,extract(epoch from retention)::bigint,
+            "SELECT quantity_field,record_schema,
+                coalesce(watch_tower.ingestion_time_allows($3,$3,retention),true),
                 write_adapter='external',record_write_policy,record_change_policy,confirm_once_per_plan,item_schema,
                 payload_normalizer::oid
            FROM watch_tower.timetable_record_type WHERE (id,domain_id)=($1,$2) FOR SHARE",
-            &[&kind, &domain],
+            &[&kind, &domain, &time],
         )
         .await?
         .context("unknown record type for this domain")?;
@@ -142,19 +150,10 @@ pub(crate) async fn write(
     for plan_id in plan_ids {
         super::domain_plans::lock_for_account(&tx, subject, domain, plan_id, bindings).await?;
     }
-    let time = if deleted {
-        None
-    } else {
-        let time: DateTime<Utc> = field(args, "occurred_at")?.parse()?;
-        let now = Utc::now();
-        let retention = chrono::Duration::seconds(registry.get(2));
-        ensure!(
-            time >= now - retention && time <= now + chrono::Duration::minutes(5),
-            "record timestamp is outside the registered retention window"
-        );
-        Some(DateTime::from_timestamp_micros(time.timestamp_micros())
-            .context("record timestamp is not representable in PostgreSQL")?)
-    };
+    ensure!(
+        registry.get::<_, bool>(2),
+        "record timestamp is outside the registered retention window"
+    );
     let schema: Value = registry.get::<_,Option<Value>>(1)
         .context("record type has no registered JSON Schema")?;
     let interval_field = |name: &str| -> Result<Option<DateTime<Utc>>> {
@@ -549,7 +548,7 @@ pub async fn purge_expired(pool: &Pool) -> Result<u64> {
         "WITH expired AS (
             SELECT p.ctid FROM watch_tower.timetable_plan p
             JOIN watch_tower.timetable_record_type t ON (t.id,t.domain_id)=(p.record_type,p.domain_id)
-            WHERE p.planned_at<now()-t.retention
+            WHERE p.planned_at<watch_tower.retention_cutoff(t.retention)
               AND NOT EXISTS (SELECT FROM watch_tower.record r WHERE (r.subject_id,r.domain_id,r.timetable_plan_id)=(p.subject_id,p.domain_id,p.id))
               AND NOT EXISTS (SELECT FROM watch_tower.timetable_plan_event_actual e WHERE (e.subject_id,e.domain_id,e.plan_id)=(p.subject_id,p.domain_id,p.id))
               AND NOT EXISTS (SELECT FROM watch_tower.timetable_plan_item_actual i WHERE (i.subject_id,i.domain_id,i.plan_id)=(p.subject_id,p.domain_id,p.id))

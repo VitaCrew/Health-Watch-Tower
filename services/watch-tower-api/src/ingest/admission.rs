@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use ring::digest;
 use serde_json::Value;
 
 use crate::jetstream::Event;
@@ -8,41 +8,89 @@ pub(crate) enum Rejection {
     Timestamp,
     Payload,
     Plan(String),
+    Replay,
     Internal(anyhow::Error),
 }
 
+#[derive(Debug)]
+pub(crate) struct RejectedEvent {
+    pub(crate) code: &'static str,
+    message: String,
+}
+
+impl std::fmt::Display for RejectedEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RejectedEvent {}
+
 impl Rejection {
     pub(crate) fn into_error(self, payload_message: &str) -> anyhow::Error {
-        match self {
-            Self::UnknownType => anyhow::anyhow!("unknown or disabled event type version"),
-            Self::Timestamp => anyhow::anyhow!("event timestamp is outside the registered window"),
-            Self::Payload => anyhow::anyhow!("{payload_message}"),
-            Self::Plan(message) => anyhow::anyhow!("{message}"),
-            Self::Internal(error) => error,
-        }
+        let (code, message) = match self {
+            Self::UnknownType => ("event_type_unavailable", "unknown or disabled event type version"),
+            Self::Timestamp => ("event_timestamp_outside_window", "event timestamp is outside the registered window"),
+            Self::Payload => ("event_payload_invalid", payload_message),
+            Self::Replay => ("event_replay_conflict", "event key was replayed with different timestamp, schema, payload, or plan"),
+            Self::Plan(message) => return RejectedEvent { code: "event_plan_rejected", message }.into(),
+            Self::Internal(error) => return error,
+        };
+        RejectedEvent { code, message: message.to_owned() }.into()
     }
+}
+
+pub(crate) fn payload_hash(event: &Event) -> Result<digest::Digest, serde_json::Error> {
+    Ok(digest::digest(&digest::SHA256, &serde_json::to_vec(&event.payload)?))
+}
+
+pub(crate) async fn receipt_matches(
+    client: &impl tokio_postgres::GenericClient,
+    event: &Event,
+    payload_hash: &[u8],
+) -> Result<Option<bool>, tokio_postgres::Error> {
+    Ok(client.query_opt(
+        "SELECT schema_version=$6 AND occurred_at=$7 AND payload_hash=$8
+                AND requested_plan_id IS NOT DISTINCT FROM $9
+         FROM watch_tower.ingest_event_key
+         WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
+          &event.schema_version,&event.occurred_at,&payload_hash,&event.plan_id],
+    ).await?.map(|row| row.get(0)))
 }
 
 pub(crate) async fn validate(
     client: &impl tokio_postgres::GenericClient,
     event: &Event,
 ) -> Result<Option<String>, Rejection> {
+    validate_contract(client, event).await?;
+    if event.plan_id.is_some() {
+        let hash = payload_hash(event).map_err(|error| Rejection::Internal(error.into()))?;
+        match receipt_matches(client, event, hash.as_ref()).await
+            .map_err(|error| Rejection::Internal(error.into()))?
+        {
+            Some(true) => return Ok(None),
+            Some(false) => return Err(Rejection::Replay),
+            None => {}
+        }
+    }
+    validate_plan(client, event).await
+}
+
+pub(crate) async fn validate_contract(
+    client: &impl tokio_postgres::GenericClient,
+    event: &Event,
+) -> Result<(), Rejection> {
     let profile = client
         .query_opt(
-            "SELECT schema,extract(epoch from retention)::bigint FROM watch_tower.ingest_type
+            "SELECT schema,watch_tower.ingestion_time_allows($4,$4,retention) FROM watch_tower.ingest_type
              WHERE (domain_id,kind,schema_version)=($1,$2,$3) AND enabled",
-            &[&event.domain_id, &event.kind, &event.schema_version],
+            &[&event.domain_id, &event.kind, &event.schema_version, &event.occurred_at],
         )
         .await
         .map_err(|error| Rejection::Internal(error.into()))?
         .ok_or(Rejection::UnknownType)?;
-    let retention = Duration::seconds(profile.get(1));
-    let occurred_at = event.occurred_at;
-    let now = Utc::now();
-    if occurred_at.timestamp_subsec_nanos() % 1000 != 0
-        || occurred_at < now - retention
-        || occurred_at > now + Duration::minutes(5)
-    {
+    if event.occurred_at.timestamp_subsec_nanos() % 1000 != 0 || !profile.get::<_, bool>(1) {
         return Err(Rejection::Timestamp);
     }
     let schema: Value = profile.get(0);
@@ -51,6 +99,13 @@ pub(crate) async fn validate(
     if !validator.is_valid(&event.payload) {
         return Err(Rejection::Payload);
     }
+    Ok(())
+}
+
+pub(crate) async fn validate_plan(
+    client: &impl tokio_postgres::GenericClient,
+    event: &Event,
+) -> Result<Option<String>, Rejection> {
     if let Some(plan_id) = event.plan_id.as_deref() {
         let record_type = super::validate_event_plan(client, event, plan_id)
             .await

@@ -66,7 +66,7 @@ Then send events with that source token. The event body has no subject or source
 }
 ```
 
-`POST /ingest/v1/events` validates source authorization, type, schema and timestamp, then returns `202` only after JetStream confirms the message is durably admitted. The JetStream consumer commits the event to TimescaleDB and acknowledges it afterward. Delivery is at least once; the database key makes retries idempotent, and a reused key with different content is rejected. The local Compose NATS service is single-node, so its persistent volume protects against process restarts but does not provide node-loss replication.
+`POST /ingest/v1/events` validates source authorization, type, schema and timestamp, then returns `202` only after JetStream confirms the message is durably admitted. The JetStream consumer commits the event to TimescaleDB and acknowledges it afterward. Delivery is at least once; the receipt compares the original schema version, timestamp, payload and requested plan. Replaying an identical event leaves the current Timetable completion unchanged. Event storage failures that terminate delivery appear under `processing_alerts` in the operator's `get_followup_delivery_alerts` tool. The local Compose NATS service is single-node, so its persistent volume protects against process restarts but does not provide node-loss replication.
 
 Register the temperature type before allowing a sensor source to send it:
 

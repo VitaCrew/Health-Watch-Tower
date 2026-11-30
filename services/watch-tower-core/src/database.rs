@@ -33,6 +33,8 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
                     AND to_regprocedure('watch_tower.validate_event_plan_actual(text,text,text,text,text,text,timestamp with time zone)') IS NOT NULL
                     AND to_regclass('watch_tower.timetable_plan_completion') IS NOT NULL
                     AND to_regprocedure('watch_tower.release_expired_plan_actuals(text,text,text)') IS NOT NULL
+                    AND to_regprocedure('watch_tower.ingestion_time_allows(timestamp with time zone,timestamp with time zone,interval,timestamp with time zone)') IS NOT NULL
+                    AND to_regclass('watch_tower.ingest_event_failure') IS NOT NULL
                     AND to_regclass('watch_tower.retained_record') IS NOT NULL
                     AND to_regprocedure('watch_tower.lock_retained_series_parent(text,text,text)') IS NOT NULL
                     AND EXISTS (SELECT FROM pg_attribute
@@ -88,7 +90,7 @@ pub async fn purge_expired_series(db: &impl GenericClient) -> Result<()> {
         "WITH expired AS (
            SELECT s.tableoid,s.ctid FROM watch_tower.series_sample s
            JOIN watch_tower.series_profile p USING(domain_id,kind)
-           WHERE s.occurred_at<watch_tower.series_retention_cutoff(p.retention)
+           WHERE s.occurred_at<watch_tower.retention_cutoff(p.retention)
            ORDER BY s.occurred_at LIMIT 2000 FOR UPDATE OF s SKIP LOCKED
          ) DELETE FROM watch_tower.series_sample s USING expired e WHERE (s.tableoid,s.ctid)=(e.tableoid,e.ctid)",
         &[],
@@ -96,7 +98,7 @@ pub async fn purge_expired_series(db: &impl GenericClient) -> Result<()> {
     db.execute(
         "WITH expired AS (
            SELECT b.ctid FROM watch_tower.series_batch b JOIN watch_tower.series_profile p USING(domain_id,kind)
-           WHERE b.recorded_at<watch_tower.series_retention_cutoff(p.retention)-interval '5 minutes'
+           WHERE b.recorded_at<watch_tower.retention_cutoff(p.retention)-interval '5 minutes'
            ORDER BY b.recorded_at LIMIT 2000 FOR UPDATE OF b SKIP LOCKED
          ) DELETE FROM watch_tower.series_batch b USING expired e WHERE b.ctid=e.ctid",
         &[],

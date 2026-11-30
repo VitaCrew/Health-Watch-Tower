@@ -169,9 +169,20 @@ CREATE FUNCTION watch_tower.followup_cancellation_pending(
            (p_acknowledged IS NULL OR coalesce(p_outcome='compensation_required',false));
 $$;
 
-CREATE FUNCTION watch_tower.record_retention_allows(p_occurred timestamptz, p_retention interval)
+-- All data types use the same database clock and inclusive retention cutoff.
+CREATE FUNCTION watch_tower.retention_cutoff(p_retention interval, p_reference timestamptz DEFAULT now())
+RETURNS timestamptz LANGUAGE sql STABLE STRICT AS $$ SELECT p_reference-p_retention $$;
+
+CREATE FUNCTION watch_tower.retention_allows(p_occurred timestamptz, p_retention interval, p_reference timestamptz DEFAULT now())
 RETURNS boolean LANGUAGE sql STABLE STRICT AS $$
-    SELECT p_occurred>=now()-p_retention;
+    SELECT p_occurred>=watch_tower.retention_cutoff(p_retention,p_reference);
+$$;
+
+CREATE FUNCTION watch_tower.ingestion_time_allows(
+    p_first timestamptz, p_last timestamptz, p_retention interval, p_reference timestamptz DEFAULT now()
+) RETURNS boolean LANGUAGE sql STABLE STRICT AS $$
+    SELECT watch_tower.retention_allows(p_first,p_retention,p_reference)
+           AND p_last<=p_reference+interval '5 minutes';
 $$;
 
 CREATE FUNCTION watch_tower.record_overlap_candidate(
@@ -179,7 +190,7 @@ CREATE FUNCTION watch_tower.record_overlap_candidate(
 ) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT a.id<>b.id AND (a.subject_id,a.domain_id,a.record_type)=(b.subject_id,b.domain_id,b.record_type)
        AND p_deduplicate AND a.source_record_id IS NOT NULL AND b.source_record_id IS NOT NULL
-       AND (NOT p_enforce_retention OR watch_tower.record_retention_allows(
+       AND (NOT p_enforce_retention OR watch_tower.retention_allows(
            least(a.occurred_at,b.occurred_at),p_retention))
        AND (a.started_at,a.ended_at) IS DISTINCT FROM (b.started_at,b.ended_at)
        AND a.started_at<b.ended_at AND b.started_at<a.ended_at;
@@ -1331,7 +1342,7 @@ CREATE FUNCTION watch_tower.lock_expired_record_candidates(p_limit integer) RETU
     SELECT r.subject_id,r.domain_id,r.id
     FROM watch_tower.record r JOIN watch_tower.timetable_record_type t
       ON (t.id,t.domain_id)=(r.record_type,r.domain_id)
-    WHERE NOT watch_tower.record_retention_allows(r.occurred_at,t.retention)
+    WHERE NOT watch_tower.retention_allows(r.occurred_at,t.retention)
       AND r.erasure_requested_at IS NULL
       AND watch_tower.record_allows_local_disposal(r,t.disposal_policy,false)
       AND NOT watch_tower.record_has_retention_hold(r.subject_id,r.domain_id,r.id)
@@ -1805,7 +1816,7 @@ CREATE FUNCTION watch_tower.record_followup_invalid_reason(p_subject text, p_dom
     SELECT CASE
         WHEN s.lifecycle_state IS DISTINCT FROM 'active' OR r.id IS NULL
           OR r.deleted_at IS NOT NULL OR r.erasure_requested_at IS NOT NULL
-          OR NOT watch_tower.record_retention_allows(r.occurred_at,t.retention) THEN 'record_erased'
+          OR NOT watch_tower.retention_allows(r.occurred_at,t.retention) THEN 'record_erased'
         WHEN NOT watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,r.payload) THEN 'consent_revoked'
         WHEN r.revision<>p_revision THEN 'record_corrected'
     END
@@ -2133,7 +2144,7 @@ CREATE FUNCTION watch_tower.state_followup_invalid_reason(p_key text) RETURNS te
         JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
         WHERE (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key)=
               (f.subject_id,f.domain_id,f.kind,f.source_id,f.input_key)
-          AND e.occurred_at>=now()-t.retention
+          AND e.occurred_at>=watch_tower.retention_cutoff(t.retention)
       ) THEN 'record_erased'
     END
     FROM watch_tower.state_rule_followup f
@@ -2400,7 +2411,7 @@ CREATE FUNCTION watch_tower.timeline_records(p_subject text, p_domain text, p_st
            AND (p_exclude_type IS NULL OR r.record_type<>p_exclude_type)
            AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
            AND r.occurred_at>=p_start AND r.occurred_at<p_end
-           AND (NOT p_enforce_retention OR watch_tower.record_retention_allows(r.occurred_at,t.retention))
+           AND (NOT p_enforce_retention OR watch_tower.retention_allows(r.occurred_at,t.retention))
     ), current_reviews AS MATERIALIZED (
         SELECT DISTINCT ON (least(a.id,b.id),greatest(a.id,b.id)) v.*
           FROM watch_tower.record_overlap_review v
@@ -2414,7 +2425,7 @@ CREATE FUNCTION watch_tower.timeline_records(p_subject text, p_domain text, p_st
            AND a.erasure_requested_at IS NULL AND b.erasure_requested_at IS NULL
            AND (EXISTS(SELECT FROM eligible e WHERE e.id=a.id)
                 OR EXISTS(SELECT FROM eligible e WHERE e.id=b.id))
-           AND (NOT p_enforce_retention OR watch_tower.record_retention_allows(least(a.occurred_at,b.occurred_at),t.retention))
+           AND (NOT p_enforce_retention OR watch_tower.retention_allows(least(a.occurred_at,b.occurred_at),t.retention))
          ORDER BY least(a.id,b.id),greatest(a.id,b.id),v.review_id DESC
     ), source_groups AS (
         SELECT identity_key,array_agg(source ORDER BY source,source_record_id,id) AS sources,
@@ -2649,7 +2660,7 @@ BEGIN
     END IF;
     IF EXISTS (
         SELECT FROM jsonb_to_recordset(p_samples) AS s(occurred_at timestamptz)
-        WHERE s.occurred_at<now()-profile.retention OR s.occurred_at>now()+interval '5 minutes'
+        WHERE NOT watch_tower.ingestion_time_allows(s.occurred_at,s.occurred_at,profile.retention)
     ) THEN
         RAISE check_violation USING MESSAGE='sample timestamps are outside the ingestion window';
     END IF;
@@ -3000,9 +3011,25 @@ CREATE TABLE watch_tower.ingest_event_key (
     event_key text NOT NULL,
     schema_version integer NOT NULL,
     occurred_at timestamp with time zone NOT NULL,
-    payload_hash bytea NOT NULL
+    payload_hash bytea NOT NULL,
+    requested_plan_id text
 );
 
+CREATE TABLE watch_tower.ingest_event_failure (
+    stream_sequence bigint NOT NULL,
+    published_at timestamptz NOT NULL,
+    subject_id text,
+    domain_id text,
+    kind text,
+    reason_code text NOT NULL,
+    sqlstate text,
+    attempts bigint NOT NULL,
+    failed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (stream_sequence,published_at)
+);
+
+CREATE INDEX ingest_event_failure_time ON watch_tower.ingest_event_failure(failed_at);
+CREATE INDEX ingest_event_failure_subject ON watch_tower.ingest_event_failure(subject_id);
 
 --
 -- Name: ingest_source; Type: TABLE; Schema: watch_tower; Owner: -
@@ -4102,7 +4129,7 @@ CROSS JOIN LATERAL (
       ON (r.subject_id,r.domain_id,r.id)=(i.subject_id,i.domain_id,i.record_id)
     WHERE (link.subject_id,link.domain_id,link.plan_id,link.plan_revision)=
           (p.subject_id,p.domain_id,p.id,p.revision)
-      AND r.occurred_at>=now()-t.retention
+      AND r.occurred_at>=watch_tower.retention_cutoff(t.retention)
       AND watch_tower.plan_item_matches(p,ROW(r.*)::watch_tower.record,i,t.plan_item_policy,link.target_position)
 ) evidence
 WHERE p.deleted_at IS NULL AND t.plan_item_policy IS NOT NULL;
@@ -4112,12 +4139,12 @@ CREATE VIEW watch_tower.retained_record AS
 SELECT r.* FROM watch_tower.readable_record r
 JOIN watch_tower.subject subject ON subject.id=r.subject_id AND subject.lifecycle_state='active'
 JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
-WHERE watch_tower.record_retention_allows(r.occurred_at,t.retention);
+WHERE watch_tower.retention_allows(r.occurred_at,t.retention);
 
 CREATE VIEW watch_tower.retained_ingest_event AS
 SELECT e.* FROM watch_tower.ingest_event e
 JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
-WHERE e.occurred_at>=now()-t.retention;
+WHERE e.occurred_at>=watch_tower.retention_cutoff(t.retention);
 
 CREATE VIEW watch_tower.timetable_plan_completion AS
 SELECT p.subject_id,p.domain_id,p.id AS plan_id,
@@ -4146,7 +4173,7 @@ LEFT JOIN watch_tower.retained_ingest_event event
      (link.subject_id,link.domain_id,link.kind,link.source_id,link.event_key,link.occurred_at)
 LEFT JOIN watch_tower.timetable_plan_item_progress items
   ON (items.subject_id,items.domain_id,items.plan_id,items.revision)=(p.subject_id,p.domain_id,p.id,p.revision)
-WHERE p.deleted_at IS NULL AND p.planned_at>=now()-t.retention;
+WHERE p.deleted_at IS NULL AND p.planned_at>=watch_tower.retention_cutoff(t.retention);
 
 --
 -- Name: timetable_plan_revision; Type: TABLE; Schema: watch_tower; Owner: -
@@ -4919,6 +4946,10 @@ ALTER TABLE ONLY watch_tower.subject_erasure_schema
 
 ALTER TABLE ONLY watch_tower.subject
     ADD CONSTRAINT subject_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY watch_tower.ingest_event_failure
+    ADD CONSTRAINT ingest_event_failure_subject_fkey
+    FOREIGN KEY (subject_id) REFERENCES watch_tower.subject(id) ON DELETE CASCADE;
 
 
 --

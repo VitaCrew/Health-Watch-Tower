@@ -395,7 +395,8 @@ async fn expired_plan_event_releases_registration_slot_before_cleanup() -> Resul
         subject_id:subject.into(),domain_id:domain.into(),kind:kind.into(),schema_version:version,
         source_id:"fixture".into(),event_key:key.into(),occurred_at:at,payload:json!({}),plan_id:Some(id.into()),
     };
-    crate::jetstream::persist(&pool,&event("old",old)).await?;
+    let original = event("old",old);
+    crate::jetstream::persist(&pool,&original).await?;
     let db = pool.get().await?;
     db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1",&[&domain]).await?;
     let state = db.query_one("SELECT state FROM watch_tower.timetable_plan_completion WHERE plan_id=$1",&[&id]).await?;
@@ -411,6 +412,20 @@ async fn expired_plan_event_releases_registration_slot_before_cleanup() -> Resul
     assert_eq!(crate::ingest::validate_event_plan(&**db,winner,id).await?,plan_kind);
     crate::jetstream::persist(&pool,winner).await?;
     assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.ingest_event WHERE domain_id=$1",&[&domain]).await?.get::<_,i64>(0),2);
+    db.execute("UPDATE watch_tower.ingest_type SET retention='1 day' WHERE domain_id=$1",&[&domain]).await?;
+    assert!(crate::ingest::admission::validate(&**db,&original).await.is_ok());
+    crate::jetstream::persist(&pool,&original).await?;
+    let mut changed = original.clone();
+    changed.plan_id = None;
+    assert!(crate::jetstream::persist(&pool,&changed).await.is_err());
+    assert!(db.query_one(
+        "SELECT count(*)=2 AND count(*) FILTER (WHERE event_key='old')=1
+         FROM watch_tower.ingest_event WHERE domain_id=$1",&[&domain],
+    ).await?.get::<_,bool>(0));
+    assert_eq!(db.query_one(
+        "SELECT actual_event_key FROM watch_tower.timetable_plan_completion WHERE plan_id=$1",&[&id],
+    ).await?.get::<_,&str>(0),winner.event_key);
+    db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1",&[&domain]).await?;
     crate::jetstream::purge_expired(&pool).await?;
     assert_eq!(db.query_one("SELECT state,actual_event_key FROM watch_tower.timetable_plan_completion WHERE plan_id=$1",&[&id]).await?.get::<_,&str>(1),winner.event_key);
     Ok(())
