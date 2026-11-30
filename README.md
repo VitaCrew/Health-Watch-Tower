@@ -11,7 +11,7 @@
 [![GitHub Pages](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment/badge.svg?branch=gh-pages)](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-💡 [Get Started](#-quick-start)&ensp;•&ensp;📋 [Data Catalog](gitbook/data-catalog.md)&ensp;•&ensp;📚 [Documentation](#documentation)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;💬 [Issues](https://github.com/VitaCrew/Super-Tower/issues)
+💡 [Get Started](#-quick-start)&ensp;•&ensp;📚 [Documentation](#documentation)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;💬 [Issues](https://github.com/VitaCrew/Super-Tower/issues)
 
 </div>
 
@@ -108,7 +108,7 @@ Use the [local startup guide](docs/runtime.md#local-startup) to configure `.env`
 
 ## Documentation
 
-- [How it works](gitbook/README.md) and [data catalog](gitbook/data-catalog.md)
+- [How it works](gitbook/README.md)
 - [Runtime, deployment, and test commands](docs/runtime.md)
 - [Event ingestion, source credentials, and retention](docs/generic-event-ingestion.md)
 - [CEL state machines](docs/generic-state-machines.md) and [Timetable terminology](GLOSSARY.md)
