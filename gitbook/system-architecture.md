@@ -2,7 +2,9 @@
 
 [**Open the interactive architecture**](https://vitacrew.github.io/Health-Watch-Tower/)
 
-<figure><img src="assets/system-architecture.png" width="100%" alt="Health Watch Tower architecture with layers for clients, identity and policy, ingestion, planning, and storage"></figure>
+```watch-tower-architecture
+https://vitacrew.github.io/Health-Watch-Tower/
+```
 
 The explorer shows the development architecture. Select a layer to open its detailed diagram.
 
