@@ -334,10 +334,8 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         headers.insert("Authorization", format!("Bearer {token}").parse().unwrap());
         headers
     };
-    let (_, Json(binding)) = mqtt_http::bind(State(bridge.clone()), bearer(token))
-        .await.map_err(|(_, message)| anyhow::anyhow!(message))?;
-    let topic = binding["event_topic"].as_str().context("MQTT event topic")?;
-    let credential = mqtt_http::test_bearer(bridge_token, topic);
+    let topic = mqtt_http::fixture_topic(&pool, token, "event").await?;
+    let credential = mqtt_http::test_bearer(bridge_token, &topic);
     let event_body = |minutes: Value| serde_json::from_value(json!({
         "kind":kind,"event_key":"scoped-mqtt","schema_version":version,
         "occurred_at":occurred_at,"payload":{"minutes":minutes}

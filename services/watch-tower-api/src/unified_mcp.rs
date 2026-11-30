@@ -746,7 +746,7 @@ fn followup_service_tools() -> Vec<Value> {
         }),
         json!({
             "name":"get_followup_delivery_alerts",
-            "description":"List pending, overdue, stalled, or superseded follow-up Workflows and rule evaluations that failed, remained pending too long, or lost their worker lease. Record corrections, erasure requests, and changed rule versions may require stopping stale work and reporting cancellation or compensation.",
+            "description":"List pending, overdue, stalled, or superseded follow-up Workflows and delayed or failed rule work, including evaluation, state application, and result delivery. Record corrections, erasure requests, and changed rule versions may require stopping stale work and reporting cancellation or compensation.",
             "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
         }),
         json!({

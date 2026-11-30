@@ -15,14 +15,72 @@ CREATE OR REPLACE FUNCTION watch_tower.plan_actual_kind_matches(
         AND (p_details=0 OR p_kind='detail'));
 $$;
 
+-- Expiration frees a slot without waiting for retention deletion. A temporary
+-- source access restriction does not release ownership of the plan.
+CREATE FUNCTION watch_tower.expired_plan_actuals(p_subject text,p_domain text,p_plan text)
+RETURNS TABLE(kind text,id text) LANGUAGE sql STABLE AS $$
+    SELECT 'record',r.id
+      FROM watch_tower.record r JOIN watch_tower.timetable_record_type t
+        ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
+     WHERE (r.subject_id,r.domain_id,r.timetable_plan_id)=(p_subject,p_domain,p_plan)
+       AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL AND NOT r.plan_actual_released
+       AND NOT watch_tower.record_retention_allows(r.occurred_at,t.retention)
+    UNION ALL
+    SELECT 'event',link.event_key
+      FROM watch_tower.timetable_plan_event_actual link
+      JOIN watch_tower.ingest_event_key e USING(subject_id,domain_id,kind,source_id,event_key)
+      JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
+     WHERE (link.subject_id,link.domain_id,link.plan_id)=(p_subject,p_domain,p_plan)
+       AND NOT watch_tower.record_retention_allows(e.occurred_at,t.retention)
+    UNION ALL
+    SELECT 'detail',link.item_id
+      FROM watch_tower.timetable_plan_item_actual link
+      JOIN watch_tower.timetable_record_item i ON (i.subject_id,i.domain_id,i.id)=(link.subject_id,link.domain_id,link.item_id)
+      JOIN watch_tower.record r ON (r.subject_id,r.domain_id,r.id)=(i.subject_id,i.domain_id,i.record_id)
+      JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
+     WHERE (link.subject_id,link.domain_id,link.plan_id)=(p_subject,p_domain,p_plan)
+       AND NOT watch_tower.record_retention_allows(r.occurred_at,t.retention);
+$$;
+
+CREATE FUNCTION watch_tower.release_expired_plan_actuals(p_subject text,p_domain text,p_plan text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    expired record;
+BEGIN
+    PERFORM FROM watch_tower.timetable_plan p
+     WHERE (p.subject_id,p.domain_id,p.id)=(p_subject,p_domain,p_plan) FOR UPDATE;
+    FOR expired IN SELECT * FROM watch_tower.expired_plan_actuals(p_subject,p_domain,p_plan) LOOP
+        CASE expired.kind
+            WHEN 'record' THEN
+                UPDATE watch_tower.record r SET plan_actual_released=true
+                  FROM watch_tower.timetable_record_type t
+                 WHERE (r.subject_id,r.domain_id,r.id,r.timetable_plan_id)=(p_subject,p_domain,expired.id,p_plan)
+                   AND (t.domain_id,t.id)=(r.domain_id,r.record_type)
+                   AND NOT watch_tower.record_retention_allows(r.occurred_at,t.retention);
+            WHEN 'event' THEN
+                DELETE FROM watch_tower.timetable_plan_event_actual
+                 WHERE (subject_id,domain_id,plan_id,event_key)=(p_subject,p_domain,p_plan,expired.id);
+            WHEN 'detail' THEN
+                DELETE FROM watch_tower.timetable_plan_item_actual
+                 WHERE (subject_id,domain_id,plan_id,item_id)=(p_subject,p_domain,p_plan,expired.id);
+        END CASE;
+    END LOOP;
+END $$;
+
 CREATE OR REPLACE FUNCTION watch_tower.plan_actual_available(
     p_subject text,p_domain text,p_plan text,p_kind text,p_allow_same_kind boolean
 ) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT coalesce((
-        SELECT watch_tower.plan_actual_kind_matches(p_kind,o.record_count,o.event_count,o.detail_count)
-            AND (p_allow_same_kind OR CASE p_kind WHEN 'record' THEN o.record_count
-                  WHEN 'event' THEN o.event_count ELSE o.detail_count END=0)
+        SELECT watch_tower.plan_actual_kind_matches(p_kind,n.records,n.events,n.details)
+          AND (p_allow_same_kind OR CASE p_kind WHEN 'record' THEN n.records
+                WHEN 'event' THEN n.events ELSE n.details END=0)
         FROM watch_tower.timetable_plan_actual_occupancy o
+        CROSS JOIN LATERAL (
+            SELECT o.record_count-count(*) FILTER (WHERE kind='record')::int AS records,
+                   o.event_count-count(*) FILTER (WHERE kind='event')::int AS events,
+                   o.detail_count-count(*) FILTER (WHERE kind='detail')::int AS details
+              FROM watch_tower.expired_plan_actuals(p_subject,p_domain,p_plan)
+        ) n
         WHERE (o.subject_id,o.domain_id,o.plan_id)=(p_subject,p_domain,p_plan)
     ),true);
 $$;
@@ -35,7 +93,7 @@ DECLARE
 BEGIN
     SELECT revision,payload INTO linked_plan FROM watch_tower.timetable_plan
     WHERE (subject_id,domain_id,id,record_type)=(p_subject,p_domain,p_plan,p_type)
-      AND deleted_at IS NULL FOR SHARE;
+      AND deleted_at IS NULL FOR UPDATE;
     IF NOT FOUND THEN RAISE check_violation USING MESSAGE='matching active Timetable plan is required'; END IF;
     IF NOT watch_tower.plan_actual_time_matches(linked_plan.payload,p_occurred) THEN
         RAISE check_violation USING MESSAGE='record is outside the plan response window';

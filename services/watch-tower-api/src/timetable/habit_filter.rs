@@ -31,6 +31,7 @@ pub(super) struct Period<'a> {
     pub domain: &'a str,
     pub kind: &'a str,
     pub aggregation: &'a str,
+    pub occurrence_plans_only: bool,
     pub quantity_field: Option<&'a str>,
     pub completion_filter: Option<&'a Value>,
     pub start: NaiveDate,
@@ -70,6 +71,7 @@ impl Period<'_> {
                 progress.manual_status = row.get(1);
             }
             "plan_completion" => {
+                let action = self.occurrence_plans_only.then_some(habit);
                 let row = client
                     .query_one(
                         "SELECT count(*) FILTER (WHERE completion.state='completed'),count(*)
@@ -78,6 +80,7 @@ impl Period<'_> {
                          ON (completion.subject_id,completion.domain_id,completion.plan_id)=
                             (p.subject_id,p.domain_id,p.id)
                       WHERE (p.subject_id,p.domain_id,p.record_type)=($1,$2,$3)
+                        AND ($7::text IS NULL OR p.recurring_action_id=$7)
                         AND p.planned_at >= ($4::date::timestamp AT TIME ZONE $6)
                         AND p.planned_at < ($5::date::timestamp AT TIME ZONE $6)",
                         &[
@@ -87,6 +90,7 @@ impl Period<'_> {
                             &self.start,
                             &self.end,
                             &self.timezone,
+                            &action,
                         ],
                     )
                     .await?;
@@ -220,6 +224,7 @@ mod tests {
                 domain: "aggregation",
                 kind: "reading",
                 aggregation,
+                occurrence_plans_only: false,
                 quantity_field: Some("quantity"),
                 completion_filter: Some(&completion),
                 start: date.pred_opt().unwrap(),

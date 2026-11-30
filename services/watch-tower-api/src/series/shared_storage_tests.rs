@@ -645,3 +645,59 @@ async fn linked_series_erasure_preserves_the_other_imported_record() -> Result<(
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
+async fn linked_series_rejects_expired_parent_before_cleanup() -> Result<()> {
+    let scratch = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(scratch.url()).await?;
+    let (subject, domain, series_kind) = ("review-series", "review-domain", "reading-points");
+    let db = pool.get().await?;
+    db.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')", &[&subject]).await?;
+    crate::ingest::register_record_type(&pool, &json!({
+        "domain_id":domain,"kind":"reading","unit":"entry","retention_seconds":86400,
+        "schema":{"type":"object"}
+    })).await?;
+    crate::series::register(&pool, &json!({
+        "domain_id":domain,"kind":series_kind,"unit":"page","retention_seconds":86400,
+        "requires_record":true,"schema":{"type":"integer"}
+    })).await?;
+    let now = DateTime::<Utc>::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let created = crate::ingest::write_record(&pool,subject,"review",&json!({
+        "domain_id":domain,"record_type":"reading","operation":"create_record",
+        "request_key":"parent","occurred_at":now-Duration::hours(2),"payload":{}
+    })).await?;
+    let parent = created["id"].as_str().context("parent ID")?;
+    let batch = |key| json!({
+        "source_id":"review-source","request_key":key,"parent_record_id":parent,
+        "samples":[{"occurred_at":now,"sample_key":key,"value":7}]
+    });
+    let mut writer = pool.get().await?;
+    let tx = writer.transaction().await?;
+    crate::series::ingest(&tx,subject,"review",domain,series_kind,&batch("first"),crate::series::WriteOrigin::Mcp).await?;
+    tx.commit().await?;
+    db.execute("UPDATE watch_tower.timetable_record_type SET retention='1 hour' WHERE domain_id=$1", &[&domain]).await?;
+    let records = crate::timetable::domain_records::query(&pool,subject,&json!({
+        "domain_id":domain,"record_type":"reading"
+    }),None).await?;
+    assert_eq!(records["records"],json!([]));
+    let bounds = json!({"start":now-Duration::seconds(1),"end":now+Duration::seconds(1)});
+    assert_eq!(crate::series::query(&pool,subject,domain,series_kind,&bounds).await?["samples"],json!([]));
+    let tx = writer.transaction().await?;
+    for key in ["first","second"] {
+        let error = crate::series::ingest(
+            &tx,subject,"review",domain,series_kind,&batch(key),crate::series::WriteOrigin::Mcp,
+        ).await.expect_err("expired parent blocks both a replay and a new write");
+        assert!(error.to_string().contains("parent record is unavailable"));
+    }
+    tx.rollback().await?;
+    let error = db.query_one(
+        "SELECT watch_tower.write_series_samples($1,$2,$3,'review-source',$4,NULL,$5)",
+        &[&subject,&domain,&series_kind,&batch("direct")["samples"],&parent],
+    ).await.expect_err("direct SQL writes obey the same parent check");
+    assert_eq!(error.code(), Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION));
+    assert_eq!(db.query_one(
+        "SELECT count(*) FROM watch_tower.series_sample WHERE parent_record_id=$1",&[&parent],
+    ).await?.get::<_,i64>(0),1);
+    Ok(())
+}

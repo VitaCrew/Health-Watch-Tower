@@ -4,111 +4,100 @@ use ring::hmac;
 
 type HttpError = (StatusCode, String);
 
-pub(super) const BROKER_BINDING_PATH: &str = "/ingest/v1/sources/broker-binding";
+pub(super) fn publisher_unavailable() -> HttpError {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "MQTT publisher provisioning unavailable".into(),
+    )
+}
 
-pub(super) async fn bind(
-    State(state): State<StateData>,
-    headers: HeaderMap,
-) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), HttpError> {
-    let hash = source_token_hash(&headers)?;
-    let mut db = state.pool.get().await.map_err(internal)?;
-    let tx = db.transaction().await.map_err(internal)?;
-    let scope = tx
+pub(super) async fn provision_publisher(
+    pool: &Pool,
+    tx: &tokio_postgres::Transaction<'_>,
+    request: &SourceRequest,
+    token: &str,
+    broker: &mqtt_broker::Broker,
+    secret: &str,
+) -> Result<Value, HttpError> {
+    let hash = digest::digest(&digest::SHA256, token.as_bytes());
+    let mut bytes = [0u8; 32];
+    SystemRandom::new().fill(&mut bytes).map_err(internal)?;
+    let route = URL_SAFE_NO_PAD.encode(bytes);
+
+    // Persist cleanup intent independently of source issuance. If broker
+    // provisioning or the source transaction fails, reconciliation removes
+    // the inactive publisher, including after a process restart.
+    let reservation = tokio::time::timeout(std::time::Duration::from_secs(2), pool.get())
+        .await
+        .map_err(|_| publisher_unavailable())?
+        .map_err(internal)?;
+    reservation
+        .execute(
+            "INSERT INTO watch_tower.mqtt_source_binding(route_id,source_hash,broker_requested)
+             VALUES ($1,$2,true)",
+            &[&route, &hash.as_ref()],
+        )
+        .await
+        .map_err(internal)?;
+    drop(reservation);
+
+    // Holding this row lock fences reconciliation until source commit/rollback.
+    if tx
         .query_opt(
-            "SELECT cardinality(allowed_kinds)>0,cardinality(allowed_series_kinds)>0
-         FROM watch_tower.lock_ingest_source($1)",
-            &[&hash],
+            "SELECT route_id FROM watch_tower.mqtt_source_binding
+             WHERE route_id=$1 AND NOT broker_removed FOR UPDATE",
+            &[&route],
         )
         .await
         .map_err(internal)?
-        .ok_or((StatusCode::UNAUTHORIZED, "invalid source token".into()))?;
-    let events: bool = scope.get(0);
-    let series: bool = scope.get(1);
-    if !events && !series {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "source does not allow MQTT events or series".into(),
-        ));
+        .is_none()
+    {
+        return Err(publisher_unavailable());
     }
+    let event_topic =
+        (!request.allowed_kinds.is_empty()).then(|| format!("watchtower-source/{route}/event"));
+    let series_topic = (!request.allowed_series_kinds.is_empty())
+        .then(|| format!("watchtower-source/{route}/series"));
+    let credentials = broker
+        .provision(
+            &route,
+            event_topic.as_deref(),
+            series_topic.as_deref(),
+            secret,
+        )
+        .await
+        .map_err(|_| publisher_unavailable())?;
+    Ok(json!({
+        "event_topic":event_topic,
+        "series_topic":series_topic,
+        "broker":credentials
+    }))
+}
+
+#[cfg(test)]
+pub(super) async fn fixture_topic(
+    pool: &Pool,
+    token: &str,
+    channel: &str,
+) -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     SystemRandom::new()
         .fill(&mut bytes)
-        .map_err(|_| internal("could not generate MQTT route"))?;
+        .map_err(|_| anyhow::anyhow!("generating fixture route"))?;
     let proposed = URL_SAFE_NO_PAD.encode(bytes);
-    let route: String = tx
+    let hash = digest::digest(&digest::SHA256, token.as_bytes());
+    let route: String = pool
+        .get()
+        .await?
         .query_one(
-            "INSERT INTO watch_tower.mqtt_source_binding(route_id,source_hash,broker_requested)
-         VALUES ($1,$2,$3) ON CONFLICT(source_hash) DO UPDATE
-         SET broker_requested=mqtt_source_binding.broker_requested OR excluded.broker_requested,
-             broker_removed=mqtt_source_binding.broker_removed AND NOT excluded.broker_requested
-         RETURNING route_id",
-            &[&proposed, &hash, &state.mqtt_broker.is_some()],
+            "INSERT INTO watch_tower.mqtt_source_binding(route_id,source_hash)
+         VALUES ($1,$2) ON CONFLICT(source_hash) DO UPDATE
+         SET source_hash=excluded.source_hash RETURNING route_id",
+            &[&proposed, &hash.as_ref()],
         )
-        .await
-        .map_err(internal)?
+        .await?
         .get(0);
-    tx.commit().await.map_err(internal)?;
-    let event_topic = events.then(|| format!("watchtower-source/{route}/event"));
-    let series_topic = series.then(|| format!("watchtower-source/{route}/series"));
-    let credentials = if let Some((broker, secret)) = state
-        .mqtt_broker
-        .as_ref()
-        .zip(state.mqtt_bridge_token.as_ref())
-    {
-        let guard = db.transaction().await.map_err(internal)?;
-        guard
-            .query_one(
-                "SELECT route_id FROM watch_tower.mqtt_source_binding WHERE route_id=$1 FOR UPDATE",
-                &[&route],
-            )
-            .await
-            .map_err(internal)?;
-        let active = || (StatusCode::FORBIDDEN, "MQTT source is not active".into());
-        if !is_active(&guard, &hash).await.map_err(internal)? {
-            return Err(active());
-        }
-        let result = broker
-            .provision(
-                &route,
-                event_topic.as_deref(),
-                series_topic.as_deref(),
-                secret,
-            )
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "MQTT publisher provisioning unavailable".into(),
-                )
-            })?;
-        let still_active = is_active(&guard, &hash).await.map_err(internal)?;
-        guard.commit().await.map_err(internal)?;
-        if !still_active {
-            return Err(active());
-        }
-        Some(result)
-    } else {
-        None
-    };
-    Ok((
-        [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(json!({
-            "route_id":route,
-            "event_topic":event_topic,
-            "series_topic":series_topic,
-            "broker":credentials
-        })),
-    ))
-}
-
-async fn is_active(
-    tx: &tokio_postgres::Transaction<'_>,
-    hash: &[u8],
-) -> Result<bool, tokio_postgres::Error> {
-    tx.query_opt(
-        "SELECT 1 FROM watch_tower.ingest_source s WHERE s.token_hash=$1 AND watch_tower.ingest_source_active(s)",
-        &[&hash],
-    ).await.map(|row| row.is_some())
+    Ok(format!("watchtower-source/{route}/{channel}"))
 }
 
 pub(super) async fn ingest_source_hash(
@@ -231,7 +220,6 @@ mod tests {
             headers
         };
         let mut topics = Vec::new();
-        let mut source_tokens = Vec::new();
         for user in ["mqtt-test-a", "mqtt-test-b"] {
             let db = pool.get().await?;
             db.execute(
@@ -245,6 +233,7 @@ mod tests {
                     subject_id: user.into(),
                     domain_id: domain.into(),
                     source_id: "gateway".into(),
+                    mqtt: false,
                     allowed_kinds: vec![],
                     allowed_series_kinds: vec![kind.into()],
                     allowed_record_types: vec![],
@@ -257,17 +246,9 @@ mod tests {
             let token = grant["token"]
                 .as_str()
                 .context("source credential missing")?;
-            let headers = header(token);
-            let (_, Json(binding)) = bind(State(state.clone()), headers.clone())
-                .await
-                .map_err(|(_, message)| anyhow::anyhow!(message))?;
-            let (_, Json(repeated)) = bind(State(state.clone()), headers)
-                .await
-                .map_err(|(_, message)| anyhow::anyhow!(message))?;
-            assert_eq!(binding, repeated);
-            assert!(binding["event_topic"].is_null());
-            topics.push(binding["series_topic"].as_str().unwrap().to_owned());
-            source_tokens.push(token.to_owned());
+            let topic = fixture_topic(&pool, token, "series").await?;
+            assert_eq!(topic, fixture_topic(&pool, token, "series").await?);
+            topics.push(topic);
         }
         assert_ne!(topics[0], topics[1]);
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
@@ -324,6 +305,7 @@ mod tests {
                 subject_id: "mqtt-test-a".into(),
                 domain_id: domain.into(),
                 source_id: "gateway".into(),
+                mqtt: false,
                 allowed_kinds: vec![],
                 allowed_series_kinds: vec![kind.into()],
                 allowed_record_types: vec![],
@@ -336,20 +318,8 @@ mod tests {
         let token = replacement["token"]
             .as_str()
             .context("replacement source credential missing")?;
-        assert_eq!(
-            bind(State(state.clone()), header(&source_tokens[0]))
-                .await
-                .unwrap_err()
-                .0,
-            StatusCode::UNAUTHORIZED
-        );
-        let (_, Json(binding)) = bind(State(state.clone()), header(token))
-            .await
-            .map_err(|(_, message)| anyhow::anyhow!(message))?;
-        let replacement_topic = binding["series_topic"]
-            .as_str()
-            .context("replacement topic missing")?;
-        assert!(!topics.iter().any(|topic| topic == replacement_topic));
+        let replacement_topic = fixture_topic(&pool, token, "series").await?;
+        assert!(!topics.iter().any(|topic| topic == &replacement_topic));
         assert_eq!(
             submit(test_bearer(bridge_token, &topics[0]))
                 .await
@@ -357,7 +327,7 @@ mod tests {
                 .0,
             StatusCode::FORBIDDEN
         );
-        let Json(receipt) = submit(test_bearer(bridge_token, replacement_topic))
+        let Json(receipt) = submit(test_bearer(bridge_token, &replacement_topic))
             .await
             .map_err(|(_, message)| anyhow::anyhow!(message))?;
         assert_eq!(receipt["status"], "replayed");

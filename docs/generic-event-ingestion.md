@@ -106,7 +106,7 @@ Send the source bearer and this body to `POST /ingest/v1/series`.
 
 Watch Tower obtains the subject, domain, and source ID from the credential and marks these samples with `provenance.authority: "registered_source"`. Use timestamps within the registered retention window and reuse the request key and sample contents on retries. HTTP acknowledges the batch after the PostgreSQL transaction commits. The MCP tool `get_data_series` checks domain consent and authorization. It hides source-authenticated samples when the source is revoked or its allowlist excludes their kind. Restoring the same source grant makes retained samples visible again. If the upstream format exposes additional provenance, include it in the registered sample value schema.
 
-Register a series with `requires_record: true` when each batch belongs to a revisioned record. Submit the record first with `write_data_record` and its stable `source_identity`. For HTTP, provide its upstream ID as `parent_source_record_id`. The token determines the parent source. For MCP, supply `parent_source_identity` or `parent_record_id` with active domain read and write consent. The common read path hides samples once the parent is deleted or pending erasure. Permanent erasure removes the samples and their retry receipts in the same transaction and rejects replay against the erased parent.
+Register a series with `requires_record: true` when each batch belongs to a revisioned record. Submit the record first with `write_data_record` and its stable `source_identity`. For HTTP, provide its upstream ID as `parent_source_record_id`. The token determines the parent source. For MCP, supply `parent_source_identity` or `parent_record_id` with active domain read and write consent. Read, write, and replay use the parent record’s current visibility, including its retention period. A parent that has expired, been deleted, or entered erasure cannot supply visible samples or accept a batch. Permanent erasure removes the samples and their retry receipts in the same transaction and rejects replay against the erased parent.
 
 For a source that publishes a complete set of samples for a record, pass `snapshot_revision` to the same series endpoint. It must match the current parent record revision. One snapshot per revision replaces that parent's earlier samples for the same kind, source, and write provenance in one transaction. An empty snapshot clears them. Retry with the same request key and content. To replace a snapshot again, first revise the parent record. Snapshot batches accept up to 10,000 samples within the HTTP size limit. Append batches still accept 1 to 1,000 samples.
 
@@ -130,13 +130,14 @@ with `WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD` and
 `WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD`. The scoped broker binds to
 loopback port 1884 by default.
 
-Use the source bearer to call `POST /ingest/v1/sources/broker-binding`.
-The connection claim response exposes this endpoint as `broker_binding_path`
-when scoped broker binding is available for the source. With the scoped broker configured, the API
-provisions an individual Mosquitto publisher and returns its broker endpoint,
-username, password, and allowed event and series topics. The publisher grants
-apply only to those topics. Repeat the binding request if broker enrollment
-fails temporarily. Use the same JSON body as the HTTP event or series endpoint
+Set `"mqtt": true` when registering a source with `POST /ingest/v1/sources`
+or the `register_data_source` MCP tool. For delegated connections, set the
+same option in `begin_data_connection` and exchange the code at
+`POST /ingest/v1/connections/claim`. Request at least one allowed event or
+series kind. The successful registration or claim returns the source token
+and an `mqtt` object with the allowed topics and the broker endpoint,
+username, and password. If broker provisioning fails during a claim, retry
+with the same code before it expires. Use the same JSON body as the HTTP event or series endpoint
 on the corresponding topic, with QoS 1. When a source is revoked or its token
 is replaced, the old topic immediately stops admitting data. A background job
 retries removing the corresponding publisher from Mosquitto.

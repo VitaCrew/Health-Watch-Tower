@@ -93,8 +93,7 @@ pub async fn review_record_overlap(
     anyhow::ensure!(source_allowed, "overlap review is stale or the records are unavailable");
     let pair = tx
         .query_opt(
-            "SELECT a.record_type,a.started_at,a.ended_at,
-                    b.record_type,b.started_at,b.ended_at,t.deduplicate_interval
+            "SELECT a.record_type
                FROM watch_tower.record a
                JOIN watch_tower.record b ON (b.subject_id,b.domain_id)=(a.subject_id,a.domain_id)
                JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(a.domain_id,a.record_type)
@@ -104,6 +103,7 @@ pub async fn review_record_overlap(
                 AND a.erasure_requested_at IS NULL AND b.erasure_requested_at IS NULL
                 AND watch_tower.record_source_access_allowed(a.subject_id,a.domain_id,a.id,a.payload)
                 AND watch_tower.record_source_access_allowed(b.subject_id,b.domain_id,b.id,b.payload)
+                AND watch_tower.record_overlap_candidate(a,b,t.deduplicate_interval,t.retention,true)
               FOR SHARE OF a,b",
             &[
                 &subject_id,
@@ -119,19 +119,6 @@ pub async fn review_record_overlap(
         anyhow::bail!("overlap review is stale or the records are unavailable");
     };
     let canonical_type: String = pair.get(0);
-    let canonical_start: Option<DateTime<Utc>> = pair.get(1);
-    let canonical_end: Option<DateTime<Utc>> = pair.get(2);
-    let candidate_type: String = pair.get(3);
-    let candidate_start: Option<DateTime<Utc>> = pair.get(4);
-    let candidate_end: Option<DateTime<Utc>> = pair.get(5);
-    anyhow::ensure!(
-        canonical_type == candidate_type
-            && pair.get::<_, bool>(6)
-            && canonical_start.is_some_and(|start| candidate_end.is_some_and(|end| start < end))
-            && candidate_start.is_some_and(|start| canonical_end.is_some_and(|end| start < end))
-            && (canonical_start, canonical_end) != (candidate_start, candidate_end),
-        "records are not a current approximate overlap for this type"
-    );
     let inserted = tx.execute(
         "INSERT INTO watch_tower.record_overlap_review
             (subject_id,idempotency_key,canonical_record_id,canonical_revision,candidate_record_id,candidate_revision,decision,actor_identity,domain_id)
@@ -626,21 +613,51 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
         "rule_id":row.get::<_,Option<String>>(20),
         "rule_version":row.get::<_,Option<String>>(21)
     })).collect();
-    let rule_rows=client.query(
-        "SELECT id,subject_id,record_id,record_revision,rule_id,rule_version,status,attempts,last_error_code,created_at,domain_id FROM watch_tower.rule_evaluation_queue WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes') OR (status='claimed' AND lease_until<=now()) ORDER BY created_at,id LIMIT 200",
+    let row = client.query_one(
+        "WITH evaluation AS MATERIALIZED (
+            SELECT id AS queue_id,subject_id,record_id,record_revision,rule_id,rule_version,
+                   status,attempts,last_error_code,created_at,domain_id
+              FROM watch_tower.rule_evaluation_queue
+             WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes')
+                 OR (status='claimed' AND lease_until<=now())
+             ORDER BY created_at,id LIMIT 201
+         ), processing AS (
+            SELECT created_at, 'evaluation' AS stage, queue_id::text AS work_key, to_jsonb(e) AS details
+              FROM evaluation e
+            UNION ALL
+            SELECT f.failed_at,'state_application',f.record_id||':'||f.revision,
+                   jsonb_build_object('subject_id',f.subject_id,'domain_id',f.domain_id,'record_id',f.record_id,
+                       'record_revision',f.revision,'status','failed','attempts',f.attempts,
+                       'last_error_code',f.reason_code,'sqlstate',f.sqlstate,'created_at',f.failed_at)
+              FROM watch_tower.record_rule_failure f
+            UNION ALL
+            SELECT d.evaluated_at,'result_delivery',w.decision_id||':'||w.consumer_id,
+                   jsonb_build_object('subject_id',d.subject_id,'domain_id',d.domain_id,'record_id',d.record_id,
+                       'record_revision',d.record_revision,'rule_id',d.rule_id,'rule_version',d.rule_version,
+                       'decision_id',w.decision_id,'consumer_id',w.consumer_id,'status',w.status,
+                       'attempts',w.attempts,'last_error_code',w.last_error_code,'created_at',d.evaluated_at,
+                       'available_at',w.available_at)
+              FROM watch_tower.rule_result_delivery w
+              JOIN watch_tower.rule_decision_result d USING(decision_id)
+             WHERE w.status='failed' OR (w.status IN ('waiting','retry')
+                   AND d.evaluated_at<now()-interval '5 minutes')
+         ), bounded AS (
+            SELECT * FROM processing ORDER BY created_at,stage,work_key,details LIMIT 201
+         )
+         SELECT coalesce((SELECT jsonb_agg(to_jsonb(e) ORDER BY created_at,queue_id)
+               FROM (SELECT * FROM evaluation ORDER BY created_at,queue_id LIMIT 200) e),'[]') AS evaluation,
+                (SELECT count(*)>200 FROM evaluation),
+                coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
+                       ORDER BY created_at,stage,work_key,details)
+                 FROM (SELECT * FROM bounded ORDER BY created_at,stage,work_key,details LIMIT 200) work),'[]'),
+                (SELECT count(*)>200 FROM bounded)",
         &[],
     ).await?;
-    let rule_alerts:Vec<Value>=rule_rows.iter().map(|row|serde_json::json!({
-        "queue_id":row.get::<_,i64>(0),"subject_id":row.get::<_,String>(1),"domain_id":row.get::<_,String>(10),
-        "record_id":row.get::<_,String>(2),"record_revision":row.get::<_,i64>(3),
-        "rule_id":row.get::<_,String>(4),"rule_version":row.get::<_,String>(5),
-        "status":row.get::<_,String>(6),"attempts":row.get::<_,i32>(7),
-        "last_error_code":row.get::<_,Option<String>>(8),"created_at":row.get::<_,DateTime<Utc>>(9)
-    })).collect();
-    Ok(
-        serde_json::json!({"alerts":alerts,"truncated":alerts.len()==200,
-        "rule_evaluation_alerts":rule_alerts,"rule_evaluations_truncated":rule_alerts.len()==200}),
-    )
+    Ok(serde_json::json!({
+        "alerts":alerts,"truncated":alerts.len()==200,
+        "rule_evaluation_alerts":row.get::<_,Value>(0),"rule_evaluations_truncated":row.get::<_,bool>(1),
+        "rule_processing_alerts":row.get::<_,Value>(2),"rule_processing_truncated":row.get::<_,bool>(3)
+    }))
 }
 
 pub type AccountBindings = std::collections::BTreeMap<String, String>;

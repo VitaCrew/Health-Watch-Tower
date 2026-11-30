@@ -216,7 +216,8 @@ async fn progress_for_habit(
             "SELECT rule.aggregation,coalesce(rule.ingest_kind,rule.record_type,''),
                 kind.quantity_field,kind.completion_filter,h.target_value,h.timezone,
                 greatest($4::date,h.starts_on),bounds.period_end,
-                (bounds.period_end::timestamp AT TIME ZONE h.timezone)<=now(),h.cel_filter,h.followup_role
+                (bounds.period_end::timestamp AT TIME ZONE h.timezone)<=now(),h.cel_filter,h.followup_role,
+                h.schedule IS NOT NULL
            FROM watch_tower.recurring_action h
            JOIN watch_tower.timetable_goal_rule rule ON (rule.id,rule.domain_id)=(h.goal_rule_id,h.domain_id)
            LEFT JOIN watch_tower.timetable_record_type kind
@@ -240,9 +241,11 @@ async fn progress_for_habit(
     let timezone: String = row.get(5);
     let start: NaiveDate = row.get(6);
     let end: NaiveDate = row.get(7);
+    let occurrence_plans_only: bool = row.get(11);
     if aggregation == "plan_completion" {
         let last_day = end.pred_opt().context("invalid goal period")?;
-        super::goals::materialize_occurrences(tx, subject, domain, start, last_day, Some(&kind)).await?;
+        let action = occurrence_plans_only.then_some(habit);
+        super::goals::materialize_occurrences(tx, subject, domain, start, last_day, Some(&kind), action).await?;
     }
     let expression: Option<String> = row.get(9);
     let filter = expression.as_deref().map(Filter::compile).transpose()?;
@@ -250,6 +253,7 @@ async fn progress_for_habit(
         subject,
         domain,
         aggregation: &aggregation,
+        occurrence_plans_only,
         kind: &kind,
         quantity_field: quantity_field.as_deref(),
         completion_filter: completion_filter.as_ref(),

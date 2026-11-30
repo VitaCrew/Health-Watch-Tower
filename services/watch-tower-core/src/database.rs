@@ -32,7 +32,9 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
                 "SELECT ((SELECT max(version) FROM watch_tower.schema_migration) = 200
                     AND to_regprocedure('watch_tower.validate_event_plan_actual(text,text,text,text,text,text,timestamp with time zone)') IS NOT NULL
                     AND to_regclass('watch_tower.timetable_plan_completion') IS NOT NULL
+                    AND to_regprocedure('watch_tower.release_expired_plan_actuals(text,text,text)') IS NOT NULL
                     AND to_regclass('watch_tower.retained_record') IS NOT NULL
+                    AND to_regprocedure('watch_tower.lock_retained_series_parent(text,text,text)') IS NOT NULL
                     AND EXISTS (SELECT FROM pg_attribute
                         WHERE attrelid=to_regclass('watch_tower.rule_result_delivery')
                           AND attname='status' AND NOT attisdropped)

@@ -231,3 +231,55 @@ async fn expired_records_are_unavailable_to_queries_and_rule_consumers_before_cl
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
+async fn operator_alerts_include_each_rule_processing_stage() -> Result<()> {
+    let db_fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(db_fixture.url()).await?;
+    subject(&pool, "audit-owner").await?;
+    let (subject,domain,kind)=("audit-owner","audit-alerts","reading");
+    let db=pool.get().await?;
+    db.batch_execute(r#"
+        CREATE FUNCTION public.audit_bad_delivery(jsonb) RETURNS bigint LANGUAGE plpgsql AS $$
+        BEGIN RAISE check_violation USING MESSAGE='terminal fixture'; END $$;
+        INSERT INTO watch_tower.rule_result_consumer(id,handler) VALUES('audit-consumer','public.audit_bad_delivery(jsonb)');
+    "#).await?;
+    crate::ingest::register_record_type(&pool,&json!({
+        "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":86400,"schema":{"type":"object"}
+    })).await?;
+    let release=serde_json::to_vec(&json!({
+        "domain_id":domain,"rule_id":"reading-rule","version":"1","record_types":[kind],
+        "actor":"fixture","result_cel":"{'count':data.count}","result_consumer":"audit-consumer"
+    }))?;
+    super::stage(db_fixture.url(),&release).await?;
+    super::publish(db_fixture.url(),&release).await?;
+    let record=crate::ingest::write_record(&pool,subject,"fixture",&json!({
+        "domain_id":domain,"record_type":kind,"operation":"create_record","request_key":"r1",
+        "occurred_at":chrono::DateTime::<Utc>::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap(),"payload":{"count":1}
+    })).await?;
+    let id=record["id"].as_str().context("record ID")?;
+    let work=super::claim(&pool).await?.context("claim")?;
+    super::process(&pool,work).await?;
+    crate::rule_projection::project_pending(&pool).await?;
+    db.execute("INSERT INTO watch_tower.record_rule_failure(subject_id,domain_id,record_id,revision,reason_code,attempts)
+        VALUES($1,$2,$3,1,'invalid_rule_definition',1)",&[&subject,&domain,&id]).await?;
+    assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.rule_result_delivery WHERE status='failed' AND last_error_code='23514'",&[]).await?.get::<_,i64>(0),1);
+    assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.record_rule_failure",&[]).await?.get::<_,i64>(0),1);
+    db.execute("UPDATE watch_tower.rule_evaluation_queue SET status='failed',last_error_code='fixture-evaluation'
+                WHERE record_id=$1", &[&id]).await?;
+    let alert=crate::store::list_followup_delivery_alerts(&pool).await?;
+    let evaluation=alert["rule_evaluation_alerts"].as_array().context("evaluation alerts")?;
+    assert_eq!(evaluation.len(),1);
+    assert_eq!(evaluation[0]["last_error_code"],"fixture-evaluation");
+    let stages=alert["rule_processing_alerts"].as_array().context("processing alerts")?;
+    assert_eq!(stages.len(),3);
+    for (stage,code) in [
+        ("evaluation","fixture-evaluation"),("result_delivery","23514"),("state_application","invalid_rule_definition")
+    ] {
+        let item=stages.iter().find(|value| value["stage"]==stage).context("missing rule stage")?;
+        assert_eq!(item["record_id"],id);
+        assert_eq!(item["last_error_code"],code);
+    }
+    Ok(())
+}

@@ -47,6 +47,7 @@ CREATE TABLE watch_tower.record (
     domain_id text NOT NULL,
     plan_revision bigint,
     timetable_plan_id text,
+    plan_actual_released boolean NOT NULL DEFAULT false,
     CONSTRAINT record_payload_check CHECK (jsonb_typeof(payload) = 'object'),
     CONSTRAINT record_deleted_payload_check CHECK (deleted_at IS NULL OR payload = '{}'::jsonb),
     CONSTRAINT record_plan_revision_check CHECK (plan_revision IS NULL OR (timetable_plan_id IS NOT NULL AND plan_revision > 0)),
@@ -173,6 +174,17 @@ RETURNS boolean LANGUAGE sql STABLE STRICT AS $$
     SELECT p_occurred>=now()-p_retention;
 $$;
 
+CREATE FUNCTION watch_tower.record_overlap_candidate(
+    a watch_tower.record,b watch_tower.record,p_deduplicate boolean,p_retention interval,p_enforce_retention boolean
+) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT a.id<>b.id AND (a.subject_id,a.domain_id,a.record_type)=(b.subject_id,b.domain_id,b.record_type)
+       AND p_deduplicate AND a.source_record_id IS NOT NULL AND b.source_record_id IS NOT NULL
+       AND (NOT p_enforce_retention OR watch_tower.record_retention_allows(
+           least(a.occurred_at,b.occurred_at),p_retention))
+       AND (a.started_at,a.ended_at) IS DISTINCT FROM (b.started_at,b.ended_at)
+       AND a.started_at<b.ended_at AND b.started_at<a.ended_at;
+$$;
+
 -- Apply the cancellation transition atomically against the current delivery state.
 CREATE FUNCTION watch_tower.cancel_followup(
     p_id bigint, p_reason text, p_superseded_by bigint, p_include_finished boolean
@@ -277,6 +289,7 @@ BEGIN
     SELECT t.plan_change_policy INTO STRICT link_policy FROM watch_tower.timetable_record_type t
     WHERE (t.domain_id,t.id)=(current_plan.domain_id,current_plan.record_type);
 
+    PERFORM watch_tower.release_expired_plan_actuals(p_subject,p_domain,p_id);
     IF link_policy='require_unlinked' THEN
         IF EXISTS (SELECT FROM watch_tower.timetable_plan_actual_occupancy o
              WHERE (o.subject_id,o.domain_id,o.plan_id)=(p_subject,p_domain,p_id)
@@ -287,7 +300,7 @@ BEGIN
         OR current_plan.payload->'response_window' IS DISTINCT FROM p_payload->'response_window'
     ) AND EXISTS (SELECT FROM watch_tower.record r
          WHERE (r.subject_id,r.domain_id,r.timetable_plan_id)=(p_subject,p_domain,p_id)
-           AND r.deleted_at IS NULL)
+           AND r.deleted_at IS NULL AND NOT r.plan_actual_released)
     THEN RETURN; END IF;
 
     -- The detail-link trigger may journal a prepared revision during the
@@ -446,11 +459,13 @@ $$;
 -- Name: confirm_plan_response; Type: FUNCTION; Schema: watch_tower; Owner: -
 --
 
-CREATE FUNCTION watch_tower.confirm_plan_response(p_subject text, p_domain text, p_type text, p_plan text, p_id text, p_key text, p_time timestamp with time zone, p_payload jsonb, p_source text, p_actor text, p_generated_time_field text, p_source_record_id text DEFAULT NULL) RETURNS TABLE(id text, revision bigint, occurred_at timestamp with time zone, payload jsonb, replayed boolean)
+CREATE FUNCTION watch_tower.confirm_plan_response(p_subject text, p_domain text, p_type text, p_plan text, p_id text, p_key text, p_time timestamp with time zone, p_payload jsonb, p_source text, p_actor text, p_generated_time_field text, p_source_record_id text DEFAULT NULL, p_plan_scoped_request boolean DEFAULT false) RETURNS TABLE(id text, revision bigint, occurred_at timestamp with time zone, payload jsonb, replayed boolean)
     LANGUAGE plpgsql
     AS $$
 DECLARE
     scheduled timestamptz;
+    next_id text := p_id;
+    next_key text := p_key;
     response_window tstzrange;
     generated_fields text[] := array_remove(ARRAY[p_generated_time_field], NULL);
 BEGIN
@@ -466,20 +481,27 @@ BEGIN
     IF response_window IS NULL OR NOT response_window @> p_time THEN
         RAISE check_violation USING MESSAGE='record is outside the plan response window';
     END IF;
+    PERFORM watch_tower.release_expired_plan_actuals(p_subject,p_domain,p_plan);
     RETURN QUERY
     SELECT r.id,h.revision,(h.snapshot->>'occurred_at')::timestamptz,h.snapshot->'payload',true
     FROM watch_tower.record r
     JOIN watch_tower.record_revision h
       ON (h.subject_id,h.domain_id,h.record_id,h.revision)=(r.subject_id,r.domain_id,r.id,1)
-    WHERE (r.subject_id,r.domain_id,r.id,r.record_type,r.timetable_plan_id)=
-          (p_subject,p_domain,p_id,p_type,p_plan)
-      AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
+    WHERE (r.subject_id,r.domain_id,r.record_type,r.timetable_plan_id)=
+          (p_subject,p_domain,p_type,p_plan)
+      AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL AND NOT r.plan_actual_released
       AND (h.snapshot->'payload') - generated_fields = p_payload - generated_fields
     FOR SHARE OF r;
     IF FOUND THEN RETURN; END IF;
 
+    IF EXISTS(SELECT FROM watch_tower.record r
+       WHERE (r.subject_id,r.domain_id,r.id,r.timetable_plan_id)=(p_subject,p_domain,p_id,p_plan)
+         AND r.plan_actual_released) THEN
+        next_id := gen_random_uuid()::text;
+        IF p_plan_scoped_request THEN next_key := p_key || ':' || next_id; END IF;
+    END IF;
     RETURN QUERY SELECT r.*,false FROM watch_tower.create_record(
-        p_subject,p_domain,p_type,p_id,p_key,p_time,p_payload,p_plan,scheduled,p_source,p_actor,
+        p_subject,p_domain,p_type,next_id,next_key,p_time,p_payload,p_plan,scheduled,p_source,p_actor,
         p_source_record_id => p_source_record_id
     ) r;
 END $$;
@@ -1276,13 +1298,14 @@ BEGIN
     WHERE (p.subject_id,p.domain_id,p.id,p.revision)=(p_subject,p_domain,p_plan,p_revision)
       AND p.deleted_at IS NULL FOR UPDATE;
     IF NOT FOUND THEN RAISE check_violation USING MESSAGE='target plan revision is unavailable'; END IF;
+    PERFORM watch_tower.release_expired_plan_actuals(p_subject,p_domain,p_plan);
     IF NOT EXISTS (
         SELECT
         FROM watch_tower.timetable_plan p
         JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(p.domain_id,p.record_type)
         JOIN watch_tower.timetable_record_item i
           ON (i.subject_id,i.domain_id,i.record_id,i.id)=(p_subject,p_domain,p_record,p_item)
-        JOIN watch_tower.readable_record r ON (r.subject_id,r.domain_id,r.id)=(i.subject_id,i.domain_id,i.record_id)
+        JOIN watch_tower.retained_record r ON (r.subject_id,r.domain_id,r.id)=(i.subject_id,i.domain_id,i.record_id)
         WHERE (p.subject_id,p.domain_id,p.id)=(p_subject,p_domain,p_plan)
           AND watch_tower.plan_item_matches(
               p,ROW(r.*)::watch_tower.record,i,t.plan_item_policy,p_target)
@@ -2272,7 +2295,7 @@ BEGIN
         SELECT NULL::text AS subject,NULL::text AS domain,NULL::text AS plan INTO old_scope;
     ELSIF kind='record' THEN
         SELECT OLD.subject_id AS subject,OLD.domain_id AS domain,
-               CASE WHEN OLD.deleted_at IS NULL AND OLD.erasure_requested_at IS NULL
+               CASE WHEN OLD.deleted_at IS NULL AND OLD.erasure_requested_at IS NULL AND NOT OLD.plan_actual_released
                     THEN OLD.timetable_plan_id END AS plan INTO old_scope;
     ELSE
         SELECT OLD.subject_id AS subject,OLD.domain_id AS domain,OLD.plan_id AS plan INTO old_scope;
@@ -2282,7 +2305,7 @@ BEGIN
         SELECT NULL::text AS subject,NULL::text AS domain,NULL::text AS plan INTO new_scope;
     ELSIF kind='record' THEN
         SELECT NEW.subject_id AS subject,NEW.domain_id AS domain,
-               CASE WHEN NEW.deleted_at IS NULL AND NEW.erasure_requested_at IS NULL
+               CASE WHEN NEW.deleted_at IS NULL AND NEW.erasure_requested_at IS NULL AND NOT NEW.plan_actual_released
                     THEN NEW.timetable_plan_id END AS plan INTO new_scope;
     ELSE
         SELECT NEW.subject_id AS subject,NEW.domain_id AS domain,NEW.plan_id AS plan INTO new_scope;
@@ -2433,11 +2456,8 @@ CREATE FUNCTION watch_tower.timeline_records(p_subject text, p_domain text, p_st
               FROM watch_tower.readable_record candidate JOIN watch_tower.timetable_record_type t
                 ON (t.domain_id,t.id)=(candidate.domain_id,candidate.record_type)
              WHERE p_with_provenance AND (candidate.subject_id,candidate.domain_id,candidate.record_type)=(p_subject,p_domain,r.record_type)
-               AND r.deduplicate_interval AND r.source_record_id IS NOT NULL AND candidate.source_record_id IS NOT NULL
-               AND candidate.id<>r.id AND candidate.deleted_at IS NULL AND candidate.erasure_requested_at IS NULL
-               AND (NOT p_enforce_retention OR watch_tower.record_retention_allows(candidate.occurred_at,t.retention))
-               AND (candidate.started_at,candidate.ended_at) IS DISTINCT FROM (r.started_at,r.ended_at)
-               AND candidate.started_at<r.ended_at AND r.started_at<candidate.ended_at
+               AND watch_tower.record_overlap_candidate(r.record_row,ROW(candidate.*)::watch_tower.record,
+                   r.deduplicate_interval,t.retention,p_enforce_retention)
              ORDER BY overlap_seconds DESC,candidate.id LIMIT 5
           ) other LEFT JOIN current_reviews v
             ON least(v.canonical_record_id,v.candidate_record_id)=least(r.id,other.id)
@@ -2466,6 +2486,9 @@ CREATE FUNCTION watch_tower.validate_event_plan_response() RETURNS trigger
 BEGIN
     PERFORM watch_tower.check_plan_actual_time(
         NEW.subject_id,NEW.domain_id,NEW.plan_id,NEW.record_type,NEW.occurred_at);
+    IF TG_OP='INSERT' THEN
+        PERFORM watch_tower.release_expired_plan_actuals(NEW.subject_id,NEW.domain_id,NEW.plan_id);
+    END IF;
     RETURN NEW;
 END $$;
 
@@ -2540,7 +2563,9 @@ BEGIN
     IF NEW.timetable_plan_id IS NULL THEN RETURN NEW; END IF;
     linked_revision := watch_tower.check_plan_actual_time(
         NEW.subject_id,NEW.domain_id,NEW.timetable_plan_id,NEW.record_type,NEW.occurred_at);
-    IF TG_OP='INSERT' THEN
+    IF TG_OP='INSERT' OR NEW.timetable_plan_id IS DISTINCT FROM OLD.timetable_plan_id THEN
+        PERFORM watch_tower.release_expired_plan_actuals(NEW.subject_id,NEW.domain_id,NEW.timetable_plan_id);
+        NEW.plan_actual_released := false;
         NEW.plan_revision := linked_revision;
     END IF;
     RETURN NEW;
@@ -3184,7 +3209,8 @@ CREATE VIEW watch_tower.readable_record AS
     erasure_requested_at,
     domain_id,
     plan_revision,
-    timetable_plan_id
+    timetable_plan_id,
+    plan_actual_released
    FROM watch_tower.record r
   WHERE ((deleted_at IS NULL) AND (erasure_requested_at IS NULL) AND watch_tower.record_source_access_allowed(subject_id, domain_id, id, payload));
 
@@ -4112,7 +4138,7 @@ FROM watch_tower.timetable_plan p
 JOIN watch_tower.timetable_record_type t ON (t.id,t.domain_id)=(p.record_type,p.domain_id)
 LEFT JOIN watch_tower.plan_source_adapter source ON source.id=p.source_adapter
 LEFT JOIN watch_tower.retained_record r
-  ON (r.subject_id,r.domain_id,r.timetable_plan_id)=(p.subject_id,p.domain_id,p.id)
+  ON (r.subject_id,r.domain_id,r.timetable_plan_id)=(p.subject_id,p.domain_id,p.id) AND NOT r.plan_actual_released
 LEFT JOIN watch_tower.timetable_plan_event_actual link
   ON (link.subject_id,link.domain_id,link.plan_id)=(p.subject_id,p.domain_id,p.id)
 LEFT JOIN watch_tower.retained_ingest_event event
@@ -5053,7 +5079,7 @@ CREATE INDEX record_timeline ON watch_tower.record USING btree (subject_id, doma
 -- Name: record_active_plan; Type: INDEX; Schema: watch_tower; Owner: -
 --
 
-CREATE UNIQUE INDEX record_active_plan ON watch_tower.record USING btree (subject_id, domain_id, timetable_plan_id) WHERE ((timetable_plan_id IS NOT NULL) AND (deleted_at IS NULL));
+CREATE UNIQUE INDEX record_active_plan ON watch_tower.record USING btree (subject_id, domain_id, timetable_plan_id) WHERE timetable_plan_id IS NOT NULL AND deleted_at IS NULL AND erasure_requested_at IS NULL AND NOT plan_actual_released;
 
 
 --
@@ -5799,7 +5825,7 @@ CREATE TRIGGER sync_plan_item_actuals AFTER UPDATE OF revision ON watch_tower.ti
 -- Name: record sync_record_plan_actual; Type: TRIGGER; Schema: watch_tower; Owner: -
 --
 
-CREATE TRIGGER sync_record_plan_actual AFTER INSERT OR DELETE OR UPDATE OF subject_id, domain_id, timetable_plan_id, deleted_at, erasure_requested_at ON watch_tower.record FOR EACH ROW EXECUTE FUNCTION watch_tower.sync_plan_actual_occupancy('record');
+CREATE TRIGGER sync_record_plan_actual AFTER INSERT OR DELETE OR UPDATE OF subject_id, domain_id, timetable_plan_id, deleted_at, erasure_requested_at, plan_actual_released ON watch_tower.record FOR EACH ROW EXECUTE FUNCTION watch_tower.sync_plan_actual_occupancy('record');
 
 
 --

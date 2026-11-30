@@ -139,6 +139,14 @@ class Fixture:
         with urlopen(Request(self.base + path, data=data, headers=headers), timeout=20) as response:
             return json.load(response)
 
+    def expect_status(self, path, bearer, body, status):
+        try:
+            self.request(path, bearer, body)
+        except HTTPError as error:
+            check(error.code == status, f"{path} returned {error.code}, expected {status}")
+        else:
+            raise RuntimeError(f"{path} succeeded, expected {status}")
+
     def start_api(self):
         log = self.stack.enter_context((self.directory / "api.log").open("ab"))
         self.api = subprocess.Popen([str(self.binary)], env=self.env, stdout=log, stderr=log)
@@ -224,12 +232,43 @@ class Fixture:
             "INSERT INTO watch_tower.series_profile(domain_id,kind,unit,retention,sample_schema,requires_record)"
             f" VALUES ('fixture','{SERIES_KIND}','count','1 day','{{\"type\":\"object\"}}',false)"
         )
-        for subject in SUBJECTS:
-            grant = self.request("/ingest/v1/sources", self.control, {
-                "subject_id": subject, "domain_id": "fixture", "source_id": "gateway",
-                "allowed_kinds": [EVENT_KIND], "allowed_series_kinds": [SERIES_KIND],
-            })
-            yield self.request("/ingest/v1/sources/broker-binding", grant["token"], {})
+        source_scope = {
+            "domain_id": "fixture", "source_id": "gateway", "mqtt": True,
+            "allowed_kinds": [EVENT_KIND], "allowed_series_kinds": [SERIES_KIND],
+        }
+        first = self.request("/ingest/v1/sources", self.control, {
+            **source_scope, "subject_id": SUBJECTS[0],
+        })
+        code = secrets.token_hex(32)
+        code_hash = hashlib.sha256(code.encode()).hexdigest()
+        # A pending MCP connection for the second subject, with its linked identity and consent.
+        self.sql(f"""
+            INSERT INTO watch_tower.identity_link(issuer,client_id,external_subject,subject_id)
+                VALUES ('fixture-issuer','fixture-client','second-fixture-account','scope-b');
+            INSERT INTO watch_tower.consent_grant(grant_id,subject_id,client_id,scope,version,granted_by_identity)
+                VALUES ('scope-b-write','scope-b','fixture-client','fixture.write',1,'second-fixture-account');
+            INSERT INTO watch_tower.data_connection
+                (subject_id,domain_id,source_id,mode,issuer,issuer_client_id,issuer_subject,write_grant_id,scope,code_hash,expires_at)
+                VALUES ('scope-b','fixture','gateway','external','fixture-issuer','fixture-client',
+                    'second-fixture-account','scope-b-write','{json.dumps(source_scope)}',
+                    decode('{code_hash}','hex'),now() + interval '10 minutes');
+        """)
+        claim_path = "/ingest/v1/connections/claim"
+        claim_request = {"mode": "external"}
+        docker("pause", self.broker)
+        try:
+            self.expect_status(claim_path, code, claim_request, 503)
+            check(self.sql("""SELECT count(*) FROM watch_tower.ingest_source
+                WHERE subject_id='scope-b' AND domain_id='fixture'""") == "0",
+                "failed claim left an active source")
+        finally:
+            docker("unpause", self.broker)
+        second = self.request(claim_path, code, claim_request)
+        self.expect_status(claim_path, code, claim_request, 401)
+        check(first["mqtt"]["event_topic"] != second["mqtt"]["event_topic"],
+              "registration and claim returned the same publisher topic")
+        print("Registration and claim provisioned separate brokers; a failed claim stayed retryable.", flush=True)
+        return first["mqtt"], second["mqtt"]
 
     def seed_single_mqtt(self):
         return self.request("/ingest/v1/sources", self.control, {
@@ -374,13 +413,8 @@ def check_hevy(fixture, pages, workout, secret):
 
 def smoke(fixture):
     fixture.start_api()
-    for path in ("/ingest/v1/mqtt", "/ingest/v1/mqtt/binding"):
-        try:
-            fixture.request(path, fixture.bridge_token, {})
-        except HTTPError as error:
-            check(error.code == 404, f"retired endpoint {path} returned {error.code}")
-        else:
-            raise RuntimeError(f"retired endpoint {path} is still serving requests")
+    for path in ("/ingest/v1/mqtt", "/ingest/v1/mqtt/binding", "/ingest/v1/sources/broker-binding"):
+        fixture.expect_status(path, fixture.bridge_token, {}, 404)
     first, second = fixture.seed()
     mqtt_token = fixture.seed_single_mqtt()
     hevy_token, liftosaur_token, key, secret = (secrets.token_hex(32) for _ in range(4))

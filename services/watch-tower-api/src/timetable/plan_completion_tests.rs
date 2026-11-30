@@ -251,3 +251,209 @@ async fn plan_completion_excludes_expired_actual_before_cleanup() -> Result<()> 
     assert_eq!(cleaned["habits"][0]["periods"][0]["actual"], 0);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
+async fn scheduled_goal_completion_uses_its_own_occurrence_plans() -> Result<()> {
+    let scratch = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(scratch.url()).await?;
+    let (subject, domain) = ("review-recurring", "review-recurring");
+    let db = pool.get().await?;
+    db.execute(
+        "INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')",
+        &[&subject],
+    )
+    .await?;
+    crate::ingest::register_record_type(
+        &pool,
+        &json!({
+            "domain_id":domain,"kind":"reading","unit":"entry","retention_seconds":31536000,
+            "schema":{"type":"object"}
+        }),
+    )
+    .await?;
+    let day = Utc::now().date_naive().pred_opt().context("fixture day")?;
+    let mut ids = Vec::new();
+    for (title, time) in [("Morning", "07:00"), ("Evening", "19:00")] {
+        let action = crate::ingest::create_habit(
+            &pool,
+            subject,
+            &json!({
+                "domain_id":domain,"record_type":"reading","aggregation":"plan_completion",
+                "title":title,"cadence":"daily","target_value":100,"timezone":"UTC","starts_on":day,
+                "schedule":{"local_time":time,"payload":{}}
+            }),
+        )
+        .await?;
+        ids.push(action["recurring_action_id"].clone());
+    }
+    let one_off = crate::ingest::write_plan(&pool, subject,"review",&json!({
+        "domain_id":domain,"record_type":"reading","operation":"create_plan",
+        "request_key":"one-off","planned_at":day.and_hms_opt(12,0,0).unwrap().and_utc(),"payload":{}
+    }),&Default::default()).await?;
+    assert_eq!(one_off["status"], "created");
+    let type_goal = crate::ingest::create_habit(&pool,subject,&json!({
+        "domain_id":domain,"record_type":"reading","aggregation":"plan_completion",
+        "title":"All plans","cadence":"daily","target_value":100,"timezone":"UTC","starts_on":day
+    })).await?;
+    let type_id = type_goal["recurring_action_id"]
+        .as_str()
+        .context("type goal ID")?;
+    let range = json!({"start":day,"end":day});
+    let initial = crate::timetable::domain_records::timeline(
+        &pool,
+        subject,
+        domain,
+        &Default::default(),
+        &range,
+    )
+    .await?;
+    let plans = initial["plans"]
+        .as_array()
+        .context("resolved occurrence plans")?;
+    assert_eq!(plans.len(), 3);
+    let morning = plans
+        .iter()
+        .find(|plan| plan["recurring_action_id"] == ids[0])
+        .context("morning plan")?;
+    let actual = crate::ingest::write_record(
+        &pool,
+        subject,
+        "review",
+        &json!({
+            "domain_id":domain,"record_type":"reading","operation":"create_record",
+            "request_key":"morning-actual","occurred_at":day.and_hms_opt(7,0,0).unwrap().and_utc(),
+            "payload":{},"plan_id":morning["id"]
+        }),
+    )
+    .await?;
+    let after = crate::timetable::domain_records::timeline(
+        &pool,
+        subject,
+        domain,
+        &Default::default(),
+        &range,
+    )
+    .await?;
+    let items = after["habits"].as_array().context("goal results")?;
+    for (id, expected) in ids.iter().zip([100, 0]) {
+        let item = items
+            .iter()
+            .find(|item| item["recurring_action_id"] == *id)
+            .context("scheduled goal")?;
+        assert_eq!(item["periods"][0]["planned_count"], 1);
+        assert_eq!(item["periods"][0]["actual"], expected);
+        assert_eq!(
+            evaluate(&pool, subject, domain, id.as_str().unwrap(), day).await?["actual"],
+            expected
+        );
+    }
+    assert_eq!(
+        evaluate(&pool, subject, domain, type_id, day).await?["actual"],
+        33
+    );
+    crate::ingest::write_record(
+        &pool,
+        subject,
+        "review",
+        &json!({
+            "domain_id":domain,"record_type":"reading","operation":"delete_record",
+            "id":actual["id"],"expected_revision":1
+        }),
+    )
+    .await?;
+    assert_eq!(
+        evaluate(&pool, subject, domain, ids[0].as_str().unwrap(), day).await?["actual"],
+        0
+    );
+    assert_eq!(
+        evaluate(&pool, subject, domain, ids[1].as_str().unwrap(), day).await?["actual"],
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
+async fn expired_plan_event_releases_registration_slot_before_cleanup() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    pool.get().await?.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ('audit-owner','UTC')",&[]).await?;
+    let (subject,domain,kind) = ("audit-owner","audit-plans","reading-event");
+    let registered = crate::ingest::register_type_mcp(&pool,&json!({
+        "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":86400,"schema":{"type":"object"}
+    }),"fixture").await?;
+    let plan_kind = registered["event_plan_record_type"].as_str().context("plan type")?;
+    let version = i32::try_from(registered["schema_version"].as_i64().context("event version")?)?;
+    let now = chrono::DateTime::<Utc>::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let old = now-Duration::hours(2);
+    let plan = crate::ingest::write_plan(&pool,subject,"fixture",&json!({
+        "domain_id":domain,"record_type":plan_kind,"operation":"create_plan","request_key":"p1","planned_at":old,"payload":{}
+    }),&Default::default()).await?;
+    let id = plan["id"].as_str().context("plan ID")?;
+    let event = |key: &str, at| crate::jetstream::Event {
+        subject_id:subject.into(),domain_id:domain.into(),kind:kind.into(),schema_version:version,
+        source_id:"fixture".into(),event_key:key.into(),occurred_at:at,payload:json!({}),plan_id:Some(id.into()),
+    };
+    crate::jetstream::persist(&pool,&event("old",old)).await?;
+    let db = pool.get().await?;
+    db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1",&[&domain]).await?;
+    let state = db.query_one("SELECT state FROM watch_tower.timetable_plan_completion WHERE plan_id=$1",&[&id]).await?;
+    assert_eq!(state.get::<_,&str>(0),"planned");
+    let left = event("new-left",now);
+    let right = event("new-right",now);
+    assert_eq!(crate::ingest::validate_event_plan(&**db,&left,id).await?,plan_kind);
+    let (one,two) = tokio::join!(
+        crate::jetstream::persist(&pool,&left),crate::jetstream::persist(&pool,&right));
+    assert_ne!(one.is_ok(),two.is_ok());
+    let (winner, loser) = if one.is_ok() { (&left, &right) } else { (&right, &left) };
+    assert!(crate::ingest::validate_event_plan(&**db,loser,id).await.is_err());
+    assert_eq!(crate::ingest::validate_event_plan(&**db,winner,id).await?,plan_kind);
+    crate::jetstream::persist(&pool,winner).await?;
+    assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.ingest_event WHERE domain_id=$1",&[&domain]).await?.get::<_,i64>(0),2);
+    crate::jetstream::purge_expired(&pool).await?;
+    assert_eq!(db.query_one("SELECT state,actual_event_key FROM watch_tower.timetable_plan_completion WHERE plan_id=$1",&[&id]).await?.get::<_,&str>(1),winner.event_key);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
+async fn overlap_review_rejects_expired_candidates() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    pool.get().await?.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ('audit-owner','UTC')",&[]).await?;
+    let (subject,domain,kind) = ("audit-owner","audit-overlap","reading");
+    crate::ingest::register_record_type(&pool,&json!({
+        "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":86400,"schema":{"type":"object"},
+        "deduplicate_interval":true
+    })).await?;
+    let now = chrono::DateTime::<Utc>::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let a_start=now-Duration::hours(3);
+    let b_start=now-Duration::hours(2);
+    let mut ids = Vec::new();
+    for (key,start,occurred,end) in [
+        ("old",a_start,now-Duration::hours(2),now-Duration::minutes(20)),
+        ("recent",b_start,now-Duration::minutes(30),now-Duration::minutes(10)),
+    ] {
+        let saved=crate::ingest::write_record(&pool,subject,"fixture",&json!({
+            "domain_id":domain,"record_type":kind,"operation":"create_record","request_key":key,
+            "source_identity":{"source_id":"fixture","source_record_id":key},
+            "occurred_at":occurred,"started_at":start,"ended_at":end,"payload":{}
+        })).await?;
+        ids.push(saved["id"].as_str().context("record ID")?.to_owned());
+    }
+    let db=pool.get().await?;
+    let review=crate::store::review_record_overlap(&pool,subject,domain,"review-current",&ids[1],1,&ids[0],1,"distinct","fixture").await?;
+    assert_eq!(review["inserted"],true);
+    db.execute("UPDATE watch_tower.timetable_record_type SET retention='1 hour' WHERE domain_id=$1",&[&domain]).await?;
+    let rows=db.query("SELECT (record_row).id,overlap_candidates FROM watch_tower.timeline_records($1,$2,$3,$4,true,100)",
+        &[&subject,&domain,&a_start,&now]).await?;
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0].get::<_,&str>(0),ids[1]);
+    assert_eq!(rows[0].get::<_,serde_json::Value>(1),json!([]));
+    assert!(crate::store::review_record_overlap(
+        &pool,subject,domain,"review-hidden",&ids[1],1,&ids[0],1,"duplicate","fixture"
+    ).await.is_err());
+    assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.record_overlap_review",&[]).await?.get::<_,i64>(0),1);
+    Ok(())
+}

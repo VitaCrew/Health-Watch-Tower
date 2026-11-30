@@ -212,9 +212,9 @@ pub(super) async fn confirm_plan(
     let record = tx
         .query_opt(
             "SELECT id,revision,occurred_at,payload,replayed
-             FROM watch_tower.confirm_plan_response($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+             FROM watch_tower.confirm_plan_response($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
             &[&subject, &domain, &kind, &plan, &id, &key, &time, &body, &source, &actor, &generated_time_field,
-              &source_record_id],
+              &source_record_id, &policy.request_namespace.is_some()],
         )
         .await
         .map_err(|error| super::domain_records::response_policy_error(error.into()))?
@@ -223,7 +223,7 @@ pub(super) async fn confirm_plan(
     let replayed: bool = record.get(4);
     if !replayed {
         super::journal::publish_confirmation(tx, super::journal::Change {
-            subject, domain, record_id:&id, record_type:kind, revision:1,
+            subject, domain, record_id:record.get(0), record_type:kind, revision:1,
             occurred_at:accepted, payload:record.get(3),
         }, source_adapter).await?;
     }

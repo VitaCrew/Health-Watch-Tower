@@ -88,6 +88,19 @@ BEGIN
     );
 END $$;
 
+CREATE FUNCTION watch_tower.lock_retained_series_parent(p_subject text, p_domain text, p_id text)
+RETURNS TABLE(id text,revision bigint) LANGUAGE plpgsql AS $$
+BEGIN
+    -- Read eligibility after locking the parent so a concurrent erasure or
+    -- revision cannot leave the caller using the earlier record snapshot.
+    PERFORM FROM watch_tower.record r
+     WHERE (r.subject_id,r.domain_id,r.id)=(p_subject,p_domain,p_id) FOR SHARE OF r;
+    IF NOT FOUND THEN RETURN; END IF;
+    RETURN QUERY
+        SELECT active.id,active.revision FROM watch_tower.retained_record active
+         WHERE (active.subject_id,active.domain_id,active.id)=(p_subject,p_domain,p_id);
+END $$;
+
 CREATE FUNCTION watch_tower.write_series_samples(p_subject text, p_domain text, p_kind text, p_source text, p_samples jsonb, p_provenance jsonb, p_parent text) RETURNS bigint
     LANGUAGE plpgsql
     AS $$
@@ -101,11 +114,7 @@ BEGIN
         RAISE check_violation USING MESSAGE='subject is unavailable';
     END IF;
     IF p_parent IS NOT NULL THEN
-        PERFORM FROM watch_tower.record r
-         WHERE (r.subject_id,r.domain_id,r.id)=(p_subject,p_domain,p_parent)
-           AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
-           AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,r.payload)
-         FOR SHARE OF r;
+        PERFORM FROM watch_tower.lock_retained_series_parent(p_subject,p_domain,p_parent);
         IF NOT FOUND THEN
             RAISE check_violation USING MESSAGE='parent record is unavailable';
         END IF;
@@ -174,7 +183,7 @@ SELECT s.subject_id,s.domain_id,s.kind,s.source_id,s.occurred_at,s.sample_key,s.
 FROM watch_tower.series_sample s JOIN watch_tower.series_profile p USING(domain_id,kind)
 WHERE s.occurred_at >= watch_tower.series_retention_cutoff(p.retention)
   AND (s.parent_record_id IS NULL OR EXISTS (
-      SELECT FROM watch_tower.readable_record r
+      SELECT FROM watch_tower.retained_record r
       WHERE (r.subject_id,r.domain_id,r.id)=(s.subject_id,s.domain_id,s.parent_record_id)
   ))
   AND watch_tower.series_source_access_allowed(s.subject_id,s.domain_id,s.kind,s.source_id,s.provenance);

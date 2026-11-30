@@ -17,7 +17,7 @@ pub(super) fn tools() -> Vec<Value> {
     vec![
         json!({"name":BEGIN,"description":"Start an external or managed data connection. Give the short-lived, single-use claim code to the authorized publisher or worker. Never supply provider credentials here.",
             "inputSchema":schema(json!({"domain_id":identifier,"source_id":identifier,
-                "mode":{"enum":["external","managed"]},"allowed_kinds":kinds,
+                "mode":{"enum":["external","managed"]},"mqtt":{"type":"boolean","description":"Provision broker credentials when the recipient claims the connection."},"allowed_kinds":kinds,
                 "allowed_series_kinds":kinds,"allowed_record_types":kinds}), &["domain_id","source_id","mode"])}),
         json!({"name":STATUS,"description":"Get the lifecycle status of a data connection.",
             "inputSchema":schema(json!({"domain_id":identifier,"source_id":identifier}), &["domain_id","source_id"]),
@@ -183,8 +183,6 @@ pub(super) async fn claim(
     let args: Value = row.get(5);
     let reconnect: bool = row.get(6);
     let scope: DataSourceRequest = serde_json::from_value(args).map_err(internal)?;
-    let mqtt_available = state.mqtt_bridge_token.is_some()
-        && (!scope.allowed_kinds.is_empty() || !scope.allowed_series_kinds.is_empty());
     if !crate::store::lock_active_subject(&*tx, &subject)
         .await
         .map_err(internal)?
@@ -221,17 +219,17 @@ pub(super) async fn claim(
     {
         return Err(denied());
     }
-    let mut registration = issue_source(
-        &*tx,
+    let registration = issue_source_with_publisher(
+        &state.pool,
+        &tx,
         &scope.for_subject(&subject),
         Some((&identity, &grant)),
         reconnect,
+        state.mqtt_broker.as_ref(),
+        state.mqtt_bridge_token.as_deref().map(String::as_str),
     )
     .await?;
     tx.commit().await.map_err(internal)?;
-    if mqtt_available {
-        registration["broker_binding_path"] = json!(super::mqtt_http::BROKER_BINDING_PATH);
-    }
     Ok(([(CACHE_CONTROL, "no-store")], Json(registration)))
 }
 

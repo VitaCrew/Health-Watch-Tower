@@ -794,6 +794,7 @@ async fn erase_subject_transaction(
         .iter()
         .map(|table| (erase_table_key(table), table))
         .collect();
+    let record_cleanup = crate::record_disposal::capture_subject(&tx, &request.subject_id).await?;
     let mut deleted_tables = 0usize;
     let mut deleted_rows = 0u64;
     for key in order {
@@ -837,6 +838,7 @@ async fn erase_subject_transaction(
             deleted_rows += count;
         }
     }
+    crate::record_disposal::redact_subject(&tx, &request.subject_id, record_cleanup).await?;
     let subject_deleted = tx
         .execute(
             "DELETE FROM watch_tower.subject WHERE id=$1",
@@ -1922,4 +1924,83 @@ mod tests {
         assert_eq!(db.execute(insert,&[&"study",&"manifest-note"]).await?,1);
         Ok(())
     }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL in WATCH_TOWER_TEST_DATABASE_URL"]
+async fn subject_erasure_uses_registered_record_redaction_and_rolls_back_on_failure() -> Result<()> {
+    let scratch = crate::test_database::TestDatabase::new("WATCH_TOWER_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(scratch.url()).await?;
+    let db = pool.get().await?;
+    db.batch_execute(r#"
+        INSERT INTO watch_tower.subject(id,timezone) VALUES ('review-record','UTC'),('review-subject','UTC'),('review-retain','UTC');
+        INSERT INTO watch_tower.timetable_record_type(id,domain_id,record_schema)
+        VALUES ('note','review-erasure','{"type":"object"}');
+        INSERT INTO watch_tower.record(id,subject_id,domain_id,record_type,occurred_at,payload)
+        VALUES ('individual-note','review-record','review-erasure','note',now(),'{"projection_key":"individual-derived"}'),
+               ('subject-note','review-subject','review-erasure','note',now(),'{"projection_key":"subject-derived"}'),
+               ('subject-note','review-retain','review-erasure','note',now(),'{"projection_key":"retained-derived"}');
+
+        CREATE SCHEMA review_derived;
+        CREATE TABLE review_derived.entries(key text PRIMARY KEY, value text NOT NULL);
+        INSERT INTO review_derived.entries VALUES ('individual-derived','synthetic'),('subject-derived','synthetic'),('retained-derived','synthetic');
+        CREATE TABLE review_derived.block_redaction(enabled boolean);
+        INSERT INTO watch_tower.subject_erasure_schema(schema_name) VALUES ('review_derived');
+        CREATE FUNCTION review_derived.capture(input jsonb) RETURNS jsonb LANGUAGE sql STABLE AS $$
+            SELECT r.payload FROM watch_tower.record r
+             WHERE (r.subject_id,r.domain_id,r.id)=
+                   (input->>'subject_id',input->>'domain_id',input->>'record_id')
+        $$;
+        CREATE FUNCTION review_derived.redact(input jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+        BEGIN
+            IF EXISTS(SELECT FROM review_derived.block_redaction) THEN
+                RAISE EXCEPTION 'fixture redaction blocked';
+            END IF;
+            DELETE FROM review_derived.entries WHERE key=input#>>'{captured,projection_key}';
+            RETURN to_jsonb(FOUND);
+        END $$;
+        INSERT INTO watch_tower.record_lifecycle_consumer(id,capture_handler,redact_handler)
+        VALUES('review-derived','review_derived.capture(jsonb)','review_derived.redact(jsonb)');
+        INSERT INTO watch_tower.record_disposal_subscription(consumer,domain_filter,record_type_filter)
+        VALUES('review-derived','review-erasure','note');
+    "#).await?;
+    let record = erase_record(scratch.url(),serde_json::from_value(json!({
+        "subject_id":"review-record","domain_id":"review-erasure","record_id":"individual-note",
+        "actor_identity":"review","confirmation":"ERASE review-record/review-erasure/individual-note"
+    }))?).await?;
+    assert_eq!(record["erased"],true);
+    assert_eq!(record["updated_consumers"],json!(["review-derived"]));
+    assert!(db.query_one(
+        "SELECT NOT EXISTS(SELECT FROM review_derived.entries WHERE key='individual-derived')",&[],
+    ).await?.get::<_,bool>(0));
+
+    let local = tokio::net::TcpListener::bind(("127.0.0.1",0)).await?;
+    let fga = reqwest::Url::parse(&format!("http://{}",local.local_addr()?))?;
+    let router = axum::Router::new()
+        .route("/stores/fixture/read",axum::routing::post(|| async {axum::Json(json!({"tuples":[]}))}));
+    let server = tokio::spawn(async move {axum::serve(local,router).await});
+    let mut client = pool.get().await?;
+    let request = EraseSubjectRequest {
+        subject_id:"review-subject".into(),actor_identity:"review".into(),confirmation:"fixture".into()
+    };
+    db.execute("INSERT INTO review_derived.block_redaction VALUES (true)", &[]).await?;
+    let http = reqwest::Client::new();
+    let error = erase_subject_transaction(&mut client,&request,&http,&fga,"fixture","model",None)
+        .await.expect_err("redaction failure must stop subject erasure");
+    assert!(error.chain().any(|cause| cause.to_string().contains("fixture redaction blocked")));
+    assert!(db.query_one(
+        "SELECT EXISTS(SELECT FROM watch_tower.record WHERE subject_id='review-subject')
+                AND EXISTS(SELECT FROM review_derived.entries WHERE key='subject-derived')",&[],
+    ).await?.get::<_,bool>(0));
+    db.execute("DELETE FROM review_derived.block_redaction", &[]).await?;
+    let erased = erase_subject_transaction(&mut client,&request,&http,&fga,"fixture","model",None).await;
+    server.abort();
+    assert_eq!(erased?["erased"],true);
+    assert!(db.query_one(
+        "SELECT NOT EXISTS(SELECT FROM watch_tower.record WHERE subject_id='review-subject')
+                AND NOT EXISTS(SELECT FROM review_derived.entries WHERE key='subject-derived')
+                AND EXISTS(SELECT FROM review_derived.entries WHERE key='retained-derived')
+                AND EXISTS(SELECT FROM watch_tower.record WHERE subject_id='review-retain' AND id='subject-note')",&[],
+    ).await?.get::<_,bool>(0));
+    Ok(())
 }

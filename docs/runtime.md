@@ -10,7 +10,7 @@ The gateway installs schema version 200 in a transaction protected by an advisor
 
 The production installer starts with an empty subject registry and empty record, event, series, follow-up role, and state machine registries. Integration tests load their fixtures explicitly.
 
-`create_data_habit` selects a registered record type or event kind and an aggregation. Each habit is stored as one recurring action. An optional schedule generates linked timetable plans. Check-ins and period evaluations use the same action ID within the subject and domain.
+`create_data_habit` selects a registered record type or event kind and an aggregation. Each habit is stored as one recurring action. An optional schedule generates linked timetable plans. Check-ins and period evaluations use the same action ID within the subject and domain. A scheduled action’s plan completion counts its own occurrence plans. A plan-completion goal without a schedule counts all plans of the registered type.
 
 Record type names are scoped to their domain. Each type can register a separate `plan_schema`, require a plan link with `requires_plan`, and restrict the record payload's `response` with `allowed_responses`. A plan can set `payload.response_window` with RFC 3339 `opens_at` and `closes_at` timestamps. The same check accepts linked records and events at the opening instant and rejects them at the closing instant. Plans, their revisions, and linked actuals use the subject and domain together as their scope.
 

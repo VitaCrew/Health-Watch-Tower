@@ -248,7 +248,7 @@ async fn query_timetable(
     start: NaiveDate,
     end: NaiveDate,
 ) -> Result<Value> {
-    materialize_occurrences(client, subject, domain, start, end, None).await?;
+    materialize_occurrences(client, subject, domain, start, end, None, None).await?;
     let habits = client.query(
         "SELECT h.id,h.title,h.cadence,h.target_value,coalesce(zone.name,'UTC'),h.starts_on,h.revision,
                 rule.aggregation, rule.record_type, kind.quantity_field, kind.unit, kind.completion_filter,
@@ -283,13 +283,14 @@ async fn query_timetable(
         let schedule: Option<Value> = habit.get(14);
         let followup_role: Option<&str> = habit.get(15);
         let filter = expression.map(Filter::compile).transpose()?;
+        let action = schedule.is_some().then_some(id.as_str());
         let lower = start.max(begins);
         let first_period = period_start(lower, &cadence);
         let last_period = period_start(end, &cadence);
         if aggregation == "plan_completion" {
             let last_day = last_period + chrono::Duration::days(if cadence == "weekly" { 6 } else { 0 });
             materialize_occurrences(
-                client, subject, domain, first_period, last_day, record_type.as_deref(),
+                client, subject, domain, first_period, last_day, record_type.as_deref(), action,
             ).await?;
         }
         let mut periods = Vec::new();
@@ -306,6 +307,7 @@ async fn query_timetable(
                 domain,
                 kind: ingest_kind.as_deref().or(record_type.as_deref()).unwrap_or_default(),
                 aggregation: &aggregation,
+                occurrence_plans_only: action.is_some(),
                 quantity_field: quantity_field.as_deref(),
                 completion_filter: completion_filter.as_ref(),
                 start: interval_start,
@@ -337,6 +339,7 @@ pub(super) async fn materialize_occurrences(
     start: NaiveDate,
     end: NaiveDate,
     record_type: Option<&str>,
+    action: Option<&str>,
 ) -> Result<()> {
     client.execute(
         "WITH candidates AS (
@@ -353,6 +356,7 @@ pub(super) async fn materialize_occurrences(
              WHERE (a.subject_id,a.domain_id)=($1,$2) AND a.schedule IS NOT NULL
                AND a.deleted_at IS NULL AND rule.record_type IS NOT NULL
                AND ($5::text IS NULL OR rule.record_type=$5)
+               AND ($6::text IS NULL OR a.id=$6)
                AND (NOT (a.schedule ? 'weekdays') OR EXISTS (
                    SELECT 1 FROM jsonb_array_elements_text(a.schedule->'weekdays') AS weekday(value)
                     WHERE value=(extract(isodow FROM day)::int)::text
@@ -363,7 +367,7 @@ pub(super) async fn materialize_occurrences(
         SELECT subject_id,domain_id,record_type,'recurring:'||action_id||':'||occurrence_date::text,
                planned_at,payload,action_id,occurrence_date FROM candidates
         ON CONFLICT DO NOTHING",
-        &[&subject, &domain, &start, &end, &record_type],
+        &[&subject, &domain, &start, &end, &record_type, &action],
     ).await?;
     Ok(())
 }

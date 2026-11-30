@@ -50,17 +50,11 @@ pub fn router(pool: Pool, admin_token: String, event_ingest: bool) -> Router {
     } else {
         app
     };
-    let mqtt_bridge_token = std::env::var("WATCH_TOWER_MQTT_BRIDGE_TOKEN")
-        .ok().filter(|token| token.len() >= 32).map(Arc::new);
+    let mqtt_bridge_token = mqtt_bridge_secret().map(Arc::new);
     let mqtt_broker = mqtt_bridge_token.as_ref().and_then(|_| mqtt_broker::Broker::configured());
     if let Some(broker) = mqtt_broker.clone() {
         broker.start(pool.clone());
     }
-    let app = if mqtt_bridge_token.is_some() {
-        app.route(mqtt_http::BROKER_BINDING_PATH, post(mqtt_http::bind))
-    } else {
-        app
-    };
     app
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .with_state(StateData {
@@ -69,6 +63,12 @@ pub fn router(pool: Pool, admin_token: String, event_ingest: bool) -> Router {
             mqtt_bridge_token,
             mqtt_broker,
         })
+}
+
+fn mqtt_bridge_secret() -> Option<String> {
+    std::env::var("WATCH_TOWER_MQTT_BRIDGE_TOKEN")
+        .ok()
+        .filter(|secret| secret.len() >= 32)
 }
 
 pub fn mcp_tools() -> Vec<Value> {
@@ -167,6 +167,7 @@ pub fn mcp_tools() -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{
                 "domain_id":{"type":"string","minLength":1,"maxLength":160},
                 "source_id":{"type":"string","minLength":1,"maxLength":160},
+                "mqtt":{"type":"boolean","description":"Also provision broker credentials and allowed publish topics."},
                 "allowed_kinds":{"type":"array","maxItems":100,"items":{"type":"string","minLength":1,"maxLength":160}},
                 "allowed_series_kinds":{"type":"array","maxItems":100,"items":{"type":"string","minLength":1,"maxLength":160}},
                 "allowed_record_types":{"type":"array","maxItems":100,
@@ -787,6 +788,8 @@ struct SourceRequest {
     domain_id: String,
     source_id: String,
     #[serde(default)]
+    mqtt: bool,
+    #[serde(default)]
     allowed_kinds: Vec<String>,
     #[serde(default)]
     allowed_series_kinds: Vec<String>,
@@ -798,10 +801,16 @@ async fn register_source(
     State(state): State<StateData>,
     headers: HeaderMap,
     Json(request): Json<SourceRequest>,
-) -> std::result::Result<Json<Value>, (StatusCode, String)> {
+) -> std::result::Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), (StatusCode, String)> {
     admin(&state, &headers)?;
-    let client = state.pool.get().await.map_err(internal)?;
-    issue_source(&**client, &request, None, false).await.map(Json)
+    let mut client = state.pool.get().await.map_err(internal)?;
+    let tx = client.transaction().await.map_err(internal)?;
+    let registration = issue_source_with_publisher(
+        &state.pool, &tx, &request, None, false,
+        state.mqtt_broker.as_ref(), state.mqtt_bridge_token.as_deref().map(String::as_str),
+    ).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], Json(registration)))
 }
 
 #[derive(Deserialize)]
@@ -809,6 +818,8 @@ async fn register_source(
 struct DataSourceRequest {
     domain_id: String,
     source_id: String,
+    #[serde(default)]
+    mqtt: bool,
     #[serde(default)]
     allowed_kinds: Vec<String>,
     #[serde(default)]
@@ -823,6 +834,7 @@ impl DataSourceRequest {
             subject_id: subject_id.to_owned(),
             domain_id: self.domain_id,
             source_id: self.source_id,
+            mqtt: self.mqtt,
             allowed_kinds: self.allowed_kinds,
             allowed_series_kinds: self.allowed_series_kinds,
             allowed_record_types: self.allowed_record_types,
@@ -850,7 +862,11 @@ pub(crate) async fn register_data_source(
          FOR SHARE",
         &[&identity.issuer,&identity.client_id,&identity.subject,&subject],
     ).await?.is_some(), "source issuer identity is no longer active");
-    let registration = issue_source(&*tx, &request, Some((identity,expected_grant)), false).await
+    let broker = request.mqtt.then(mqtt_broker::Broker::configured).flatten();
+    let secret = request.mqtt.then(mqtt_bridge_secret).flatten();
+    let registration = issue_source_with_publisher(
+        pool, &tx, &request, Some((identity,expected_grant)), false, broker.as_ref(), secret.as_deref(),
+    ).await
         .map_err(|(_, message)| anyhow::anyhow!(message))?;
     tx.commit().await?;
     Ok(registration)
@@ -865,6 +881,9 @@ async fn validate_source_scope(
     ensure_identifier(&request.source_id, "source_id")?;
     let kind_count = request.allowed_kinds.len() + request.allowed_series_kinds.len()
         + request.allowed_record_types.len();
+    if request.mqtt && request.allowed_kinds.is_empty() && request.allowed_series_kinds.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "MQTT requires at least one event or series kind".into()));
+    }
     if !(1..=100).contains(&kind_count) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -902,6 +921,24 @@ async fn validate_source_scope(
         ));
     }
     Ok(())
+}
+
+async fn issue_source_with_publisher(
+    pool: &Pool,
+    tx: &tokio_postgres::Transaction<'_>,
+    request: &SourceRequest,
+    delegation: Option<(&watch_tower_core::policy::ExternalIdentity, &str)>,
+    reconnect: bool,
+    broker: Option<&mqtt_broker::Broker>,
+    secret: Option<&str>,
+) -> std::result::Result<Value, (StatusCode, String)> {
+    let mut registration = issue_source(tx, request, delegation, reconnect).await?;
+    if request.mqtt {
+        let (broker, secret) = broker.zip(secret).ok_or_else(mqtt_http::publisher_unavailable)?;
+        let token = registration["token"].as_str().ok_or_else(|| internal("source token missing"))?;
+        registration["mqtt"] = mqtt_http::provision_publisher(pool, tx, request, token, broker, secret).await?;
+    }
+    Ok(registration)
 }
 
 async fn issue_source(
@@ -1437,7 +1474,7 @@ mod tests {
         ]);
         let desk_edit = json!({
             "domain_id":domain,"record_type":record_type,"operation":"update_plan",
-            "id":"loan-desk","expected_revision":1,"planned_at":open,
+            "id":"loan-desk","expected_revision":1,"planned_at":open + chrono::Duration::minutes(4),
             "payload":{"title":"Return at the desk","response_window":{"opens_at":open,"closes_at":close}}
         });
         assert!(write_plan(&pool, subject, "fixture", &desk_edit, &wrong_binding).await.is_err());
@@ -1512,6 +1549,35 @@ mod tests {
         assert_eq!(plan["state"],"completed");
         let health = crate::timetable::domain_records::timeline(&pool,subject,"health",&Default::default(),&range).await?;
         assert!(!health["plans"].as_array().unwrap().iter().any(|plan|plan["id"]=="loan-desk"));
+
+        db.execute(
+            "UPDATE watch_tower.timetable_record_type SET retention='7 minutes' WHERE domain_id=$1",
+            &[&domain],
+        ).await?;
+        record["occurred_at"] = json!(open + chrono::Duration::minutes(4));
+        let replacement = write_registered_record(&pool, subject, "fixture:desk", &record, &bindings).await?;
+        assert_eq!(replacement["status"],"created");
+        assert_ne!(replacement["id"],"loan-desk");
+        let replacement_id = replacement["id"].as_str().context("replacement ID")?;
+        let replay = write_registered_record(&pool, subject, "fixture:retry", &record, &bindings).await?;
+        assert_eq!(replay,json!({"id":replacement_id,"revision":1,"status":"replayed"}));
+        let completion = db.query_one(
+            "SELECT c.actual_id,r.plan_actual_released,h.snapshot->>'timetable_plan_id'
+             FROM watch_tower.timetable_plan_completion c
+             JOIN watch_tower.record r ON (r.subject_id,r.domain_id,r.id)=(c.subject_id,c.domain_id,'loan-desk')
+             JOIN watch_tower.record_revision h
+               ON (h.subject_id,h.domain_id,h.record_id,h.revision)=(r.subject_id,r.domain_id,r.id,1)
+             WHERE (c.subject_id,c.domain_id,c.plan_id)=($1,$2,'loan-desk')",
+            &[&subject,&domain],
+        ).await?;
+        assert_eq!(completion.get::<_, &str>(0),replacement_id);
+        assert!(completion.get::<_, bool>(1));
+        assert_eq!(completion.get::<_, &str>(2),"loan-desk");
+        let journal_record: String = db.query_one(
+            "SELECT input->>'record_id' FROM public.fixture_plan_response_journal WHERE input->>'record_id'=$1",
+            &[&replacement_id],
+        ).await?.get(0);
+        assert_eq!(journal_record,replacement_id);
         Ok(())
     }
 

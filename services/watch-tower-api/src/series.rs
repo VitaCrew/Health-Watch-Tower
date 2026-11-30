@@ -65,14 +65,10 @@ async fn parent_record(
     }
     ensure!(id.is_none() || lineage.is_none(), "supply one parent record reference");
     let row = tx.query_opt(
-        "SELECT r.id,r.revision FROM watch_tower.record r
-          WHERE (r.subject_id,r.domain_id)=($1,$2)
-            AND (r.id=$3 OR r.id=(SELECT i.record_id FROM watch_tower.record_source_erasure_identity i
+        "SELECT p.id,p.revision FROM watch_tower.lock_retained_series_parent(
+            $1,$2,coalesce($3::text,(SELECT i.record_id FROM watch_tower.record_source_erasure_identity i
                 WHERE (i.subject_id,i.domain_id)=($1,$2) AND i.client_submitted
-                  AND i.identity_hash=watch_tower.record_source_scope_hash($1,$2,$4)))
-            AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
-            AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,r.payload)
-          FOR SHARE OF r",
+                  AND i.identity_hash=watch_tower.record_source_scope_hash($1,$2,$4)))) p",
         &[&subject,&domain,&id,&lineage],
     ).await?.context("parent record is unavailable")?;
     Ok(Some((row.get(0), row.get(1))))
