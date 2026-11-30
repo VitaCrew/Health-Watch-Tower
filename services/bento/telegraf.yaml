@@ -15,25 +15,35 @@ pipeline:
     - try:
         - mapping: |
             map occurred_at {
-              let millis = this.int64()
+              let millis = if this.type() == "number" && this == this.int64() {
+                this.int64()
+              } else { throw("expected an integer timestamp in milliseconds") }
               let seconds = ($millis / 1000.0).floor()
               let fraction = $millis - $seconds * 1000
               root = $seconds.ts_format("2006-01-02T15:04:05", "UTC") + ".%03dZ".format($fraction)
             }
+            map series_batch {
+              let samples = this.metrics.map_each(m -> {
+                "sample_key": m.tags.sample_key.or(m.tags.event_key),
+                "occurred_at": m.timestamp.apply("occurred_at"),
+                "value": m.fields
+              })
+              let batch_hash = {"kind": this.kind, "samples": $samples}.format_json().hash("sha256").encode("hex")
+              root.kind = this.kind
+              root.request_key = this.request_key.or("telegraf-" + $batch_hash)
+              root.samples = $samples
+            }
             let metrics = if this.metrics.type() == "array" && this.metrics.length() >= 1 && this.metrics.length() <= 500 {
               this.metrics
             } else { throw("expected 1 to 500 metrics") }
-            let to_series = this.series_kind != null
+            let series_kind = this.series_kind.or(metadata("header_X-Watch-Tower-Series-Kind")).or(null)
+            let to_series = $series_kind != null
             let converted = if $to_series {
-              {
-                "kind": this.series_kind,
+              ({
+                "kind": $series_kind,
                 "request_key": this.request_key,
-                "samples": $metrics.map_each(m -> {
-                  "sample_key": m.tags.sample_key,
-                  "occurred_at": m.timestamp.apply("occurred_at"),
-                  "value": m.fields
-                })
-              }
+                "metrics": $metrics
+              }).apply("series_batch")
             } else {
               {"events": $metrics.map_each(m -> {
                 "kind": m.tags.kind.or(m.name),

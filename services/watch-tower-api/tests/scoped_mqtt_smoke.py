@@ -178,6 +178,7 @@ class Fixture:
             "-e", f"WATCH_TOWER_MQTT_PASSWORD={self.mqtt_password}",
             "-e", f"WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD={self.bridge_password}",
             "-e", f"WATCH_TOWER_MQTT_BRIDGE_TOKEN={self.bridge_token}",
+            "-e", "WATCH_TOWER_TELEGRAF_INTAKE=1",
             "-e", "WATCH_TOWER_HEVY_SYNC=1",
             "-e", f"WATCH_TOWER_HEVY_API=http://{api_host}:{provider_port}/v1",
             "-e", f"WATCH_TOWER_HEVY_API_KEY={api_key}",
@@ -200,7 +201,8 @@ class Fixture:
             network=network,
         )
         port = 4195 if network else self.port(container, "4195/tcp")
-        self.webhook_url = f"http://127.0.0.1:{port}/webhooks/hevy"
+        self.bento_url = f"http://127.0.0.1:{port}"
+        self.webhook_url = self.bento_url + "/webhooks/hevy"
         return container
 
     def seed_managed(self, provider, token):
@@ -411,6 +413,95 @@ def check_hevy(fixture, pages, workout, secret):
     print("Hevy signature, account isolation, webhook replay, scheduled pagination, update and delete passed.", flush=True)
 
 
+def check_telegraf(fixture):
+    domain = "telegraf-fixture"
+    kind = "metric"
+    schema = {"type": "object", "required": ["value"], "properties": {"value": {"type": "integer"}}}
+    event_type = fixture.request("/ingest/v1/types", fixture.control, {
+        "domain_id": domain, "kind": kind, "unit": "count", "retention_seconds": 86400, "schema": schema,
+    })
+    fixture.sql(
+        "INSERT INTO watch_tower.series_profile(domain_id,kind,unit,retention,sample_schema,requires_record)"
+        f" VALUES ('{domain}','{kind}','count','1 day','{json.dumps(schema)}',false)"
+    )
+    source = {
+        "subject_id": "scope-a", "domain_id": domain, "allowed_kinds": [kind],
+        "allowed_series_kinds": [kind],
+    }
+    token = fixture.request("/ingest/v1/sources", fixture.control, {**source, "source_id": "collector"})["token"]
+    series_only = fixture.request("/ingest/v1/sources", fixture.control, {
+        **source, "source_id": "series-only", "allowed_kinds": [],
+    })["token"]
+    timestamp = datetime.now(timezone.utc).replace(microsecond=123000)
+    millis = int(timestamp.timestamp()) * 1000 + timestamp.microsecond // 1000
+    exact_integer = 9007199254740993
+
+    def metric(key, value):
+        return {
+            "name": kind, "timestamp": millis,
+            "tags": {"event_key": key, "schema_version": str(event_type["schema_version"]), "sample_key": key},
+            "fields": {"value": value, "nested": [1, "text"]},
+        }
+
+    def submit(payload, credential, series_kind=None):
+        request = Request(fixture.bento_url + "/telegraf", data=json.dumps(payload).encode(), headers={
+            "Authorization": "Bearer " + credential, "Content-Type": "application/json",
+        })
+        if series_kind is not None:
+            request.add_header("X-Watch-Tower-Series-Kind", series_kind)
+        try:
+            with urlopen(request, timeout=26) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, json.load(error)
+
+    fixture.expect_status("/ingest/v1/telegraf", token, {"metrics": []}, 404)
+    check(submit({"metrics": [metric("invalid-batch-item", 1), metric("bad", "string")]}, token)[0] == 422,
+          "invalid event batch was not rejected")
+    check(submit({"metrics": [metric("forbidden", 1)]}, series_only)[0] == 403,
+          "a series-only source was allowed to submit events")
+    events = {"metrics": [metric("one", exact_integer), metric("two", 2)]}
+    for _ in range(2):
+        check(submit(events, token) == (202, {"status": "queued", "accepted": 2}),
+              "event conversion or batch replay failed")
+    retry(lambda: fixture.sql(f"SELECT count(*) FROM watch_tower.ingest_event WHERE domain_id='{domain}'") == "2",
+          "the valid event batch did not persist exactly twice by event key")
+    check(fixture.sql(f"""
+        SELECT count(*) FROM watch_tower.ingest_event
+        WHERE domain_id='{domain}' AND source_id='collector' AND event_key='one'
+          AND occurred_at='{timestamp.isoformat()}' AND payload->>'value'='{exact_integer}'
+          AND payload->'nested'='[1,"text"]'::jsonb
+    """) == "1", "the adapter changed the original timestamp, number, source, or payload")
+    check(submit({"metrics": [metric("one", 3)]}, token)[0] == 202,
+          "a validated event never reached the JetStream writer")
+    retry(lambda: fixture.sql(f"""SELECT count(*) FROM watch_tower.ingest_event_failure
+        WHERE domain_id='{domain}' AND reason_code='event_replay_conflict'""") == "1",
+          "the writer did not report the changed replay")
+    check(fixture.sql(f"""SELECT payload->>'value' FROM watch_tower.ingest_event
+        WHERE domain_id='{domain}' AND event_key='one'""") == str(exact_integer),
+          "the changed replay overwrote the original event")
+    samples = {"metrics": [metric("sample-one", 1)]}
+    first_status, first = submit(samples, token, series_kind=kind)
+    replay_status, replay = submit(samples, token, series_kind=kind)
+    check(first_status == replay_status == 200 and first["status"] == "accepted" and replay["status"] == "replayed",
+          "series conversion or batch replay failed")
+    retry_batch = {"metrics": [metric("offline-one", 4), metric("offline-two", 5)]}
+    stop_api(fixture.api)
+    check(submit(retry_batch, token)[0] == 503, "a batch was acknowledged while the API was offline")
+    fixture.start_api()
+    check(submit(retry_batch, token) == (202, {"status": "queued", "accepted": 2}),
+          "the same event batch could not be retried after the API restarted")
+    retry(lambda: fixture.sql(f"""SELECT count(*) FROM watch_tower.ingest_event
+        WHERE domain_id='{domain}' AND event_key LIKE 'offline-%'""") == "2",
+          "the retried batch did not reach storage")
+    fixture.request("/ingest/v1/sources/collector/revoke", fixture.control, {
+        "subject_id": "scope-a", "domain_id": domain,
+    })
+    check(submit(events, token)[0] == 401 and submit(samples, token, series_kind=kind)[0] == 401,
+          "the adapter accepted a revoked source")
+    print("Telegraf batches used both shared endpoints and preserved timestamps, payloads, replay, and source permissions.", flush=True)
+
+
 def smoke(fixture):
     fixture.start_api()
     for path in ("/ingest/v1/mqtt", "/ingest/v1/mqtt/binding", "/ingest/v1/sources/broker-binding"):
@@ -424,6 +515,7 @@ def smoke(fixture):
     bridge = fixture.start_bridge(provider_port, mqtt_token, hevy_token, liftosaur_token, key, secret)
     try:
         check_hevy(fixture, pages, workout, secret)
+        check_telegraf(fixture)
         retry(lambda: fixture.sql("""
             SELECT count(*) FROM watch_tower.timetable_record_item
             WHERE domain_id='liftosaur-fixture' AND payload->>'exercise'='Squat, Barbell'

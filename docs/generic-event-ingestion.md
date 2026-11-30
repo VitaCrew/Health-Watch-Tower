@@ -181,6 +181,33 @@ Start the deployment with `docker compose --profile mqtt up -d`. Devices publish
 
 Bento posts each event to the source-authenticated HTTP intake with the nested JSON intact. MQTT uses a persistent broker session and Bento keeps pending deliveries in SQLite. The source credential maps the gateway to a single Watch Tower subject and its registered type allowlist.
 
+## Send Telegraf batches through Bento
+
+Set `WATCH_TOWER_TELEGRAF_INTAKE=1` in `.env` and start Bento with
+`docker compose --profile telegraf up -d --build`. Point the Telegraf HTTP
+output to Bento's `/telegraf` endpoint, published on loopback port 4195 by
+default. Use JSON batch output (`use_batch_format = true`), millisecond
+timestamps (`json_timestamp_units = "1ms"`), and the registered source token
+in the `Authorization: Bearer …` header.
+
+- **Events.** A `{"metrics":[…]}` request becomes one `{"events":[…]}` batch
+  at `POST /ingest/v1/events`. Each metric keeps its `event_key`,
+  `schema_version`, occurrence time, `fields` payload, and optional
+  `plan_id`. The event kind comes from `tags.kind` or the metric name.
+  The API validates every event before publishing any. An identical retry
+  keeps existing event keys and cannot duplicate stored events.
+- **Time series.** Set `X-Watch-Tower-Series-Kind` to a registered series
+  kind to send the batch to `POST /ingest/v1/series`. Each metric must
+  provide a stable `tags.sample_key` or `tags.event_key`. The metric fields
+  become its sample value. A custom sender may also set `series_kind` and
+  `request_key` in the JSON envelope. Without an explicit request key,
+  Bento derives it from the normalized batch so identical retries reuse it.
+
+Bento forwards the source credential for both paths. Super Tower checks
+the active source, allowed kinds, and schema. Bento relays API error status
+codes and only acknowledges a batch after the shared API accepts it. Retry
+transient failures with the same batch.
+
 ## Sync Hevy with Bento
 
 1. Register a record type with an object payload and an item schema. The workout payload has `resource_type`, `title`, and `provenance`. Set items include `exercise`, `exercise_index`, `set_index`, and `set_type`, with measurements such as `reps` and `weight_kg` when Hevy provides them.
