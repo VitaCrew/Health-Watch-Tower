@@ -377,13 +377,14 @@
     Object.assign(views, {
       clients: {
         title: '외부 클라이언트 연결', short: '외부 연결', type: 'architecture',
-        intro: '사용자에게 권한을 부여하는 MCP와, 등록된 소스가 데이터를 보내는 수집 API가 있습니다. 이 그림은 각 클라이언트가 어떤 자격으로 어느 경로에 연결하는지 보여줍니다.',
-        caption: 'MCP와 수집 HTTP는 같은 API 프로세스에 있습니다. MQTT는 브리지를 거쳐 HTTP로 전달됩니다.',
+        intro: '사용자 앱은 MCP에 연결하고, 기기는 소스 HTTP로 데이터를 보낼 수 있습니다. 선택 서비스인 Bento는 MQTT 메시지와 외부 서비스의 동기화 데이터를 Super Tower API에 전달합니다.',
+        caption: 'Bento는 MQTT 메시지를 수집 HTTP로 전달하고, API 조회나 웹훅으로 가져온 기록은 관리형 기록 HTTP로 보냅니다.',
         notes: [
           '사용자 MCP는 OIDC 토큰을 검증하고, 연결된 주체·도메인의 범위, 동의와 관계 권한에 따라 기록·계획·목표·이벤트·시계열 도구를 실행합니다.',
           '등록된 소스는 소스 토큰으로 허용된 이벤트 또는 샘플만 전송합니다. 이벤트 HTTP는 NATS 설정 시 활성화되고 JetStream에 전달합니다. 시계열 샘플은 PostgreSQL에 직접 저장합니다.',
           '선택 MQTT 프로필에서 Mosquitto가 메시지를 받고 Bento가 HTTP로 전달합니다. mqtt는 단일 소스 토큰으로 이벤트만 보냅니다. mqtt-scoped는 소스별 계정·토픽을 사용하며 이벤트 또는 샘플을 보냅니다.',
-          'API·웹훅·파일 수집기는 데이터를 등록 형식으로 변환합니다. 일반 수집기의 기록 호출은 인가된 사용자 MCP를 사용하며, 소스 범위를 적용할 때는 소스 토큰을 함께 보냅니다. 관리형 수집기는 별도 HTTP 경로에서 자기 소스의 기록만 쓰고 대조합니다.'
+          '`sync` 프로필의 Bento는 설정된 외부 API를 주기적으로 조회합니다. 웹훅이 설정된 연동은 알림을 검증한 뒤 API에서 상세 데이터를 가져옵니다. 등록 형식으로 변환하고 관리형 소스 토큰을 사용해 `/ingest/v1/connections/records/query`와 `/ingest/v1/connections/records/write`로 자기 소스의 기록을 대조하고 반영합니다.',
+          '파일 가져오기는 별도 변환기와 제출 도구를 사용합니다. 기록은 사용자 MCP 또는 관리형 기록 HTTP로 제출하고, 샘플은 소스 토큰으로 시계열 HTTP에 보낼 수 있습니다.'
         ],
         sources: [
           ['../services/watch-tower-api/src/main.rs', 'MCP와 HTTP 라우터'],
@@ -391,34 +392,37 @@
           ['../services/watch-tower-api/src/ingest.rs', '수집 HTTP 라우트'],
           ['../services/bento/mqtt.yaml', '단일 소스 MQTT 설정'],
           ['../services/bento/mqtt-scoped.yaml', '소스별 MQTT 설정'],
-          ['../collectors/http-intake/submit.py', '수집기의 기록·샘플 제출 분기'],
+          ['../services/bento/start.sh', 'Bento 설정별 스트림 기동'],
+          ['../services/bento/resources.yaml', 'Bento의 기록 대조와 쓰기'],
+          ['../collectors/http-intake/README.md#send-normalized-exports', '별도 파일 가져오기 경로'],
           ingestion
         ],
         related: ['connection', 'identity', 'ingestion'],
         draw: () => graph('clients', {
           height: 449,
-          zones: [[22, 26, 243, 392, '클라이언트'], [650, 26, 288, 392, 'Super Tower API']],
+          zones: [[22, 26, 243, 392, '외부 입력'], [704, 26, 234, 392, 'Super Tower API']],
           nodes: [
             [42, 79, 203, 56, '사용자 MCP 클라이언트', '앱 · AI 에이전트 · 수집기', 'external'],
             [42, 174, 203, 56, 'HTTP 기기·게이트웨이', '이벤트 · 시계열 샘플', 'external'],
             [42, 269, 203, 56, 'MQTT 발행 기기', '기기 계정 · 토픽', 'external'],
-            [42, 352, 203, 52, '관리형 수집기', '외부 API · 웹훅 · 파일', 'external'],
-            [370, 269, 208, 56, 'Mosquitto → Bento', '선택 MQTT 브리지'],
-            [674, 79, 240, 56, '사용자 MCP · /mcp', '조회 · 기록 · 계획 · 목표', 'focal'],
-            [674, 174, 240, 56, '소스 HTTP 수집', '/ingest/v1/events · /series'],
-            [674, 269, 240, 56, 'MQTT 브리지 수집', '/events 또는 /mqtt'],
-            [674, 352, 240, 52, '관리형 기록 HTTP', '/connections/records/…']
+            [42, 352, 203, 52, '외부 서비스', 'API · 웹훅', 'external'],
+            [417, 269, 131, 135, 'Bento', 'MQTT · sync', 'focal'],
+            [724, 79, 194, 56, '사용자 MCP · /mcp', '조회 · 기록 · 계획 · 목표'],
+            [724, 174, 194, 56, '소스 HTTP 수집', '/ingest/v1/events · /series'],
+            [724, 269, 194, 56, 'MQTT 브리지 수집', '/events 또는 /mqtt'],
+            [724, 352, 194, 52, '관리형 기록 HTTP', '/connections/records/…']
           ],
           paths: [
-            [[[245, 107], [674, 107]], 'emphasis'],
-            [[[245, 202], [674, 202]]],
-            [[[245, 297], [370, 297]]],
-            [[[578, 297], [674, 297]]],
-            [[[245, 378], [674, 378]]]
+            [[[245, 107], [724, 107]]],
+            [[[245, 202], [724, 202]]],
+            [[[245, 297], [417, 297]]],
+            [[[548, 297], [724, 297]]],
+            [[[245, 378], [417, 378]], 'emphasis'],
+            [[[548, 378], [724, 378]], 'emphasis']
           ],
-          labels: [[459, 93, 'OIDC 사용자 토큰'], [459, 188, '소스 토큰'],
-            [306, 283, 'MQTT'], [624, 283, 'HTTP'],
-            [459, 364, '관리형 소스 토큰']]
+          labels: [[484, 93, 'OIDC 사용자 토큰'], [484, 188, '소스 토큰'],
+            [331, 283, 'MQTT · Mosquitto 경유'], [636, 283, 'HTTP 전달'],
+            [331, 364, 'API 응답 · 웹훅'], [636, 364, '관리형 소스 토큰']]
         })
       },
       connection: {
@@ -681,23 +685,23 @@
       },
       deployment: {
         title: '단독 Docker Compose 배포', short: '배포 구조', type: 'deployment',
-        intro: '한 호스트의 Compose 네트워크에서 API, JetStream과 DB가 동작합니다. MQTT는 선택 프로필입니다.',
+        intro: '한 호스트의 Compose 네트워크에서 API, JetStream과 DB가 동작합니다. MQTT와 외부 서비스 동기화는 선택 프로필입니다.',
         caption: 'Compose 기본 구성의 Super Tower API만 호스트 loopback에 게시됩니다. OIDC와 OpenFGA는 외부 설정입니다.',
         notes: ['기본 API 포트는 127.0.0.1:17842입니다. DB와 JetStream은 Compose 서비스 네트워크에서 접근합니다.', 'MQTT 프로필은 Mosquitto와 Bento를 실행합니다. sync 프로필은 같은 Bento 서비스에서 웹훅 수신과 API 주기 조회를 실행합니다.'],
         sources: [['../compose.yaml', 'Compose 서비스 정의'], runtime, ingestion],
         draw: () => graph('deployment', {
           height: 364,
-          zones: [[248, 28, 680, 308, 'Docker Compose · 사설 서비스 네트워크'], [582, 196, 320, 116, '선택 · mqtt 프로필', 'optional']],
+          zones: [[248, 28, 680, 308, 'Docker Compose · 사설 서비스 네트워크'], [582, 196, 320, 116, '선택 · mqtt · mqtt-scoped · sync', 'optional']],
           nodes: [[36, 74, 176, 56, '로컬 클라이언트', '호스트 loopback', 'external'],
             [270, 74, 236, 56, 'Super Tower API', 'health-watch-tower:local', 'focal'],
             [644, 58, 228, 52, 'DB', 'TimescaleDB 2.31.2 · PG 17', 'store'],
             [644, 126, 228, 52, 'JetStream', 'NATS 2.12.15'],
-            [598, 232, 138, 60, 'Bento', '1.23.0'], [756, 232, 130, 60, 'Mosquitto', '2.0.23']],
+            [598, 232, 138, 60, 'Bento', 'MQTT · sync'], [756, 232, 130, 60, 'Mosquitto', 'MQTT 프로필']],
           paths: [[[[212, 102], [270, 102]], 'emphasis'], [[[506, 92], [574, 92], [574, 84], [644, 84]]],
             [[[506, 115], [554, 115], [554, 152], [644, 152]]], [[[756, 262], [736, 262]], 'return'],
             [[[598, 262], [390, 262], [390, 130]], 'return']],
           labels: [[240, 87, '17842', 'label tech'], [602, 72, '5432', 'label tech'], [598, 141, '4222', 'label tech'],
-            [495, 248, 'HTTP 이벤트 전달']]
+            [495, 248, 'HTTP 수집 · 기록 처리']]
         })
       }
     });
