@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <link rel="icon" type="image/png" href="super-tower-logo.png">
-  <title>Super Tower · 시스템 아키텍처</title>
+  <title>Super Tower · System architecture</title>
   <style>
     :root {
       --paper: #f5f7f3;
@@ -21,7 +21,7 @@
       --amber-tint: #f8eee5;
       --diagram: #f7f9f5;
       --mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
-      --sans: 'Segoe UI', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+      --sans: 'Segoe UI', system-ui, sans-serif;
     }
     * { box-sizing: border-box; }
     body { margin: 0; color: var(--ink); background: var(--paper); font: 15px/1.65 var(--sans); }
@@ -79,7 +79,7 @@
     .layer-heading svg, .example-link svg, .related svg { width: 17px; height: 17px; flex: none; color: var(--accent); }
     .layer-heading:hover { color: var(--accent-ink); }
     .layer p { font-size: 13px; color: var(--muted); margin-top: 3px; word-break: keep-all; }
-    .layer-topics { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 4px; }
+    .layer-topics { display: flex; flex-wrap: wrap; gap: 0 7px; margin-top: 4px; }
     .layer-topics a { color: var(--accent-ink); font-size: 12px; text-decoration: underline; text-decoration-color: #9cbaae; text-underline-offset: 3px; }
     .panel-foot { border-top: 1px solid var(--rule); padding: 13px 22px; color: var(--muted); background: #fbfcfa; font-size: 13px; word-break: keep-all; }
     .examples { margin-top: 28px; }
@@ -181,28 +181,28 @@
   </style>
 </head>
 <body>
-  <a class="skip" href="#content">본문으로 건너뛰기</a>
+  <a class="skip" href="#content">Skip to content</a>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#overview" aria-label="Super Tower 전체 구조">
+      <a class="brand" href="#overview" aria-label="Super Tower architecture overview">
         <img src="super-tower-logo.png" width="35" height="35" alt="">
-        <span><strong>Super Tower</strong><small>아키텍처 탐색기</small></span>
+        <span><strong>Super Tower</strong><small>Architecture explorer</small></span>
       </a>
-      <nav id="menu" aria-label="다이어그램"></nav>
-      <select id="mobile-picker" class="mobile-picker" aria-label="다이어그램 선택"></select>
+      <nav id="menu" aria-label="Architecture sections"></nav>
+      <select id="mobile-picker" class="mobile-picker" aria-label="Choose a diagram"></select>
     </aside>
     <main id="content" tabindex="-1"></main>
   </div>
-  <noscript>이 아키텍처 탐색기를 사용하려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
+  <noscript>Enable JavaScript to explore the architecture.</noscript>
   <script>
     'use strict';
 
     const layers = [
-      { id: 'clients', name: '클라이언트', description: 'AI 에이전트와 기기가 Super Tower에 연결됩니다.', topics: ['clients', 'connection'] },
-      { id: 'identity', name: '신원과 정책', description: '외부 신원을 주체에 연결하고 접근 범위를 확인합니다.', topics: ['identity', 'access'] },
-      { id: 'ingestion', name: '이벤트 수집', description: '입력을 검증하고 JetStream에서 저장까지 전달을 추적합니다.', topics: ['ingestion', 'delivery'] },
-      { id: 'timetable', name: '계획과 판단', description: '실행을 계획과 연결하고 상태와 목표를 계산합니다.', topics: ['timetable', 'goals', 'rules', 'workflow'] },
-      { id: 'records', name: '저장과 운영', description: '공통 기록과 시계열을 저장하고 PostgreSQL과 런타임을 운영합니다.', topics: ['records', 'series', 'connector', 'components', 'deployment'] }
+      { id: 'clients', name: 'Clients', plate: 'Clients', description: 'Connect agents, devices, and collectors.', topics: ['clients', 'connection'] },
+      { id: 'identity', name: 'Identity and access', plate: 'Identity', description: 'Link identities and check access.', topics: ['identity', 'access'] },
+      { id: 'ingestion', name: 'Event ingestion', plate: 'Ingestion', description: 'Validate, queue, and store events.', topics: ['ingestion', 'delivery'] },
+      { id: 'timetable', name: 'Plans and evaluation', plate: 'Planning', description: 'Link actuals and evaluate goals.', topics: ['timetable', 'goals', 'rules', 'workflow'] },
+      { id: 'records', name: 'Storage and runtime', plate: 'Storage', description: 'Store data and run services.', topics: ['records', 'series', 'connector', 'components', 'deployment'] }
     ];
 
     const views = {};
@@ -367,49 +367,49 @@
       swimlane: 'Swimlane', 'event-modeling': 'Event modeling'
     };
 
-    const runtime = ['runtime.md', '런타임과 배포'];
-    const ingestion = ['generic-event-ingestion.md', '이벤트 수집과 데이터 유형'];
-    const stateMachines = ['generic-state-machines.md', 'CEL 상태 머신'];
-    const did = ['data-and-permissions.md', '데이터와 권한'];
-    const schema = ['../services/watch-tower-core/migrations/', 'DB 스키마와 정책 마이그레이션'];
-    const workflowDelivery = ['runtime.md#workflow-delivery', 'Workflow 전달과 취소'];
+    const runtime = ['runtime.md', 'Runtime and deployment'];
+    const ingestion = ['generic-event-ingestion.md', 'Event ingestion and data types'];
+    const stateMachines = ['generic-state-machines.md', 'CEL state machines'];
+    const did = ['data-and-permissions.md', 'Data and permissions'];
+    const schema = ['../services/watch-tower-core/migrations/', 'Database schema and policy migrations'];
+    const workflowDelivery = ['runtime.md#workflow-delivery', 'Workflow delivery and cancellation'];
 
     Object.assign(views, {
       clients: {
-        title: '외부 클라이언트 연결', short: '외부 연결', type: 'architecture',
-        intro: '사용자 앱은 MCP에 연결하고, 기기는 소스 HTTP로 데이터를 보낼 수 있습니다. 선택 서비스인 Bento는 MQTT 메시지와 외부 서비스의 동기화 데이터를 Super Tower API에 전달합니다.',
-        caption: 'MQTT와 직접 HTTP는 같은 이벤트·시계열 수집 API를 사용합니다. 외부 서비스의 동기화 기록은 관리형 기록 API로 들어갑니다.',
+        title: 'External client connections', short: 'Client connections', type: 'architecture',
+        intro: 'User apps connect over MCP. Devices can submit data through source-authenticated HTTP. The optional Bento service forwards MQTT messages and synchronized external records to the Super Tower API.',
+        caption: 'MQTT and direct HTTP share the event and series intake APIs. External service records enter through the managed records API.',
         notes: [
-          '사용자 MCP는 OIDC 토큰을 검증하고, 연결된 주체·도메인의 범위, 동의와 관계 권한에 따라 기록·계획·목표·이벤트·시계열 도구를 실행합니다.',
-          '등록된 소스는 소스 토큰으로 허용된 이벤트 또는 샘플만 전송합니다. 이벤트 HTTP는 NATS 설정 시 활성화되고 JetStream에 전달합니다. 시계열 샘플은 PostgreSQL에 직접 저장합니다.',
-          'Bento는 MQTT 토픽에 따라 이벤트를 `/ingest/v1/events`로, 샘플을 `/ingest/v1/series`로 보냅니다. 단일 소스 프로필은 소스 토큰을 사용하고, 소스별 프로필은 토픽과 데이터 종류에 한정된 서명 자격 증명을 사용합니다. API가 활성 소스와 허용 유형을 확인합니다.',
-          '`sync` 프로필의 Bento는 설정된 외부 API를 주기적으로 조회합니다. 웹훅이 설정된 연동은 알림을 검증한 뒤 API에서 상세 데이터를 가져옵니다. 등록 형식으로 변환하고 관리형 소스 토큰을 사용해 `/ingest/v1/connections/records/query`와 `/ingest/v1/connections/records/write`로 자기 소스의 기록을 대조하고 반영합니다.',
-          '파일 가져오기는 별도 변환기와 제출 도구를 사용합니다. 기록은 사용자 MCP 또는 관리형 기록 HTTP로 제출하고, 샘플은 소스 토큰으로 시계열 HTTP에 보낼 수 있습니다.'
+          'MCP verifies the OIDC token and checks scopes, consent, and domain relationships for the linked subject before running record, plan, goal, event, or series tools.',
+          'A registered source uses its token to submit allowed events or samples. HTTP event intake requires NATS and queues events in JetStream. Time-series samples go directly to PostgreSQL.',
+          'Bento sends events to `/ingest/v1/events` and samples to `/ingest/v1/series` according to the MQTT topic. The single-source profile uses a source token. The scoped profile signs a credential for the topic binding and channel. The API checks the active source and allowed kinds.',
+          'With the `sync` profile, Bento polls configured external APIs. Webhook integrations verify the notification and fetch details from the API. Bento normalizes the response and uses its managed source token to reconcile and write its own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
+          'File imports use separate converters and submission tools. They can submit records over user MCP or managed records HTTP, and samples over the source-authenticated series API.'
         ],
         sources: [
-          ['../services/watch-tower-api/src/main.rs', 'MCP와 HTTP 라우터'],
-          ['../services/watch-tower-api/src/unified_mcp.rs', '사용자 MCP 도구와 소스 토큰 검사'],
-          ['../services/watch-tower-api/src/ingest.rs', '수집 HTTP 라우트'],
-          ['../services/bento/mqtt.yaml', '단일 소스 MQTT 설정'],
-          ['../services/bento/mqtt-scoped.yaml', '소스별 MQTT 설정'],
-          ['../services/bento/start.sh', 'Bento 설정별 스트림 기동'],
-          ['../services/bento/resources.yaml', 'Bento의 기록 대조와 쓰기'],
-          ['../collectors/http-intake/README.md#send-normalized-exports', '별도 파일 가져오기 경로'],
+          ['../services/watch-tower-api/src/main.rs', 'MCP and HTTP router'],
+          ['../services/watch-tower-api/src/unified_mcp.rs', 'MCP tools and source token checks'],
+          ['../services/watch-tower-api/src/ingest.rs', 'HTTP intake routes'],
+          ['../services/bento/mqtt.yaml', 'Single-source MQTT configuration'],
+          ['../services/bento/mqtt-scoped.yaml', 'Scoped MQTT configuration'],
+          ['../services/bento/start.sh', 'Bento stream startup'],
+          ['../services/bento/resources.yaml', 'Bento record reconciliation and writes'],
+          ['../collectors/http-intake/README.md#send-normalized-exports', 'File import workflow'],
           ingestion
         ],
         related: ['connection', 'identity', 'ingestion'],
         draw: () => graph('clients', {
           height: 449,
-          zones: [[22, 26, 243, 392, '외부 입력'], [704, 26, 234, 392, 'Super Tower API']],
+          zones: [[22, 26, 243, 392, 'External inputs'], [704, 26, 234, 392, 'Super Tower API']],
           nodes: [
-            [42, 79, 203, 56, '사용자 MCP 클라이언트', '앱 · AI 에이전트 · 수집기', 'external'],
-            [42, 174, 203, 56, 'HTTP 기기·게이트웨이', '이벤트 · 시계열 샘플', 'external'],
-            [42, 269, 203, 56, 'MQTT 발행 기기', '기기 계정 · 토픽', 'external'],
-            [42, 352, 203, 52, '외부 서비스', 'API · 웹훅', 'external'],
+            [42, 79, 203, 56, 'User MCP clients', 'Apps · agents · collectors', 'external'],
+            [42, 174, 203, 56, 'Devices & gateways', 'Events · samples over HTTP', 'external'],
+            [42, 269, 203, 56, 'MQTT publishers', 'Device account · topic', 'external'],
+            [42, 352, 203, 52, 'External service', 'API · webhook', 'external'],
             [417, 269, 131, 135, 'Bento', 'MQTT · sync', 'focal'],
-            [724, 79, 194, 56, '사용자 MCP · /mcp', '조회 · 기록 · 계획 · 목표'],
-            [724, 174, 194, 56, '범용 HTTP 수집', '/ingest/v1/events · /series'],
-            [724, 352, 194, 52, '관리형 기록 HTTP', '/connections/records/…']
+            [724, 79, 194, 56, 'User MCP · /mcp', 'Queries · records · plans · goals'],
+            [724, 174, 194, 56, 'Shared HTTP intake', '/ingest/v1/events · /series'],
+            [724, 352, 194, 52, 'Managed records', '/connections/records/…']
           ],
           paths: [
             [[[245, 107], [724, 107]]],
@@ -419,259 +419,259 @@
             [[[245, 378], [417, 378]], 'emphasis'],
             [[[548, 378], [724, 378]], 'emphasis']
           ],
-          labels: [[484, 93, 'OIDC 사용자 토큰'], [484, 188, '소스 토큰'],
-            [331, 283, 'MQTT · Mosquitto 경유'], [619, 283, '소스별 인증'],
-            [331, 364, 'API 응답 · 웹훅'], [636, 364, '관리형 소스 토큰']]
+          labels: [[484, 93, 'OIDC user token'], [484, 188, 'Source token'],
+            [331, 283, 'MQTT via Mosquitto'], [619, 283, 'Source authentication'],
+            [331, 364, 'API response · webhook'], [636, 364, 'Managed source token']]
         })
       },
       connection: {
-        title: '수집기에 소스 권한 넘기기', short: '소스 연결', type: 'sequence',
-        intro: '사용자가 허용 범위를 정하고, 기기나 수집기가 1회용 코드로 소스 토큰과 선택한 브로커 자격 증명을 받습니다.',
-        caption: '연결 코드는 10분 동안 유효합니다. API가 발급자의 활성 신원과 쓰기 동의를 확인하고, 요청한 자격 증명이 모두 발급되면 코드를 소비합니다.',
+        title: 'Source onboarding', short: 'Source onboarding', type: 'sequence',
+        intro: 'A user defines the permitted scope. A device or collector exchanges a single-use code for its source token and any requested broker credentials.',
+        caption: 'The code is valid for ten minutes. The API verifies the issuing identity and write consent, then consumes the code once it has issued the requested credentials.',
         notes: [
-          '`begin_data_connection`에서 도메인, 소스 ID, 허용 유형과 연결 모드를 지정합니다. `mqtt: true`를 선택하면 수신자가 클레임할 때 브로커 주소·계정·허용 토픽을 함께 받습니다.',
-          '외부 모드는 이벤트·샘플용 소스 토큰을 사용하고, 기록이 필요하면 인가된 사용자 MCP를 함께 사용합니다. 관리형 모드는 같은 소스의 기록 쓰기와 대조를 위한 HTTP 경로도 쓸 수 있습니다.',
-          '관리 HTTP의 `POST /ingest/v1/sources`와 사용자 MCP의 `register_data_source`에서도 `mqtt: true`로 소스 토큰과 브로커 계정·토픽을 함께 발급합니다. 클레임 중 브로커 발급이 실패하면 만료 전 같은 코드를 재시도할 수 있습니다.'
+          'Set the domain, source ID, permitted kinds, and mode in `begin_data_connection`. With `mqtt: true`, the recipient also receives the broker address, account, and allowed topics when claiming the connection.',
+          'External mode uses a source token for events and samples, and authorized user MCP for record operations. Managed mode also supports HTTP writes and reconciliation for records belonging to the source.',
+          'Admin HTTP `POST /ingest/v1/sources` and MCP `register_data_source` can also issue the source token and broker account and topics with `mqtt: true`. If broker provisioning fails during a claim, retry with the same code before it expires.'
         ],
         sources: [
-          ['../services/watch-tower-api/src/ingest/connections.rs', '연결 코드 발급·교환과 관리형 기록'],
-          ['../services/watch-tower-api/src/ingest/mqtt_http.rs', '소스별 브로커 계정·토픽 발급'],
+          ['../services/watch-tower-api/src/ingest/connections.rs', 'Claim codes and managed records'],
+          ['../services/watch-tower-api/src/ingest/mqtt_http.rs', 'Per-source broker provisioning'],
           ingestion
         ],
         related: ['clients', 'identity', 'access'],
         draw: () => sequence('connection', [
-          ['사용자 MCP', 'OIDC 사용자 토큰'], ['Super Tower API', '소스 권한 발급'], ['기기·수집기', '연결 코드를 받은 쪽']
+          ['User MCP', 'OIDC user token'], ['Super Tower API', 'Source credentials'], ['Device or collector', 'Claim recipient']
         ], [
           [0, 1, 'begin_data_connection'],
-          [1, 0, '1회용 연결 코드', 'return'],
-          [0, 2, '연결 코드를 기기·수집기에 전달'],
+          [1, 0, 'Single-use claim code', 'return'],
+          [0, 2, 'Share code with device or collector'],
           [2, 1, 'POST /ingest/v1/connections/claim'],
-          [1, 2, '소스 토큰 · 선택한 브로커 계정과 토픽', 'emphasis']
+          [1, 2, 'Source token · optional broker credentials and topics', 'emphasis']
         ])
       },
       identity: {
-        title: '신원 연결과 외부 계정 정책', short: '신원과 정책', type: 'architecture',
-        intro: 'Super Tower는 외부 OIDC 신원을 내부 주체에 연결하고, 정책에 따라 외부 계정 ID를 연결합니다.',
-        caption: '운영자가 신원을 등록한 뒤, MCP는 요청마다 활성 연결과 접근 권한을 확인합니다.',
-        notes: ['`provision-person`은 `external_bindings`의 유형별 클라이언트 제한과 외부 ID 길이·형식을 검사합니다. 연결이 허용되면 `identity_link`와 해당 외부 계정 연결을 저장합니다.', 'MCP는 검증된 OIDC 신원의 `issuer`, `client_id`, `sub`로 활성 주체와 계정 연결을 찾습니다. 이어서 작업 범위, 유효한 도메인 동의, OpenFGA 관계를 확인합니다.'],
-        sources: [runtime, ['../services/watch-tower-api/src/provision.rs', '신원 등록과 연결 정책'],
-          ['../services/watch-tower-api/src/store.rs', '활성 신원과 외부 계정 조회'],
-          ['../services/watch-tower-api/src/unified_mcp/tool_policy.rs', 'MCP 도메인 권한 판정']],
+        title: 'Identity and account binding', short: 'Identity and access', type: 'architecture',
+        intro: 'Super Tower links external OIDC identities to internal subjects and applies policy to external account IDs.',
+        caption: 'An operator provisions the identity. MCP checks its active link and access on each request.',
+        notes: ['`provision-person` checks client restrictions and ID length and format for each type in `external_bindings`. When allowed, it stores the `identity_link` and associated external account bindings.', 'MCP uses the verified OIDC `issuer`, `client_id`, and `sub` to resolve the active subject and account links. It then checks scopes, active domain consent, and OpenFGA relationships.'],
+        sources: [runtime, ['../services/watch-tower-api/src/provision.rs', 'Identity provisioning and binding policy'],
+          ['../services/watch-tower-api/src/store.rs', 'Active identities and external accounts'],
+          ['../services/watch-tower-api/src/unified_mcp/tool_policy.rs', 'MCP domain authorization']],
         related: ['access', 'ingestion', 'clients'],
         draw: () => graph('identity', {
           height: 406,
-          zones: [[24, 24, 912, 140, '운영자 등록'], [24, 208, 912, 166, 'MCP 요청 처리']],
-          nodes: [[48, 76, 184, 66, '외부 신원 등록', 'provision-person'],
-            [280, 76, 188, 66, '계정 연결 정책 검사', 'identity_binding_policy', 'focal'],
-            [516, 76, 220, 66, '신원·계정 연결 저장', 'identity_link · 외부 계정', 'store'],
-            [48, 260, 184, 66, 'OIDC 토큰 검증', 'issuer · client_id · sub'],
-            [280, 260, 188, 66, '활성 신원 조회', '철회 여부 · 주체 상태'],
-            [516, 260, 220, 66, '내부 주체와 연결 계정', 'subject_id · 외부 계정 ID'],
-            [780, 260, 132, 66, '접근 판정', '범위 · 동의 · 관계', 'focal']],
+          zones: [[24, 24, 912, 140, 'Operator provisioning'], [24, 208, 912, 166, 'MCP request processing']],
+          nodes: [[48, 76, 184, 66, 'Provision identity', 'provision-person'],
+            [280, 76, 188, 66, 'Check binding policy', 'identity_binding_policy', 'focal'],
+            [516, 76, 220, 66, 'Store identity links', 'identity_link · account bindings', 'store'],
+            [48, 260, 184, 66, 'Verify OIDC token', 'issuer · client_id · sub'],
+            [280, 260, 188, 66, 'Resolve identity', 'Revocation · subject status'],
+            [516, 260, 220, 66, 'Subject and accounts', 'subject_id · external account IDs'],
+            [780, 260, 132, 66, 'Access check', 'Scope · consent · role', 'focal']],
           paths: [[[[232, 109], [280, 109]]], [[[468, 109], [516, 109]], 'emphasis'],
             [[[626, 142], [626, 185], [374, 185], [374, 260]], 'return'],
             [[[232, 293], [280, 293]]], [[[468, 293], [516, 293]]], [[[736, 293], [780, 293]], 'emphasis']],
-          labels: [[499, 176, '저장된 연결 조회']]
+          labels: [[499, 176, 'Resolve stored link']]
         })
       },
       ingestion: {
-        title: '이벤트 수집과 저장', short: '이벤트 수집', type: 'data-flow',
-        intro: 'MCP, HTTP, MQTT에서 들어온 이벤트를 검증하고, 저장이 끝날 때까지 JetStream에서 전달을 관리합니다.',
-        caption: '이벤트는 입력 경로와 관계없이 공통 검증을 거칩니다. MQTT 이벤트도 Mosquitto와 Bento를 거쳐 범용 `/ingest/v1/events`로 들어갑니다.',
-        notes: ['MCP는 인증된 사용자와 도메인 쓰기 권한을 확인합니다. 장치 HTTP와 MQTT 경로는 활성 소스 정보를 사용해 주체, 도메인, 소스 ID와 허용 데이터 유형을 확인합니다.', '등록된 JSON Schema를 검증합니다. 계획과 연결된 이벤트는 커밋 전에 최신 계획과 다시 대조합니다.', '일반 저장 경로는 이벤트 키와 이벤트, 해당하는 계획 연결과 상태 전이를 한 트랜잭션에서 반영합니다. 시계열 샘플은 별도 API로 저장합니다.'],
+        title: 'Event ingestion and storage', short: 'Event ingestion', type: 'data-flow',
+        intro: 'Validate events from MCP, HTTP, and MQTT, then track delivery through JetStream until the event is stored.',
+        caption: 'All events use the same validation. MQTT events travel through Mosquitto and Bento to the shared `/ingest/v1/events` endpoint.',
+        notes: ['MCP checks the authenticated user and domain write access. Device HTTP and MQTT use the active source to resolve the subject, domain, source ID, and allowed kinds.', 'Validate the registered JSON Schema. Recheck linked events against the current plan before committing.', 'The event writer commits the receipt, event, and any applicable plan link and state transition in one transaction. A separate API stores time-series samples.'],
         sources: [ingestion, stateMachines, runtime],
         related: ['delivery', 'identity', 'series'],
         draw: () => graph('ingestion', {
           height: 350,
-          zones: [[28, 28, 288, 292, '입력 경로'], [336, 28, 596, 292, 'Super Tower · 이벤트 처리']],
-          nodes: [[48, 76, 244, 56, 'AI 클라이언트', 'MCP · write_data_event', 'external'],
-            [48, 160, 244, 56, '장치 HTTP', '소스 토큰 · /ingest/v1/events', 'external'],
-            [48, 244, 244, 56, 'MQTT에서 온 이벤트', 'Mosquitto → Bento → /events', 'external'],
-            [360, 116, 150, 104, '수집 검증', '스키마 · 계획 링크'],
-            [544, 116, 148, 104, 'JetStream', '파일 기반 버퍼', 'focal'],
-            [728, 116, 180, 104, '이벤트 writer', 'PostgreSQL 트랜잭션', 'store']],
+          zones: [[28, 28, 288, 292, 'Input paths'], [336, 28, 596, 292, 'Super Tower · event processing']],
+          nodes: [[48, 76, 244, 56, 'AI client', 'MCP · write_data_event', 'external'],
+            [48, 160, 244, 56, 'Device HTTP', 'Source token · /ingest/v1/events', 'external'],
+            [48, 244, 244, 56, 'MQTT events', 'Mosquitto → Bento → /events', 'external'],
+            [360, 116, 150, 104, 'Validate input', 'Schema · plan link'],
+            [544, 116, 148, 104, 'JetStream', 'File-backed buffer', 'focal'],
+            [728, 116, 180, 104, 'Event writer', 'PostgreSQL transaction', 'store']],
           paths: [[[[292, 104], [324, 104], [324, 148], [360, 148]]], [[[292, 188], [360, 188]]],
             [[[292, 272], [324, 272], [324, 204], [360, 204]]], [[[510, 168], [544, 168]], 'emphasis'], [[[692, 168], [728, 168]], 'emphasis'],
             [[[818, 220], [818, 264], [619, 264], [619, 220]], 'return']],
-          labels: [[718, 253, '커밋 후 ACK']]
+          labels: [[718, 253, 'ACK after commit']]
         })
       },
       access: {
-        title: 'MCP 요청의 권한 판정', short: '권한과 동의', type: 'flowchart',
-        intro: '개인 기록을 읽거나 쓰려면 인증된 사용자, 필요한 범위, 유효한 동의, 도메인 관계 권한이 모두 필요합니다.',
-        caption: '예시는 개인 기록에 접근하는 사용자 MCP 요청입니다. 검증 실패 시 작업을 거절합니다.',
-        notes: ['OIDC 계정을 Super Tower subject에 연결합니다. 각 도구에 필요한 읽기 또는 쓰기 범위를 적용합니다.', '동의를 철회하면 해당 범위의 후속 접근이 차단됩니다. 연결 제공자의 데이터에는 제공자 권한도 적용됩니다.'],
-        sources: [runtime, ['../services/watch-tower-api/openfga/README.md', 'OpenFGA 모델'], did],
+        title: 'MCP authorization', short: 'Access and consent', type: 'flowchart',
+        intro: 'Access to personal records requires an authenticated user, the required scopes, active consent, and the appropriate domain relationship.',
+        caption: 'This example shows an MCP request for personal records. A failed check denies the operation.',
+        notes: ['Resolve the OIDC account to a Super Tower subject. Apply the read or write scopes required by the tool.', 'Revoking consent blocks subsequent access in that scope. Provider permissions also apply to linked provider data.'],
+        sources: [runtime, ['../services/watch-tower-api/openfga/README.md', 'OpenFGA model'], did],
         related: ['identity', 'ingestion'],
         draw: () => graph('access', {
           height: 464,
-          nodes: [[272, 24, 216, 44, '개인 기록 MCP 요청', '', 'terminal'],
-            [244, 100, 272, 68, '인증 및 사용자 연결', 'OIDC → Super Tower subject'],
-            [208, 204, 344, 104, '접근 조건 충족?', '범위 · 동의 · OpenFGA 관계', 'decision focal'],
-            [264, 368, 232, 56, '요청한 작업 실행', '', 'terminal focal'],
-            [640, 228, 224, 56, '접근 거절', '', 'terminal warn']],
+          nodes: [[272, 24, 216, 44, 'MCP record request', '', 'terminal'],
+            [244, 100, 272, 68, 'Authenticate and link', 'OIDC → Super Tower subject'],
+            [208, 204, 344, 104, 'Access granted?', 'Scopes · consent · OpenFGA', 'decision focal'],
+            [264, 368, 232, 56, 'Run operation', '', 'terminal focal'],
+            [640, 228, 224, 56, 'Deny access', '', 'terminal warn']],
           paths: [[[[380, 68], [380, 100]]], [[[380, 168], [380, 204]]], [[[516, 134], [752, 134], [752, 228]]],
             [[[552, 256], [640, 256]]], [[[380, 308], [380, 368]], 'emphasis']],
-          labels: [[420, 191, '연결됨'], [642, 122, '인증 또는 연결 실패'], [596, 243, '미충족'], [410, 344, '충족']]
+          labels: [[420, 191, 'Linked'], [642, 122, 'Authentication or link failed'], [596, 243, 'No'], [410, 344, 'Yes']]
         })
       },
       timetable: {
-        title: 'Timetable의 계획과 실행', short: 'Timetable', type: 'er',
-        intro: '반복 활동은 필요한 날짜에 발생 계획을 만들고, 실제 실행은 맞는 계획에 연결할 수 있습니다.',
-        caption: '반복 활동 → 날짜별 계획 → 실행 기록의 개념 모델입니다. 일회성 계획과 계획 없는 기록도 저장할 수 있습니다.',
-        notes: ['날짜가 필요한 반복 활동만 발생 계획을 만듭니다. 일정이 없어도 일간·주간 목표에 실제 기록을 집계할 수 있습니다. 집계와 기간 평가의 흐름은 목표 상세에서 볼 수 있습니다.', '기록 또는 이벤트에 맞는 계획 ID를 넘깁니다. 날짜별 조회는 계획과 실제, 이벤트, 습관 진행을 함께 보여줍니다.'],
-        sources: [['../GLOSSARY.md', 'Timetable 용어'], runtime, ingestion],
+        title: 'Timetable plans and actuals', short: 'Timetable', type: 'er',
+        intro: 'A scheduled recurring action generates occurrence plans as needed. An actual can link to a matching plan.',
+        caption: 'This model links recurring actions, dated plans, and actuals. It also supports one-off plans and unplanned records.',
+        notes: ['Only scheduled recurring actions create occurrence plans. Unscheduled actions can still aggregate actuals for daily or weekly goals. See Period goals for aggregation and evaluation.', 'Pass the matching plan ID with the record or event. A date-range query shows plans, actuals, events, and habit progress together.'],
+        sources: [['../GLOSSARY.md', 'Timetable terminology'], runtime, ingestion],
         related: ['goals', 'rules', 'records'],
         draw: () => {
-          const shapes = [entity(30, 96, 232, 'Recurring action', ['일간 · 주간 목표', '선택적 현지 시간 일정']),
-            entity(364, 96, 232, 'Timetable plan', ['계획일 · 기록 유형', '선택적 응답 시간 창'], true),
-            entity(698, 96, 232, 'Actual', ['기록 또는 등록 이벤트', '발생 시각 · 계획 연결'])];
+          const shapes = [entity(30, 96, 232, 'Recurring action', ['Daily or weekly goal', 'Optional local schedule']),
+            entity(364, 96, 232, 'Timetable plan', ['Date · record type', 'Optional response window'], true),
+            entity(698, 96, 232, 'Actual', ['Record or registered event', 'Timestamp · plan link'])];
           const relations = connector('timetable', [[262, 128], [364, 128]], '', false) +
             connector('timetable', [[596, 128], [698, 128]], '', false) +
-            svgText(313, 111, '일정 생성') + svgText(647, 111, '실행 연결') +
-            svgText(313, 154, '0..1 ↔ 여러 날', 'node-sub') + svgText(647, 154, '계획 선택적', 'node-sub');
+            svgText(313, 111, 'Schedule') + svgText(647, 111, 'Link actual') +
+            svgText(313, 154, '0..1 to many', 'node-sub') + svgText(647, 154, 'Optional plan', 'node-sub');
           return diagram('timetable', 'er', views.timetable.caption, relations + shapes.join(''), 266);
         }
       },
       rules: {
-        title: 'CEL 상태 전이', short: 'CEL 규칙', type: 'state',
-        intro: '등록한 규칙이 현재 상태와 입력값을 읽고, 조건이 참일 때 등록된 다음 상태로 전이합니다.',
-        caption: '문서의 독서 세션 예시입니다. 양의 분량 입력이 계획을 진행 중으로, 30분 이상 입력이 진행 중을 완료로 바꿉니다.',
-        notes: ['`data`는 입력의 JSON, `state`는 현재 상태입니다. 이벤트나 생성·정정·삭제된 기록을 입력으로 등록할 수 있습니다.', '조건이 일치한 전이에 검토 역할이 연결되어 있으면 후속 요청을 만들 수 있습니다.'],
+        title: 'CEL state transitions', short: 'CEL rules', type: 'state',
+        intro: 'A registered rule checks the input and current state. When its condition is true, it applies the configured transition.',
+        caption: 'In this reading example, a positive duration moves a planned session to in progress. A duration of at least 30 minutes completes an in-progress session.',
+        notes: ['`data` is the input JSON and `state` is the current state. A machine can react to events and to record creation, correction, or deletion.', 'A matching transition with a review role can create a follow-up request.'],
         sources: [stateMachines, runtime],
         draw: () => {
           const data = graph('rules', {
             height: 260,
-            nodes: [[92, 108, 156, 60, '계획됨', 'planned'], [398, 108, 164, 60, '진행 중', 'in_progress'],
-              [712, 108, 156, 60, '완료', 'completed', 'focal']],
+            nodes: [[92, 108, 156, 60, 'Planned', 'planned'], [398, 108, 164, 60, 'In progress', 'in_progress'],
+              [712, 108, 156, 60, 'Completed', 'completed', 'focal']],
             paths: [[[[58, 138], [92, 138]]], [[[248, 138], [398, 138]]], [[[562, 138], [712, 138]], 'emphasis']],
             labels: [[322, 123, 'data.minutes > 0', 'label tech'], [636, 123, 'data.minutes ≥ 30', 'label tech'],
-              [480, 216, '입력 유형  reading.session', 'node-sub tech']]
+              [480, 216, 'Input kind  reading.session', 'node-sub tech']]
           });
           return data.replace('</svg>', '<circle cx="54" cy="138" r="5" fill="#142f36"/></svg>');
         }
       },
       workflow: {
-        title: '후속 요청과 Workflow', short: '후속 Workflow', type: 'swimlane',
-        intro: 'Super Tower는 후속 요청과 권한을 관리하고, 연결된 Workflow worker가 실행을 맡습니다.',
-        caption: '판정, 권한 재확인, 요청 인계, 외부 Workflow 실행, 결과 기록 순으로 처리됩니다.',
-        notes: ['후속 요청을 전달하기 전에 현재 동의, 규칙 버전과 원본 기록 revision을 재확인합니다.', '연결된 기록이 정정되면 기존 요청에 취소가 필요할 수 있습니다. Workflow가 취소 및 필요한 보상 작업의 결과를 보고합니다.'],
+        title: 'Follow-up delivery and execution', short: 'Follow-up workflow', type: 'swimlane',
+        intro: 'Super Tower manages requests and permissions. A connected Workflow worker executes the run.',
+        caption: 'A decision creates a request. Super Tower checks access before delivery, then the external worker runs the Workflow and reports the result.',
+        notes: ['Delivery rechecks current consent, rule version, and the source record revision.', 'A source correction can require cancellation of an earlier request. The worker reports the cancellation and any required compensation.'],
         sources: [workflowDelivery],
         draw: () => gridDiagram('workflow', {
-          lanes: ['Super Tower', '외부 Workflow'], stages: ['조건 충족', '전달 준비', '실행', '결과'],
-          cells: [[0, 0, '후속 요청 생성', '규칙 · 목표 · 검토'], [0, 1, '권한 재확인', '동의 · 원본 revision', 'focal'],
-            [1, 2, 'Workflow 실행', '요청 키 · heartbeat'], [0, 3, '결과 반영', '상태 · MCP 기록']],
+          lanes: ['Super Tower', 'Workflow worker'], stages: ['Match', 'Delivery', 'Run', 'Outcome'],
+          cells: [[0, 0, 'Create request', 'Rule · goal · review'], [0, 1, 'Recheck access', 'Consent · source revision', 'focal'],
+            [1, 2, 'Run Workflow', 'Request key · heartbeat'], [0, 3, 'Record outcome', 'Status · MCP record']],
           paths: [[[0, 0], [0, 1]], [[0, 1], [1, 2], 'emphasis'], [[1, 2], [0, 3]]]
         })
       },
       records: {
-        title: '공통 기록과 변경 이력', short: '공통 기록', type: 'er',
-        intro: '운동, 식사, 복약 같은 기록은 공통 형식에 담고, 변경 이력과 필요한 세부 항목을 연결합니다.',
-        caption: '공통 기록은 현재 버전, revision은 변경 이력, 세부 항목은 한 기록에 속한 항목을 담습니다.',
-        notes: ['기록은 subject와 domain에 속합니다. 정정·삭제는 현재 revision을 확인하고 변경 이력을 남깁니다.', '일반 삭제는 논리 삭제입니다. 별도 물리 삭제 절차는 보존 보류와 Workflow 취소 조건을 확인합니다.'],
+        title: 'Shared records and revision history', short: 'Records', type: 'er',
+        intro: 'Workouts, meals, and medication all use a shared record format with revision history and optional detail items.',
+        caption: 'The record stores the current version. Revisions describe changes and detail items belong to their parent record.',
+        notes: ['Records belong to a subject and domain. Corrections and deletions check the current revision and preserve change history.', 'Ordinary deletes are logical. The erasure process checks retention holds and required Workflow cancellation.'],
         sources: [schema, runtime, did],
         draw: () => {
           const shapes = [entity(60, 120, 304, 'record', ['# subject_id · domain_id · id', 'record_type · revision', 'payload · occurred_at'], true),
-            entity(604, 44, 292, 'record_revision', ['→ record_id', '# revision · 변경 payload']),
-            entity(604, 208, 292, 'timetable_record_item', ['→ record_id', '# item_key · 세트 등 세부 항목'])];
+            entity(604, 44, 292, 'record_revision', ['→ record_id', '# revision · payload snapshot']),
+            entity(604, 208, 292, 'timetable_record_item', ['→ record_id', '# item_key · details such as sets'])];
           const relations = connector('records', [[364, 154], [460, 154], [460, 96], [604, 96]], '', false) +
             connector('records', [[364, 208], [500, 208], [500, 260], [604, 260]], '', false) +
-            svgText(534, 82, '변경 이력') + svgText(552, 246, '세부 항목') + svgText(382, 144, '1', 'node-sub tech') +
+            svgText(534, 82, 'Revisions') + svgText(552, 246, 'Detail items') + svgText(382, 144, '1', 'node-sub tech') +
             svgText(582, 115, '1..N', 'node-sub tech') + svgText(382, 229, '1', 'node-sub tech') +
             svgText(582, 281, '0..N', 'node-sub tech');
           return diagram('records', 'er', views.records.caption, relations + shapes.join(''), 346);
         }
       },
       series: {
-        title: '시계열 샘플의 쓰기와 조회', short: '시계열', type: 'sequence',
-        intro: '같은 시계열 저장소에 시각이 붙은 샘플을 저장하고, 시간 범위와 출처로 조회합니다.',
-        caption: '샘플 쓰기와 조회의 대표 경로입니다. 연동 소스에서 온 샘플은 현재 소스 권한을 적용합니다.',
-        notes: ['시계열과 샘플의 스키마를 등록합니다. API는 배치 데이터를 검사하고 저장합니다.', '조회 시 기간과 선택적 source_id를 넘깁니다. 커넥터 표본에는 제공 가능한 출처 정보가 포함됩니다.'],
-        sources: [['generic-event-ingestion.md#send-samples-over-http', '시계열 쓰기와 조회'], runtime],
-        draw: () => sequence('series', [['AI 클라이언트', 'MCP'], ['Super Tower', '권한 · 샘플 계약'], ['시계열 저장소', 'PostgreSQL']], [
-          [0, 1, 'write_data_series'], [1, 2, '검증된 샘플 배치 저장', 'emphasis'], [1, 0, '기록 응답', 'return'],
-          [0, 1, 'get_data_series'], [1, 2, '시간 범위 · 출처로 조회'], [2, 1, '저장된 샘플', 'return'],
-          [1, 0, '샘플과 출처 반환', 'return emphasis']])
+        title: 'Writing and querying time series', short: 'Series', type: 'sequence',
+        intro: 'Store timestamped samples in one series store and query by time range and source.',
+        caption: 'This example shows writes and queries for samples. Reads apply the current permissions of the connected source.',
+        notes: ['Register the series and its sample schema. The API validates and stores batches.', 'Query by time range and optional `source_id`. Connector samples carry available provenance.'],
+        sources: [['generic-event-ingestion.md#send-samples-over-http', 'Series writes and queries'], runtime],
+        draw: () => sequence('series', [['AI client', 'MCP'], ['Super Tower', 'Access · sample schema'], ['Series store', 'PostgreSQL']], [
+          [0, 1, 'write_data_series'], [1, 2, 'Store validated batch', 'emphasis'], [1, 0, 'Write receipt', 'return'],
+          [0, 1, 'get_data_series'], [1, 2, 'Query by time and source'], [2, 1, 'Stored samples', 'return'],
+          [1, 0, 'Return samples and provenance', 'return emphasis']])
       },
       connector: {
-        title: '상태 전이와 저널 재생', short: '상태 머신', type: 'data-flow',
-        intro: '사용자가 등록한 상태 머신은 도메인의 기록과 이벤트를 CEL 규칙으로 평가합니다.',
-        caption: '기록과 이벤트가 정의된 전이를 일으키면 저널과 현재 상태에 반영합니다. 저널은 같은 정의로 재생할 수 있습니다.',
-        notes: ['기록 정정은 새 revision으로 처리합니다. 영구 삭제는 연결된 저널 데이터를 지우고 상태를 다시 계산합니다.', '상태는 사용자와 도메인, 머신 단위로 분리합니다. 외부 Workflow의 실행과 취소는 별도입니다.'],
+        title: 'State transitions and journal replay', short: 'State', type: 'data-flow',
+        intro: 'A registered state machine evaluates domain records and events using CEL rules.',
+        caption: 'A matching transition updates the journal and current state. The journal can replay the same definition.',
+        notes: ['Corrections create new revisions. Permanent erasure removes linked journal data and recalculates state.', 'State is scoped by subject, domain, and machine. The external Workflow worker handles execution and cancellation.'],
         sources: [stateMachines, runtime, did],
         draw: () => graph('connector', {
           height: 316,
-          nodes: [[36, 44, 216, 56, '기록 revision', '생성 · 정정 · 삭제'], [36, 124, 216, 56, '수집 이벤트', '등록된 유형과 입력 스키마'],
-            [36, 204, 216, 56, '상태 머신 정의', '등록된 CEL 규칙과 버전'],
-            [368, 104, 216, 96, '상태 머신 저널', 'CEL 규칙으로 전이 평가', 'focal'],
-            [700, 116, 224, 72, '현재 상태', '사용자·도메인·머신별 조회', 'store']],
+          nodes: [[36, 44, 216, 56, 'Record revision', 'Create · correct · delete'], [36, 124, 216, 56, 'Ingested event', 'Registered kind and schema'],
+            [36, 204, 216, 56, 'Machine definition', 'CEL rules and version'],
+            [368, 104, 216, 96, 'State journal', 'Evaluate CEL transitions', 'focal'],
+            [700, 116, 224, 72, 'Current state', 'Subject · domain · machine', 'store']],
           paths: [[[[252, 72], [306, 72], [306, 128], [368, 128]]], [[[252, 152], [368, 152]]],
             [[[252, 232], [330, 232], [330, 176], [368, 176]]], [[[584, 152], [700, 152]], 'emphasis']],
-          labels: [[642, 138, '반영 또는 재생']]
+          labels: [[642, 138, 'Apply or replay']]
         })
       },
 
       delivery: {
-        title: 'JetStream 이벤트 처리 결과', short: '저장과 재시도', type: 'flowchart',
-        intro: '이벤트가 스트림에 들어간 뒤 API 프로세스의 writer가 배달 결과를 결정합니다.',
-        caption: '저장 완료, 일시적 오류, 영구 거절에 따라 writer가 JetStream에 서로 다른 응답을 보냅니다.',
+        title: 'JetStream delivery outcomes', short: 'Storage and retries', type: 'flowchart',
+        intro: 'After admission to the stream, the writer in the API process determines the delivery outcome.',
+        caption: 'The writer acknowledges committed events, retries transient errors, and terminates permanent failures in JetStream.',
         notes: [
-          'writer는 트랜잭션 안에서 주체와 입력 정책을 다시 확인합니다. 이미 동일하게 처리된 이벤트는 ACK하고, 삭제된 주체의 이벤트는 데이터를 복원하지 않고 ACK합니다.',
-          '같은 이벤트 키에 다른 입력 시각, 스키마, 페이로드 또는 계획 연결을 넘기면 거절합니다. 일시적인 DB 오류는 지연 후 재전달할 수 있습니다.'
+          'The writer rechecks the subject and admission policy inside the transaction. It acknowledges identical replays and events for erased subjects without recreating their data.',
+          'Reusing a key with a different timestamp, schema, payload, or requested plan is rejected. A transient database error can trigger delayed redelivery.'
         ],
-        sources: [['../services/watch-tower-api/src/jetstream.rs', 'writer와 JetStream 응답'], ingestion],
+        sources: [['../services/watch-tower-api/src/jetstream.rs', 'Writer and JetStream acknowledgments'], ingestion],
         related: ['ingestion', 'connector', 'components'],
         draw: () => graph('delivery', {
           height: 364,
-          nodes: [[42, 147, 178, 58, 'JetStream 배달', 'Durable consumer', 'terminal'],
-            [333, 118, 262, 116, '저장 결과', 'writer · DB 트랜잭션', 'decision focal'],
-            [720, 50, 198, 56, 'ACK', '커밋 또는 처리 완료', 'terminal'],
-            [720, 148, 198, 56, 'NAK', '지연 후 재전달', 'terminal'],
-            [720, 246, 198, 56, 'TERM', '해당 배달 종료', 'terminal warn']],
+          nodes: [[42, 147, 178, 58, 'JetStream delivery', 'Durable consumer', 'terminal'],
+            [333, 118, 262, 116, 'Write outcome', 'Writer · DB transaction', 'decision focal'],
+            [720, 50, 198, 56, 'ACK', 'Committed or handled', 'terminal'],
+            [720, 148, 198, 56, 'NAK', 'Delayed redelivery', 'terminal'],
+            [720, 246, 198, 56, 'TERM', 'Stop this delivery', 'terminal warn']],
           paths: [[[[220, 176], [333, 176]]],
             [[[464, 118], [464, 78], [720, 78]], 'emphasis'],
             [[[595, 176], [720, 176]]],
             [[[464, 234], [464, 274], [720, 274]]]],
-          labels: [[278, 163, '이벤트'], [606, 65, '처리 완료'], [654, 163, '일시 오류'], [605, 261, '영구 거절']]
+          labels: [[278, 163, 'Event'], [606, 65, 'Handled'], [654, 163, 'Transient'], [605, 261, 'Permanent rejection']]
         })
       },
       goals: {
-        title: '반복 활동과 기간 목표 평가', short: '기간 목표', type: 'swimlane',
-        intro: '반복 활동의 기록과 이벤트를 현지 일간·주간 기간에 집계합니다. 닫힌 기간 평가는 클라이언트가 요청합니다.',
-        caption: '반복 활동 정의와 실적 집계를 바탕으로 기간을 평가하고, 설정된 경우 후속 요청을 생성합니다.',
+        title: 'Recurring actions and period goals', short: 'Period goals', type: 'swimlane',
+        intro: 'Aggregate records and events for a recurring action in local daily or weekly periods. Clients request evaluation of closed periods.',
+        caption: 'Evaluation compares the activity goal with its totals and can queue a configured follow-up.',
         notes: [
-          'CEL 필터는 목표 집계에 포함할 기록과 이벤트를 좁힙니다. 규칙에 따라 건수, 합계, 체크인, 계획 이행을 집계합니다.',
-          '클라이언트나 외부 스케줄러가 evaluate_data_habit을 호출합니다. 대상 역할은 도메인에 등록되어야 하며, 요청 전달은 연결된 Workflow worker가 맡습니다.'
+          'CEL filters select which records and events count. The goal rule can aggregate counts, totals, check-ins, or plan completion.',
+          'A client or external scheduler calls `evaluate_data_habit`. The target role must be registered for the domain. A connected Workflow worker receives the request.'
         ],
-        sources: [['../GLOSSARY.md', '반복 활동과 목표 기간'], ['../services/watch-tower-api/src/timetable/goals.rs', '목표 정의와 평가'], stateMachines],
+        sources: [['../GLOSSARY.md', 'Recurring actions and goal periods'], ['../services/watch-tower-api/src/timetable/goals.rs', 'Goal definition and evaluation'], stateMachines],
         related: ['timetable', 'workflow', 'rules'],
         draw: () => gridDiagram('goals', {
-          lanes: ['외부 클라이언트', 'Super Tower'], stages: ['활동 설정', '실적 집계', '기간 종료', '후속 처리'],
-          cells: [[0, 0, '반복 활동 등록', '목표 · 시간대'],
-            [1, 1, '기간별 실적', '기록 · 이벤트 · CEL'],
-            [0, 2, '기간 평가 요청', 'evaluate_data_habit'],
-            [1, 3, '필요 시 요청 생성', '등록 역할 · 평가 결과', 'focal']],
+          lanes: ['External client', 'Super Tower'], stages: ['Setup', 'Progress', 'Period closes', 'Follow-up'],
+          cells: [[0, 0, 'Register action', 'Goal · time zone'],
+            [1, 1, 'Period progress', 'Records · events · CEL'],
+            [0, 2, 'Evaluate period', 'evaluate_data_habit'],
+            [1, 3, 'Queue if needed', 'Role · result', 'focal']],
           paths: [[[0, 0], [1, 1]], [[1, 1], [0, 2]], [[0, 2], [1, 3], 'emphasis']]
         })
       },
       components: {
-        title: 'API와 공통 코어의 경계', short: '런타임 구성', type: 'architecture',
-        intro: '외부 클라이언트는 하나의 API에 연결합니다. API가 공통 Rust 코어를 사용하고 내부에서 이벤트 writer를 시작합니다.',
-        caption: '코어는 API에 링크됩니다. NATS JetStream과 PostgreSQL은 별도 서비스입니다.',
+        title: 'API and shared core boundaries', short: 'Components', type: 'architecture',
+        intro: 'External clients connect to one API. The API uses a shared Rust core and starts the event writer in its process.',
+        caption: 'The core is linked into the API. NATS JetStream and PostgreSQL run as separate services.',
         notes: [
-          'watch-tower-api는 HTTP, MCP, 인가, Timetable과 이벤트 writer를 구동합니다. watch-tower-core는 공통 스키마, 계약과 상태 머신·저널을 제공합니다.',
-          '직접 기록과 시계열 요청은 PostgreSQL을 사용합니다. 등록 이벤트는 JetStream에 들어가고 API 내부 writer가 소비합니다.'
+          '`watch-tower-api` runs HTTP, MCP, authorization, Timetable, and the event writer. `watch-tower-core` provides schemas, contracts, state machines, and journaling.',
+          'Direct record and series requests use PostgreSQL. Registered events enter JetStream and the API writer consumes them.'
         ],
-        sources: [['../services/watch-tower-api/src/main.rs', 'API와 writer 기동'], ['../services/watch-tower-core/README.md', '공통 코어 계약'], runtime],
+        sources: [['../services/watch-tower-api/src/main.rs', 'API and writer startup'], ['../services/watch-tower-core/README.md', 'Shared core contracts'], runtime],
         related: ['deployment', 'delivery', 'identity'],
         draw: () => graph('components', {
           height: 390,
-          zones: [[244, 24, 418, 330, 'API 프로세스 · Rust']],
-          nodes: [[34, 75, 160, 58, '외부 클라이언트', 'MCP · HTTP', 'external'],
-            [276, 75, 180, 58, 'Super Tower API', '권한 · 조회 · 기록', 'focal'],
-            [276, 224, 180, 62, '공통 코어', '계약 · 스키마 · CEL'],
-            [480, 224, 150, 62, '이벤트 writer', '내부 백그라운드 작업'],
-            [738, 75, 184, 58, 'JetStream', '등록 이벤트'],
+          zones: [[244, 24, 418, 330, 'API process · Rust']],
+          nodes: [[34, 75, 160, 58, 'External client', 'MCP · HTTP', 'external'],
+            [276, 75, 180, 58, 'Super Tower API', 'Access · reads · writes', 'focal'],
+            [276, 224, 180, 62, 'Shared core', 'Contracts · schemas · CEL'],
+            [480, 224, 150, 62, 'Event writer', 'Background task'],
+            [738, 75, 184, 58, 'JetStream', 'Registered events'],
             [738, 224, 184, 62, 'PostgreSQL', 'TimescaleDB', 'store']],
           paths: [[[[194, 104], [276, 104]]],
             [[[456, 90], [738, 90]], 'emphasis'],
@@ -679,115 +679,115 @@
             [[[456, 121], [468, 121], [468, 324], [830, 324], [830, 286]]],
             [[[830, 133], [830, 183], [555, 183], [555, 224]]],
             [[[630, 255], [738, 255]], 'emphasis']],
-          labels: [[596, 77, '검증된 이벤트 발행'], [782, 171, '배달'], [673, 312, '기록·시계열'], [684, 243, '이벤트 저장']]
+          labels: [[596, 77, 'Publish validated events'], [782, 171, 'Deliver'], [673, 312, 'Records and series'], [684, 243, 'Store events']]
         })
       },
       deployment: {
-        title: '단독 Docker Compose 배포', short: '배포 구조', type: 'deployment',
-        intro: '한 호스트의 Compose 네트워크에서 API, JetStream과 DB가 동작합니다. MQTT와 외부 서비스 동기화는 선택 프로필입니다.',
-        caption: 'Compose 기본 구성의 Super Tower API만 호스트 loopback에 게시됩니다. OIDC와 OpenFGA는 외부 설정입니다.',
-        notes: ['기본 API 포트는 127.0.0.1:17842입니다. DB와 JetStream은 Compose 서비스 네트워크에서 접근합니다.', 'MQTT 프로필은 Mosquitto와 Bento를 실행합니다. sync 프로필은 같은 Bento 서비스에서 웹훅 수신과 API 주기 조회를 실행합니다.'],
-        sources: [['../compose.yaml', 'Compose 서비스 정의'], runtime, ingestion],
+        title: 'Standalone Docker Compose deployment', short: 'Deployment', type: 'deployment',
+        intro: 'The API, JetStream, and database run on one host in a Compose network. Optional profiles enable MQTT and external synchronization.',
+        caption: 'The default Compose stack publishes the Super Tower API on host loopback. OIDC and OpenFGA are configured externally.',
+        notes: ['The default API address is `127.0.0.1:17842`. The database and JetStream are reachable on the Compose network.', 'MQTT profiles run Mosquitto and Bento. The `sync` profile uses the same Bento service to receive webhooks and poll external APIs.'],
+        sources: [['../compose.yaml', 'Compose service definitions'], runtime, ingestion],
         draw: () => graph('deployment', {
           height: 364,
-          zones: [[248, 28, 680, 308, 'Docker Compose · 사설 서비스 네트워크'], [582, 196, 320, 116, '선택 · mqtt · mqtt-scoped · sync', 'optional']],
-          nodes: [[36, 74, 176, 56, '로컬 클라이언트', '호스트 loopback', 'external'],
+          zones: [[248, 28, 680, 308, 'Docker Compose · private network'], [582, 196, 320, 116, 'Optional · mqtt · mqtt-scoped · sync', 'optional']],
+          nodes: [[36, 74, 176, 56, 'Local clients', 'Host loopback', 'external'],
             [270, 74, 236, 56, 'Super Tower API', 'health-watch-tower:local', 'focal'],
             [644, 58, 228, 52, 'DB', 'TimescaleDB 2.31.2 · PG 17', 'store'],
             [644, 126, 228, 52, 'JetStream', 'NATS 2.12.15'],
-            [598, 232, 138, 60, 'Bento', 'MQTT · sync'], [756, 232, 130, 60, 'Mosquitto', 'MQTT 프로필']],
+            [598, 232, 138, 60, 'Bento', 'MQTT · sync'], [756, 232, 130, 60, 'Mosquitto', 'MQTT profile']],
           paths: [[[[212, 102], [270, 102]], 'emphasis'], [[[506, 92], [574, 92], [574, 84], [644, 84]]],
             [[[506, 115], [554, 115], [554, 152], [644, 152]]], [[[756, 262], [736, 262]], 'return'],
             [[[598, 262], [390, 262], [390, 130]], 'return']],
           labels: [[240, 87, '17842', 'label tech'], [602, 72, '5432', 'label tech'], [598, 141, '4222', 'label tech'],
-            [495, 248, 'HTTP 수집 · 기록 처리']]
+            [495, 248, 'HTTP intake · record sync']]
         })
       }
     });
 
     Object.assign(views, {
       exercise: {
-        title: '운동 계획과 실제 세트', short: '운동', type: 'event-modeling', example: '계획 3세트 · 실제 2세트',
-        intro: '바벨 스쿼트 계획 3세트 중 실제 수행한 2세트가 Timetable에 어떻게 표시되는지 보여주는 가상 예시입니다.',
-        caption: '계획과 실행은 별도 기록입니다. 실제 세트를 계획의 해당 항목에 연결합니다.',
-        notes: ['두 단계는 작업 순서입니다. 가상의 숫자이며 시간 간격을 나타내지 않습니다.', '사용자가 검토를 요청하면 저장한 기록에 요청을 연결할 수 있습니다.'],
-        sources: [['../example/workout-plan-and-actual.md', '운동 계획과 실제 수행 예시'], runtime],
+        title: 'Workout plan and completed sets', short: 'Workouts', type: 'event-modeling', example: '3 sets planned · 2 completed',
+        intro: 'This example shows how Timetable displays two completed barbell squat sets against a three-set plan.',
+        caption: 'The plan and actual are separate records. Each completed set links to the matching plan item.',
+        notes: ['The two stages show the order of operations. The numbers are illustrative and do not encode elapsed time.', 'If the user requests review, link the request to the stored record.'],
+        sources: [['../example/workout-plan-and-actual.md', 'Workout plan and actual example'], runtime],
         related: ['timetable', 'records', 'workflow'],
         draw: () => gridDiagram('exercise', {
-          lanes: ['작업 요청', '기록된 사실', '조회 화면'], stages: ['운동 전', '운동 후'],
-          cells: [[0, 0, '운동 계획 만들기', 'write_data_plan'], [1, 0, '계획이 저장됨', '40 kg · 8회 × 3세트'], [2, 0, '오늘 운동 계획', '예정 3세트'],
-            [0, 1, '실제 세트 기록하기', '계획 항목과 연결'], [1, 1, '수행이 저장됨', '40 kg · 8회 × 2세트', 'focal'], [2, 1, '계획과 실제 조회', '예정 3 · 수행 2']],
+          lanes: ['Commands', 'Stored facts', 'Read model'], stages: ['Before workout', 'After workout'],
+          cells: [[0, 0, 'Create workout plan', 'write_data_plan'], [1, 0, 'Plan saved', '40 kg · 8 reps × 3 sets'], [2, 0, 'Workout plan', '3 sets planned'],
+            [0, 1, 'Log completed sets', 'Link plan items'], [1, 1, 'Actual saved', '40 kg · 8 reps × 2 sets', 'focal'], [2, 1, 'Compare with plan', '3 planned · 2 completed']],
           paths: [[[0, 0], [1, 0]], [[1, 0], [2, 0]], [[0, 1], [1, 1], 'emphasis'], [[1, 1], [2, 1]]]
         })
       },
       medication: {
-        title: '복약 응답 시간 창', short: '복약', type: 'timeline', example: '예정과 응답 기록',
-        intro: '예정된 복약 계획을 불러온 뒤 사용자가 확인한 응답을 계획에 연결하는 가상 예시입니다.',
-        caption: '20:00부터 21:00 직전까지가 가상의 응답 시간 창입니다. 20:20의 복용 응답을 연결합니다.',
-        notes: ['계획에 응답 시간 창이 있으면 시작 시각은 포함되고 종료 시각은 제외됩니다.', '응답은 사용자가 확인한 내용입니다. 해당 계획을 읽고 기록을 남기려면 각각의 권한이 필요합니다.'],
-        sources: [['../example/medication-confirmation.md', '복약 확인 예시'], runtime],
+        title: 'Medication response window', short: 'Medication', type: 'timeline', example: 'A scheduled dose and response',
+        intro: 'This example loads a scheduled dose and links the confirmed response to its plan.',
+        caption: 'The example response window opens at 20:00 and closes at 21:00. The response recorded at 20:20 links to the plan.',
+        notes: ['The opening timestamp is inclusive and the closing timestamp is exclusive.', 'The user confirms the response. Reading the plan and writing the record each require their respective permissions.'],
+        sources: [['../example/medication-confirmation.md', 'Medication confirmation example'], runtime],
         related: ['timetable', 'access', 'records'],
         draw: () => timeline('medication', [[0, '20:00'], [20, '20:20'], [40, '20:40'], [60, '21:00']], [
-          [0, '응답 가능', '시작 시각 포함', 'up'], [20, '복용으로 기록', '실제 응답을 계획에 연결', 'down', true],
-          [60, '응답 창 종료', '종료 시각 제외', 'up']], [-9, 70])
+          [0, 'Window opens', 'Opening time included', 'up'], [20, 'Mark as taken', 'Link response to plan', 'down', true],
+          [60, 'Window closes', 'Closing time excluded', 'up']], [-9, 70])
       },
       nutrition: {
-        title: '식사 기록과 영양 합계', short: '식사·수분', type: 'swimlane', example: '사용자 확인과 일간 집계',
-        intro: '사용자가 음식과 양을 확인하면 식사로 저장되고, 해당 날짜의 영양 합계를 조회할 수 있습니다.',
-        caption: '사용자 확인을 거쳐 식사를 기록하고 일간 영양 합계를 조회합니다. 수분도 유형을 선택해 같은 기록 도구로 남깁니다.',
-        notes: ['식품 카탈로그를 연결하면 기준 단위가 식사 단위와 일치하는 경우 영양값과 출처를 더합니다.', '식사량 정정 시 영향을 받은 날짜의 합계를 다시 계산합니다. 수분은 `water` 유형으로 기록할 수 있습니다.'],
-        sources: [['../example/meal-and-nutrition.md', '식사 기록 예시'], ['../example/water-intake.md', '수분 기록 예시'], runtime],
+        title: 'Meal logging and nutrition totals', short: 'Meals and hydration', type: 'swimlane', example: 'Confirm inputs and total by day',
+        intro: 'After the user confirms the food and portion, save the meal and query nutrition totals for that day.',
+        caption: 'Confirm the meal before recording it and reading daily totals. The same tool can log hydration with its registered type.',
+        notes: ['A connected food catalog can add nutrition values and provenance when its reference unit matches the meal unit.', 'A portion correction recalculates totals for the affected date. Hydration can be logged as a `water` record.'],
+        sources: [['../example/meal-and-nutrition.md', 'Meal logging example'], ['../example/water-intake.md', 'Hydration example'], runtime],
         related: ['records', 'timetable'],
         draw: () => gridDiagram('nutrition', {
-          lanes: ['사용자', 'AI 에이전트', 'Super Tower'], stages: ['입력', '확인', '저장', '조회'],
-          cells: [[0, 0, '먹은 음식 말하기', '현미밥 150 g'], [0, 1, '음식과 양 확인', '필요하면 카탈로그 사용'],
-            [1, 1, '기록 요청', '확인한 내용 전달'], [2, 2, '식사 일지 저장', 'write_data_record', 'focal'],
-            [2, 3, '일간 영양 합계', '에너지 · 3대 영양소']],
+          lanes: ['User', 'AI agent', 'Super Tower'], stages: ['Input', 'Confirm', 'Store', 'Query'],
+          cells: [[0, 0, 'Describe meal', '150 g brown rice'], [0, 1, 'Confirm portion', 'Catalog if needed'],
+            [1, 1, 'Request write', 'Send confirmed data'], [2, 2, 'Save meal', 'write_data_record', 'focal'],
+            [2, 3, 'Daily nutrition totals', 'Energy · macros']],
           paths: [[[0, 0], [0, 1]], [[0, 1], [1, 1]], [[1, 1], [2, 2]], [[2, 2], [2, 3], 'emphasis']]
         })
       },
       sleep: {
-        title: '수면 비교의 기록 누락', short: '수면', type: 'timeline', example: '같은 기간과 누락 표시',
-        intro: '7일씩 비교하되 수면 기록이 있는 날짜 수를 함께 보여주는 가상 예시입니다.',
-        caption: '14일을 동일한 간격으로 표시합니다. 최근 7일 예시에서 24일과 27일은 기록 누락입니다.',
-        notes: ['날짜 수와 평균 수면 시간을 함께 표시합니다. 예시에서 최근 7일은 기록된 5일을 기준으로 계산합니다.', '실제 조회에서는 날짜 범위와 기록 누락 여부를 확인한 뒤 같은 기준으로 비교합니다.'],
-        sources: [['../example/sleep-review.md', '수면 비교 예시'], runtime],
+        title: 'Missing records in sleep comparisons', short: 'Sleep', type: 'timeline', example: 'Equal windows and missing days',
+        intro: 'This example compares two seven-day windows and shows how many days have sleep records.',
+        caption: 'The timeline uses equal spacing for all 14 days. The recent window has missing records on November 24 and 27.',
+        notes: ['Show both the record count by day and the average sleep duration. The recent window uses the five days with records.', 'Verify the date ranges and missing days before comparing both windows on the same basis.'],
+        sources: [['../example/sleep-review.md', 'Sleep comparison example'], runtime],
         related: ['timetable', 'series', 'wearable'],
-        draw: () => timeline('sleep', Array.from({ length: 14 }, (_, day) => [day, `${16 + day}일`]), [
-          [3, '이전 7일', '11월 16–22일', 'up'], [7, '최근 7일 시작', '11월 23–29일', 'down'],
-          [8, '기록 누락', '11월 24일', 'up', true], [11, '기록 누락', '11월 27일', 'down', true]], [-1, 14])
+        draw: () => timeline('sleep', Array.from({ length: 14 }, (_, day) => [day, `${16 + day}`]), [
+          [3, 'Prior 7 days', 'Nov 16–22', 'up'], [7, 'Recent 7 days begin', 'Nov 23–29', 'down'],
+          [8, 'Missing record', 'Nov 24', 'up', true], [11, 'Missing record', 'Nov 27', 'down', true]], [-1, 14])
       },
       wearable: {
-        title: '웨어러블 동기화와 활동 조회', short: '웨어러블', type: 'sequence', example: '걸음 수·운동 세션 조회',
-        intro: '외부 수집기가 웨어러블 측정과 활동을 공통 시계열·기록으로 변환해 보냅니다.',
-        caption: 'AI가 소스 연결을 시작하고 외부 수집기가 승인된 원본을 가져옵니다. 동기화 주기는 외부 제공자와 기기에 따라 다릅니다.',
-        notes: ['사용자가 수집기에 필요한 제공자 권한을 부여합니다. 수집기는 원본 ID와 버전을 보존합니다.', '그림은 지원된 수집 경로의 역할을 설명합니다. 실제 기기 연결부터 백그라운드 동기화까지의 검증 범위는 README를 참고하세요.'],
-        sources: [['../example/wearable-activity.md', '웨어러블 활동 예시'], ['../collectors/http-intake/README.md', '외부 수집기'], ingestion],
+        title: 'Wearable sync and activity queries', short: 'Wearables', type: 'sequence', example: 'Steps and workout sessions',
+        intro: 'An external collector normalizes wearable measurements and activities to shared time series and records.',
+        caption: 'An AI agent starts a source connection. The collector fetches authorized data on a schedule that depends on the provider and device.',
+        notes: ['The user grants the required provider permissions. The collector preserves upstream IDs and versions.', 'The diagram shows the responsibilities of the ingestion path. See the README for verification coverage from device connection through background sync.'],
+        sources: [['../example/wearable-activity.md', 'Wearable activity example'], ['../collectors/http-intake/README.md', 'External collector'], ingestion],
         related: ['clients', 'series', 'access'],
-        draw: () => sequence('wearable', [['AI 에이전트', '사용자 요청'], ['Super Tower', '공통 수집 · 조회'], ['외부 수집기', '인증 · 변환'], ['외부 제공자', '웨어러블 데이터']], [
-          [0, 1, 'MCP로 소스 연결 시작'], [1, 0, '일회용 클레임 코드', 'return'], [0, 2, '승인된 수집기에 코드 전달'],
-          [2, 1, '코드를 소스 토큰으로 교환'], [2, 3, '승인된 데이터 조회'], [3, 2, '원본 기록과 측정값', 'return'],
-          [2, 1, '공통 형식으로 수집'], [0, 1, '기간별 활동 조회'], [1, 0, '저장된 기록·시계열', 'return emphasis']])
+        draw: () => sequence('wearable', [['AI agent', 'User request'], ['Super Tower', 'Shared intake · queries'], ['External collector', 'Auth · normalization'], ['External provider', 'Wearable data']], [
+          [0, 1, 'Begin connection over MCP'], [1, 0, 'Single-use claim code', 'return'], [0, 2, 'Share code with collector'],
+          [2, 1, 'Exchange code for source token'], [2, 3, 'Fetch authorized data'], [3, 2, 'Source records and measurements', 'return'],
+          [2, 1, 'Submit normalized data'], [0, 1, 'Query activity by period'], [1, 0, 'Stored records and samples', 'return emphasis']])
       },
       study: {
-        title: '학습 기록과 주간 목표', short: '학습·습관', type: 'flowchart', example: '집중 시간과 목표 판정',
-        intro: '학습에도 같은 Timetable을 사용합니다. 마감된 기간의 집중 시간을 합산해 주간 목표를 판정합니다.',
-        caption: '기록을 모은 뒤 닫힌 기간을 평가합니다. 목표 미달이고 후속 역할이 지정돼 있으면 요청을 만들 수 있습니다.',
-        notes: ['count 또는 sum 집계에 선택적 CEL 필터를 적용할 수 있습니다. 예를 들어 집중 세션만 합산할 수 있습니다.', '닫힌 기간 평가는 클라이언트나 스케줄러가 요청합니다. 후속 역할이 있을 때 미달 요청이 큐에 들어갑니다.'],
-        sources: [['../example/study-timetable.md', '학습 목표 예시'], ['../example/habit-timetable.md', '습관과 Timetable 예시'], ingestion],
+        title: 'Study records and weekly goals', short: 'Study and habits', type: 'flowchart', example: 'Focus time and goal evaluation',
+        intro: 'Study uses the shared Timetable. A weekly goal sums focus time for a closed period.',
+        caption: 'Evaluate the closed period using stored records. A missed goal can create a request if it has a follow-up role.',
+        notes: ['An optional CEL filter applies to count or sum aggregations. For example, include only focus sessions.', 'A client or scheduler requests evaluation of the closed period. A configured role allows missed-goal requests to enter the queue.'],
+        sources: [['../example/study-timetable.md', 'Study goal example'], ['../example/habit-timetable.md', 'Habits and Timetable example'], ingestion],
         related: ['timetable', 'rules', 'workflow'],
         draw: () => graph('study', {
           height: 444,
-          nodes: [[92, 32, 236, 56, '집중 세션 기록', 'study.focus_session'],
-            [92, 120, 236, 56, '닫힌 주간을 집계', 'evaluate_data_habit'],
-            [66, 210, 288, 90, '목표를 달성했나?', '', 'decision focal'],
-            [92, 352, 236, 48, '목표 달성', '', 'terminal focal'],
-            [428, 212, 224, 86, '후속 역할 지정?', '', 'decision'],
-            [708, 226, 210, 58, '후속 요청', 'Super Tower queue'],
-            [438, 352, 204, 48, '평가 결과 저장', '', 'terminal']],
+          nodes: [[92, 32, 236, 56, 'Log focus sessions', 'study.focus_session'],
+            [92, 120, 236, 56, 'Aggregate closed week', 'evaluate_data_habit'],
+            [66, 210, 288, 90, 'Goal met?', '', 'decision focal'],
+            [92, 352, 236, 48, 'Goal met', '', 'terminal focal'],
+            [428, 212, 224, 86, 'Follow-up role set?', '', 'decision'],
+            [708, 226, 210, 58, 'Follow-up request', 'Super Tower queue'],
+            [438, 352, 204, 48, 'Save evaluation', '', 'terminal']],
           paths: [[[[210, 88], [210, 120]]], [[[210, 176], [210, 210]]], [[[210, 300], [210, 352]], 'emphasis'],
             [[[354, 255], [428, 255]]], [[[652, 255], [708, 255]]], [[[540, 298], [540, 352]]]],
-          labels: [[238, 331, '달성'], [392, 241, '미달'], [680, 242, '지정'], [570, 331, '미지정']]
+          labels: [[238, 331, 'Met'], [392, 241, 'Missed'], [680, 242, 'Yes'], [570, 331, 'No']]
         })
       }
     });
@@ -855,25 +855,25 @@
       const slabs = layers.map((layer, index) => {
         const z = stackRise - levelGap * index;
         const [x, y] = project(slabWidth, 0, z - 6);
-        return `<a href="#${layer.id}" class="slab${layer.id === 'identity' ? ' feature' : ''}" data-layer="${layer.id}" aria-label="${layer.name} 상세 보기">
+        return `<a href="#${layer.id}" class="slab${layer.id === 'identity' ? ' feature' : ''}" data-layer="${layer.id}" aria-label="View ${layer.name}">
           <title>${layer.name}</title>${plate(z)}${faceMarks(index, z)}
           <path class="leader long-leader" d="M${x - 4} ${y}H588"/><circle class="leader-end" cx="588" cy="${y}" r="2.5"/>
-          <path class="leader short-leader" d="M${x - 4} ${y}H474"/><text class="plate-label" x="480" y="${y + 6}">${layer.name}</text>
+          <path class="leader short-leader" d="M${x - 4} ${y}H474"/><text class="plate-label" x="480" y="${y + 6}">${layer.plate}</text>
         </a>`;
       }).reverse().join('');
       return `<svg class="stack" viewBox="0 0 600 ${stackHeight}" data-diagram-type="exploded-axonometric" role="group" aria-labelledby="stack-title stack-desc">
-        <title id="stack-title">Super Tower의 전체 계층</title>
-        <desc id="stack-desc">${layers.map(layer => layer.name).join(', ')} 순서의 분해 축측도입니다. 각 판을 선택해 상세 화면으로 이동합니다.</desc>${guides}${slabs}</svg>`;
+        <title id="stack-title">Super Tower layers</title>
+        <desc id="stack-desc">Exploded axonometric of ${layers.map(layer => layer.name).join(', ')}. Select a layer to open its diagrams.</desc>${guides}${slabs}</svg>`;
     }
 
     function overview() {
       return `<header class="page-head">
           <p class="eyebrow">Super Tower</p>
-          <h1>시스템 아키텍처</h1>
-          <p>AI와 기기가 보내는 데이터를 공통 기록으로 모으고, 계획·목표·건강 상태와 연결합니다.</p>
+          <h1>System architecture</h1>
+          <p>Super Tower collects data from AI agents and devices and links it to records, plans, goals, and state.</p>
         </header>
         <figure class="panel">
-          <div class="panel-head"><h2>전체 구조</h2><span class="type-tag">Exploded axonometric</span></div>
+          <div class="panel-head"><h2>Overview</h2><span class="type-tag">Exploded axonometric</span></div>
           <div class="overview-canvas">${drawStack()}
             <div class="layer-list" style="--layer-count:${layers.length}; --first-layer-offset:${firstLayerOffset}%; --layer-spacing:${layerSpacing}%">${layers.map(layer => `<div class="layer" data-layer="${layer.id}">
               <a class="layer-heading" href="#${layer.id}">${layer.name}${icon('arrow')}</a>
@@ -881,9 +881,9 @@
               ${layer.topics.length > 1 ? `<div class="layer-topics">${layer.topics.filter(id => views[id].short !== layer.name).map(id => `<a href="#${id}">${views[id].short}</a>`).join('')}</div>` : ''}
             </div>`).join('')}</div>
           </div>
-          <figcaption class="panel-foot">레이어나 항목 이름을 선택하면 상세 다이어그램이 열립니다.</figcaption>
+          <figcaption class="panel-foot">Select a layer or topic to open its detailed diagram.</figcaption>
         </figure>
-        <section class="examples" aria-labelledby="example-heading"><h2 id="example-heading">활용 예시</h2>
+        <section class="examples" aria-labelledby="example-heading"><h2 id="example-heading">Use cases</h2>
           <div class="example-grid">${exampleIds.map(id => `<a href="#${id}" class="example-link">
             <span><strong>${views[id].short}</strong><small>${views[id].example}</small></span>${icon('arrow')}
           </a>`).join('')}</div>
@@ -909,20 +909,20 @@
       const related = (view.related || layerLinks).filter(other => other !== id);
       const sourceLinks = view.sources.map(([path, label]) => `<li><a href="${escapeHtml(sourceHref(path))}">${escapeHtml(label)}</a></li>`).join('');
       return `<header class="page-head">
-          <p class="breadcrumb"><a href="#overview">전체 구조</a><span aria-hidden="true">/</span><span>${example ? '활용 예시' : group.name}</span></p>
+          <p class="breadcrumb"><a href="#overview">Overview</a><span aria-hidden="true">/</span><span>${example ? 'Use cases' : group.name}</span></p>
           <h1>${view.title}</h1><p>${view.intro}</p>
         </header>
         <figure class="panel">
           <div class="panel-head"><h2>${view.short}</h2><span class="type-tag">${typeNames[view.type]}</span></div>
-          <div class="plot-tools"><span>확대하면 좌우로 이동할 수 있습니다.</span><button type="button" aria-controls="detail-plot" aria-pressed="false">확대 보기</button></div>
-          <div id="detail-plot" class="plot" tabindex="0" role="region" aria-label="${view.title} 다이어그램">${view.draw()}</div>
+          <div class="plot-tools"><span>Scroll horizontally when zoomed.</span><button type="button" aria-controls="detail-plot" aria-pressed="false">Zoom in</button></div>
+          <div id="detail-plot" class="plot" tabindex="0" role="region" aria-label="${view.title} diagram">${view.draw()}</div>
           <figcaption class="panel-foot">${view.caption}</figcaption>
         </figure>
-        <section class="notes" aria-label="해설과 출처">
-          <div><h2>동작 설명</h2><ul>${view.notes.map(note => `<li>${formatNote(note)}</li>`).join('')}</ul></div>
-          <div class="sources"><h2>근거 문서</h2><ul>${sourceLinks}</ul></div>
+        <section class="notes" aria-label="Notes and sources">
+          <div><h2>How it works</h2><ul>${view.notes.map(note => `<li>${formatNote(note)}</li>`).join('')}</ul></div>
+          <div class="sources"><h2>Sources</h2><ul>${sourceLinks}</ul></div>
         </section>
-        <nav class="related" aria-label="관련 다이어그램"><strong>관련 다이어그램</strong>
+        <nav class="related" aria-label="Related diagrams"><strong>Related diagrams</strong>
           ${related.map(other => `<a href="#${other}">${views[other].short}${icon('arrow')}</a>`).join('')}
         </nav>`;
     }
@@ -956,7 +956,7 @@
       const route = location.hash.slice(1);
       const id = Object.hasOwn(views, route) ? route : 'overview';
       const isOverview = id === 'overview';
-      document.title = `Super Tower · ${isOverview ? '시스템 아키텍처' : views[id].title}`;
+      document.title = `Super Tower · ${isOverview ? 'System architecture' : views[id].title}`;
       main.innerHTML = isOverview ? overview() : detail(id);
       if (isOverview) connectLayerHighlights();
       for (const link of menu.querySelectorAll('a')) {
@@ -970,8 +970,8 @@
       }
     }
 
-    menu.innerHTML = menuLink('overview', '전체 구조', 'overview') + menuGroup('시스템', systemIds) + menuGroup('활용 예시', exampleIds);
-    picker.innerHTML = '<option value="overview">전체 구조</option>' + pickerGroup('시스템', systemIds) + pickerGroup('활용 예시', exampleIds);
+    menu.innerHTML = menuLink('overview', 'Overview', 'overview') + menuGroup('System', systemIds) + menuGroup('Use cases', exampleIds);
+    picker.innerHTML = '<option value="overview">Overview</option>' + pickerGroup('System', systemIds) + pickerGroup('Use cases', exampleIds);
     picker.addEventListener('change', event => { location.hash = event.target.value; });
     main.addEventListener('click', event => {
       const button = event.target.closest('.plot-tools button');
@@ -979,7 +979,7 @@
       const plot = main.querySelector('#detail-plot');
       const zoomed = plot.classList.toggle('zoomed');
       button.setAttribute('aria-pressed', String(zoomed));
-      button.textContent = zoomed ? '전체 보기' : '확대 보기';
+      button.textContent = zoomed ? 'Reset zoom' : 'Zoom in';
     });
     window.addEventListener('hashchange', () => {
       if (location.hash !== '#content') render({ moveFocus: true });
