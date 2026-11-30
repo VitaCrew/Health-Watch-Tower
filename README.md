@@ -4,34 +4,15 @@
 
 # Super Tower
 
-**An All-in-One Platform for Personal Healthcare**
+**A self-hosted tracker for personal data, plans, and habits, with a shared MCP server for AI agents.**
 
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-<p align="center">
-  Run your own Super Tower MCP server and connect the AI assistant you already use. View health records, check your plans, and log your progress in that same conversation.
-</p>
-
-<p align="center">
-  <a href="#quick-start"><strong>Quick Start</strong></a> ·
-  <a href="#connect-an-ai-agent"><strong>Connect an AI Agent</strong></a> ·
-  <a href="gitbook/data-catalog.md"><strong>Data Catalog</strong></a> ·
-  <a href="https://vitacrew.github.io/Super-Tower/#overview"><strong>Super Tower Docs</strong></a>
-</p>
-
-[Features](#features) · [Architecture](#architecture) · [Documentation](#documentation) · [Issues](https://github.com/VitaCrew/Super-Tower/issues)
+[Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture) · [Documentation](#documentation) · [Issues](https://github.com/VitaCrew/Super-Tower/issues)
 
 </div>
 
-Super Tower brings together personal health data, clinical records, and external data so AI can use them to help with everyday health management.
-
-**Example** · Check your sleep and today's plan, then log your water intake in the same conversation.
-
-> **You**　How did I sleep last night, and what's on my plan today? I just drank 500 mL of water. Log it and tell me how close I am to 2 L today.
->
-> **AI**　Your tracker recorded 7 hours of sleep last night, and you have a workout planned today. I logged 500 mL of water, bringing your total to 1 L of your 2 L goal.
-
-![How Super Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
+<a name="run-locally"></a>
 
 ## Quick Start
 
@@ -43,14 +24,10 @@ cd Super-Tower
 cp .env.example .env
 ```
 
-Set the local secrets in `.env` before starting Compose. [Runtime setup](docs/runtime.md#local-startup)
-
 ```sh
 docker compose up --build --wait
 curl --fail http://127.0.0.1:17842/healthz
 ```
-
-The Super Tower API is ready when `/healthz` returns HTTP 200.
 
 ## Getting Started
 
