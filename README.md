@@ -4,7 +4,7 @@
 
 # Super Tower
 
-**A self-hosted tracker for personal data, plans, and habits, with a shared MCP server for AI agents.**
+**Data from AI and beyond. One tracker.**
 
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
