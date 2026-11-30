@@ -378,20 +378,20 @@
       clients: {
         title: '외부 클라이언트 연결', short: 'MCP 연결', type: 'architecture',
         intro: 'AI 클라이언트는 공용 MCP에 연결합니다. 기기와 외부 수집기는 등록된 소스로 백그라운드에서 데이터를 전달합니다.',
-        caption: '공용 MCP에서 소스 연결을 시작하고, 기기·게이트웨이·수집기가 공통 MCP 또는 HTTP로 데이터를 보냅니다.',
-        notes: ['공급자 인증, 웹훅, 폴링과 원본 변환은 외부 에이전트 또는 수집기가 담당합니다. 승인된 소스는 AI 세션이 닫힌 뒤에도 데이터를 보낼 수 있습니다.', 'mqtt 프로필은 단일 소스의 이벤트를 받습니다. mqtt-scoped 프로필에서는 등록된 소스마다 별도의 브로커 계정과 발행 토픽을 발급합니다.'],
+        caption: 'AI는 MCP로 연결합니다. 기기와 게이트웨이는 이벤트·샘플을 보내고, 서비스 연동과 파일 수집기는 데이터를 공통 형식으로 제출합니다.',
+        notes: ['Bento는 Hevy·Liftosaur API에서 운동 기록을 가져옵니다. Apple Health 파일 수집기는 내보낸 ZIP·XML을 기록과 시계열로 변환합니다. Super Tower API는 제출된 데이터가 등록된 스키마와 소스 권한에 맞는지 확인합니다.', 'mqtt 프로필은 단일 소스의 이벤트를 받습니다. mqtt-scoped 프로필에서는 등록된 소스마다 별도의 브로커 계정과 발행 토픽을 발급합니다.'],
         sources: [['../README.md#connect-an-ai-agent', 'AI Agent 연결과 확인 범위'], ingestion, runtime],
         related: ['identity', 'access', 'ingestion'],
         draw: () => graph('clients', {
           height: 344,
-          zones: [[40, 32, 352, 276, 'Super Tower 외부'], [548, 32, 372, 276, 'Super Tower']],
+          zones: [[40, 32, 352, 276, 'API에 연결하는 쪽'], [548, 32, 372, 276, 'Super Tower']],
           nodes: [
-            [64, 76, 304, 56, 'AI 클라이언트', 'OpenHuman의 AI Agent · 외부 MCP 클라이언트', 'external'],
+            [64, 76, 304, 56, 'AI 클라이언트', 'MCP로 조회 · 기록 · 계획 관리', 'external'],
             [64, 156, 304, 56, '기기와 게이트웨이', 'HTTP · MQTT 브리지', 'external'],
-            [64, 236, 304, 56, '외부 에이전트·수집기', '공급자 인증 · 원본 검증·변환', 'external'],
+            [64, 236, 304, 56, '서비스 연동·파일 가져오기', 'Hevy · Liftosaur · Apple Health 내보내기', 'external'],
             [572, 76, 324, 56, '공용 MCP 게이트웨이', '소스 연결 · 조회 · 기록 · 계획', 'focal'],
             [572, 156, 324, 56, '공통 이벤트·시계열 수집', '소스 토큰 · 등록된 유형'],
-            [572, 236, 324, 56, '공통 기록 수집', '등록된 유형 · 출처 · 버전']
+            [572, 236, 324, 56, '공통 기록·시계열 수집', '등록된 유형 · 출처 · 버전']
           ],
           paths: [[[[368, 104], [572, 104]], 'emphasis'], [[[368, 184], [572, 184]]], [[[368, 264], [572, 264]]]],
           labels: [[470, 92, '/mcp', 'label tech'], [470, 172, 'HTTP', 'label tech'], [470, 252, 'MCP / HTTP', 'label tech']]
