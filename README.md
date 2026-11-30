@@ -4,19 +4,24 @@
 
 # Super Tower
 
-**Data from AI and beyond. One tracker.**
+### Data from AI and beyond. One tracker.
 
+**Made with ❤ by [VitaCrew](https://github.com/VitaCrew)**
+
+[![GitHub Pages](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment/badge.svg?branch=gh-pages)](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-[Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture) · [Documentation](#documentation) · [Issues](https://github.com/VitaCrew/Super-Tower/issues)
+💡 [Get Started](#-quick-start)&ensp;•&ensp;📋 [Data Catalog](gitbook/data-catalog.md)&ensp;•&ensp;📚 [Documentation](#documentation)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;💬 [Issues](https://github.com/VitaCrew/Super-Tower/issues)
 
 </div>
 
 <a name="run-locally"></a>
 
-## Quick Start
+<a name="quick-start"></a>
 
-With Docker Compose available, clone the repository and create a local environment file.
+## 🚀 Quick Start
+
+Run Super Tower locally with Docker Compose.
 
 ```sh
 git clone https://github.com/VitaCrew/Super-Tower.git
@@ -24,73 +29,82 @@ cd Super-Tower
 cp .env.example .env
 ```
 
+Complete the [installation settings](#installation), then start the stack.
+
 ```sh
 docker compose up --build --wait
 curl --fail http://127.0.0.1:17842/healthz
 ```
 
-## Getting Started
+<a name="connect-an-ai-agent"></a>
 
-### Connect an AI Agent
+## 💡 Getting Started
 
-1. Configure your OIDC provider, OpenFGA store, and HTTPS reverse proxy. Register the client's OAuth callback, allowlist its client ID in `WATCH_TOWER_OIDC_CLIENT_IDS`, and set `WATCH_TOWER_PUBLIC_URL` to the HTTPS origin. The proxy forwards to the local gateway on port `17842`. [Runtime setup](docs/runtime.md) · [Authorization model](services/watch-tower-api/openfga/README.md)
-2. Link the authenticated identity to a Super Tower subject. Grant `records.read` consent and a reader or writer relationship to read personal records. Grant `records.write` consent and a writer relationship to write them.
-3. Add the reachable `/mcp` endpoint as a custom server, for example `https://health.example.com/mcp`. Sign in with OAuth, then use `list_data_types` to discover schemas and `get_data_timetable` to read the timeline. [MCP usage](docs/generic-event-ingestion.md#connect-an-ai-agent)
+Once the server is running, use the guides below to connect your first client and start tracking data.
 
-ChatGPT, Claude, Gemini CLI, and Gemini Enterprise document custom MCP setup. Super Tower sign-in and tool calls in those clients remain unverified. [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) · [Gemini Enterprise](https://docs.cloud.google.com/gemini/enterprise/docs/connectors/custom-mcp-server/set-up-custom-mcp-server)
+- [Connect an AI agent over MCP](docs/generic-event-ingestion.md#connect-an-ai-agent) and discover the registered data types it can use.
+- [Set up identity, consent, and access](services/watch-tower-api/openfga/README.md) for each client and domain.
+- [Connect a device or collector](docs/generic-event-ingestion.md#connect-a-background-runtime) to send data over HTTP or [MQTT](docs/generic-event-ingestion.md#mqtt-devices-through-mosquitto-and-bento).
+- [Use Timetable](GLOSSARY.md#timetable) to connect plans with actual records and track recurring goals.
+- [Define follow-up rules](docs/generic-state-machines.md) that react to new records and events.
 
-### Connect Devices and External Sources
+## 🌍 Introduction
 
-An authorized AI agent can start a source connection over MCP and choose which registered data types the source can submit. A device, gateway, or background runtime claims that connection over HTTP and can keep syncing while the AI client is offline. Devices that already send the registered format can submit it directly over HTTP. [Background connection setup](docs/generic-event-ingestion.md#connect-a-background-runtime)
+Super Tower is an open-source, self-hosted tracker for the data you log with AI and the data that comes from devices, apps, and files. It gives your AI clients access to a shared timeline of records, plans, and goals through MCP.
 
-One optional Bento service handles MQTT, incoming webhooks, and scheduled API requests in the same Compose deployment. The `mqtt-scoped` profile uses Mosquitto to accept events and series samples with per-source broker credentials. The `mqtt` profile accepts events using one source credential. The `sync` profile polls Hevy and Liftosaur and writes workouts and sets as registered Super Tower records and items. It also receives signed Hevy workout notifications when a signing secret is configured. [MQTT setup](docs/generic-event-ingestion.md#mqtt-devices-through-mosquitto-and-bento) · [Hevy setup](docs/generic-event-ingestion.md#sync-hevy-with-bento) · [Liftosaur setup](docs/generic-event-ingestion.md#sync-liftosaur-with-bento)
+Use Super Tower to record a workout set, compare your sleep across weeks, or track how much time you spend studying. Each domain defines its own data types and shares the same tools for recording activity, planning what comes next, and measuring progress.
 
-## Overview
+---
 
-Super Tower gives AI agents and external sources a shared place to track what someone planned, what they did, and how they are progressing toward a goal. You can ask an assistant to show today's workout, log the sets you completed, and check your weekly target in the same conversation. Study sessions use the same record, plan, and habit tools with a different domain and schema.
+## 🚀 Key Benefits
 
-## Features
+- **One timeline across your tools.** Read what you planned and what happened in the same view, even when different apps recorded them.
+- **Collection between conversations.** Devices and authorized collectors can keep sending data after an AI session closes.
+- **Progress you can act on.** Measure what counts toward a goal and queue a follow-up when a rule calls for one.
+- **Control over access and retention.** Choose which clients can use each domain and how long its data is kept.
 
-### Identity and Access
+---
 
-- Link OIDC identities to subjects and apply per-client consent and OpenFGA relationships for each domain.
-- Set retention by data type and erase individual records by subject, domain, and record ID.
+## ✨ Features
 
-### Data Types and Ingestion
+### 🔐 Identity & Access
 
-- Register JSON Schemas for events, revisioned records, and sample series. Each event keeps the schema version it was validated against.
-- Submit events and samples via MCP, HTTP, or the optional MQTT bridge. Read time-series samples by range and source, and retry writes using stable keys.
+- OIDC identity links, per-client consent, and domain-level reader and writer relationships via OpenFGA.
+- Source credentials scoped to registered event, record, and sample types.
 
-### Records, Plans, and Goals
+### 🔌 Connectivity
 
-- Create, correct, and query records by ID or payload fields. Filter summaries with CEL, count records or linked items, calculate sums or maxima, and group by day in a chosen time zone.
-- Use Timetable to read records, events, plans, and habit progress together. Link actual records or events to one-off plans or to occurrences generated from recurring actions.
-- Track daily or weekly goals with counts, totals, check-ins, or plan completion. Use CEL to filter which records and events count toward a goal.
+- A shared `/mcp` endpoint for AI agents and authenticated HTTP intake for events and samples.
+- Optional MQTT intake through Mosquitto and Bento, with per-source credentials and topics in the `mqtt-scoped` profile.
+- Optional Bento integrations that poll Hevy and Liftosaur and accept signed Hevy workout webhooks. [Hevy setup](docs/generic-event-ingestion.md#sync-hevy-with-bento) · [Liftosaur setup](docs/generic-event-ingestion.md#sync-liftosaur-with-bento)
 
-### Rules and Follow-ups
+### 📦 Records & Data Types
 
-- Evaluate registered CEL state transitions as records or events arrive. Matching transitions and closed-period goal evaluations can queue a follow-up for a registered role.
-- A connected Workflow worker delivers queued follow-ups. The agent or worker schedules periodic checks. [CEL state machines](docs/generic-state-machines.md)
+- Registered JSON Schemas for events, revisioned records, and time-series samples.
+- Record queries by ID or payload fields, sample queries by time range and source, and idempotent retries using stable keys.
+- Per-type retention and individual record erasure. [Data and permissions](gitbook/data-and-permissions.md) · [Erasure and backup restore](docs/privacy-erasure-and-backup-restore.md)
 
-## Architecture
+### 🗓️ Plans & Goals
 
-```mermaid
-flowchart LR
-    Agent[AI agent] <-->|MCP| API[Super Tower API]
-    Source[Device or collector] -->|HTTP| API
-    Source -->|MQTT| Broker[Mosquitto]
-    Broker --> Bento[Bento]
-    Provider[External API] -->|Webhook| Bento
-    Bento -->|Scheduled HTTP requests| Provider
-    Bento -->|Source-authenticated HTTP| API
-    API -->|Authorization| FGA[OpenFGA]
-    API <-->|Records, series, and queries| DB["PostgreSQL with TimescaleDB"]
-    API -->|Validated events| Queue[NATS JetStream]
-    Queue -->|Event writer| DB
-    API -->|Queued follow-ups| Worker[Workflow worker]
-```
+- One-off plans and occurrences generated from recurring actions, with actual records and events linked to their plans.
+- Daily or weekly goals measured by counts, totals, check-ins, or plan completion.
+- Record summaries with CEL filters, daily grouping, sums, and maxima.
 
-JetStream buffers validated events, and the writer acknowledges each message after its database transaction commits. Bento runs with the optional ingestion profiles. OIDC and OpenFGA are configured separately for personal-record access. [Runtime and deployment](docs/runtime.md) · [Event ingestion and storage](docs/generic-event-ingestion.md#storage-and-growth)
+### ⚙️ Processing & Automation
+
+- CEL state transitions that evaluate events and record changes.
+- Follow-ups queued for registered roles when a transition matches or a closed goal period falls short. A connected Workflow worker delivers them.
+
+### 🚀 Deployment & Operations
+
+- Docker Compose for self-hosting, with optional profiles for MQTT intake and provider sync.
+- Durable event intake through NATS JetStream and time-series storage in PostgreSQL with TimescaleDB.
+
+---
+
+## Installation
+
+Use the [local startup guide](docs/runtime.md#local-startup) to configure `.env` before running Compose. Personal-record access also requires OIDC, OpenFGA, and an HTTPS endpoint for remote MCP clients. [Runtime configuration](docs/runtime.md) · [Authorization setup](services/watch-tower-api/openfga/README.md)
 
 ## Documentation
 
