@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>Health Watch Tower · 시스템 아키텍처</title>
+  <title>Watch Tower · 시스템 아키텍처</title>
   <style>
     :root {
       --paper: #f5f7f3;
@@ -183,13 +183,13 @@
   <a class="skip" href="#content">본문으로 건너뛰기</a>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#overview" aria-label="Health Watch Tower 전체 구조">
+      <a class="brand" href="#overview" aria-label="Watch Tower 전체 구조">
         <svg aria-hidden="true" viewBox="0 0 36 36">
           <rect width="36" height="36" rx="8" fill="#173439"/>
           <path d="M9 14 18 8l9 6M12 14v6m12-6v6m-12 5-2 4m14-4 2 4M13 26h10" fill="none" stroke="#f7fbf7" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M6.5 21H14l2.5-4 2.7 7 2.2-3H30" fill="none" stroke="#48d5ae" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span><strong>Health Watch Tower</strong><small>아키텍처 탐색기</small></span>
+        <span><strong>Watch Tower</strong><small>아키텍처 탐색기</small></span>
       </a>
       <nav id="menu" aria-label="다이어그램"></nav>
       <select id="mobile-picker" class="mobile-picker" aria-label="다이어그램 선택"></select>
@@ -740,13 +740,13 @@
         </a>`;
       }).reverse().join('');
       return `<svg class="stack" viewBox="0 0 600 ${stackHeight}" data-diagram-type="exploded-axonometric" role="group" aria-labelledby="stack-title stack-desc">
-        <title id="stack-title">Health Watch Tower의 전체 계층</title>
+        <title id="stack-title">Watch Tower의 전체 계층</title>
         <desc id="stack-desc">${layers.map(layer => layer.name).join(', ')} 순서의 분해 축측도입니다. 각 판을 선택해 상세 화면으로 이동합니다.</desc>${guides}${slabs}</svg>`;
     }
 
     function overview() {
       return `<header class="page-head">
-          <p class="eyebrow">Health Watch Tower</p>
+          <p class="eyebrow">Watch Tower</p>
           <h1>시스템 아키텍처</h1>
           <p>AI와 기기가 보내는 데이터를 공통 기록으로 모으고, 계획·목표·건강 상태와 연결합니다. 개발 버전 기준입니다.</p>
         </header>
@@ -829,7 +829,7 @@
       const route = location.hash.slice(1);
       const id = Object.hasOwn(views, route) ? route : 'overview';
       const isOverview = id === 'overview';
-      document.title = `Health Watch Tower · ${isOverview ? '시스템 아키텍처' : views[id].title}`;
+      document.title = `Watch Tower · ${isOverview ? '시스템 아키텍처' : views[id].title}`;
       main.innerHTML = isOverview ? overview() : detail(id);
       if (isOverview) connectLayerHighlights();
       for (const link of menu.querySelectorAll('a')) {
