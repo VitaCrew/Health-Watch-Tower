@@ -1,0 +1,419 @@
+use super::*;
+use futures_util::StreamExt;
+
+#[tokio::test]
+#[ignore = "requires disposable TimescaleDB and JetStream in TIMETABLE_TEST_DATABASE_URL and WATCH_TOWER_NATS_URL"]
+async fn event_admission_preserves_transport_responses_and_retry_safety() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let database = fixture.url().to_owned();
+    let nats = std::env::var("WATCH_TOWER_NATS_URL")?;
+    let pool = crate::store::connect(&database).await?;
+    let subject = format!("admission-fixture-{}", Utc::now().timestamp_micros());
+    pool.get()
+        .await?
+        .execute(
+            "INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')",
+            &[&subject],
+        )
+        .await?;
+    crate::jetstream::start_writer(pool.clone()).await?;
+    let mut stream = async_nats::jetstream::new(async_nats::connect(&nats).await?)
+        .get_stream("WATCH_TOWER_INGEST")
+        .await?;
+    let original_sequence = stream.info().await?.state.last_sequence;
+    let mut consumer = stream
+        .get_consumer::<async_nats::jetstream::consumer::pull::Config>(
+            "watch_tower_postgres_writer",
+        )
+        .await
+        .map_err(anyhow::Error::from_boxed)?;
+
+    let admin_token = "admission-test-admin";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/ingest/v1", listener.local_addr()?);
+    let app = router(pool.clone(), admin_token.into(), true);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let http = reqwest::Client::new();
+    let kind = "reading.session";
+    let registration: Value = http
+        .post(format!("{url}/types"))
+        .bearer_auth(admin_token)
+        .json(&json!({
+            "domain_id":subject,"kind":kind,"unit":"minutes","retention_seconds":86400,
+            "schema":{"type":"object","required":["minutes"],"properties":{"minutes":{"type":"integer"}}}
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let version = registration["schema_version"]
+        .as_i64()
+        .context("schema version")?;
+    let device = "fixture-device";
+    let source: Value = http
+        .post(format!("{url}/sources"))
+        .bearer_auth(admin_token)
+        .json(&json!({
+            "domain_id":subject,"subject_id":subject,"source_id":device,"allowed_kinds":[kind]
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let token = source["token"].as_str().context("source token")?;
+    let occurred_at = DateTime::<Utc>::from_timestamp_millis(Utc::now().timestamp_millis())
+        .context("millisecond timestamp")?;
+    let mcp_event = |key, minutes| {
+        json!({
+            "domain_id":subject,"source_id":device,"kind":kind,"event_key":key,
+            "schema_version":version,"occurred_at":occurred_at,"payload":{"minutes":minutes}
+        })
+    };
+    let http_event = |key, minutes| {
+        http.post(format!("{url}/events"))
+            .bearer_auth(token)
+            .json(&json!({
+                "kind":kind,"event_key":key,"schema_version":version,
+                "occurred_at":occurred_at,"payload":{"minutes":minutes}
+            }))
+    };
+    let metric = |key, minutes| {
+        json!({
+            "name":kind,"tags":{"kind":kind,"event_key":key,"schema_version":version.to_string()},
+            "fields":{"minutes":minutes},"timestamp":occurred_at.timestamp_millis()
+        })
+    };
+    let telegraf = |metrics| {
+        http.post(format!("{url}/telegraf"))
+            .bearer_auth(token)
+            .json(&json!({"metrics":metrics}))
+    };
+
+    let rejected = write_mcp_event(&pool, &subject, &mcp_event("bad-mcp", json!("invalid")))
+        .await
+        .expect_err("MCP must reject invalid payload");
+    assert_eq!(
+        rejected.to_string(),
+        "payload does not match registered JSON Schema"
+    );
+    let rejected = http_event("bad-http", json!("invalid")).send().await?;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        rejected.text().await?,
+        "payload does not match registered JSON Schema"
+    );
+    let rejected = telegraf(vec![
+        metric("valid-metric-in-rejected-batch", json!(12)),
+        metric("bad-mqtt", json!("invalid")),
+    ])
+    .send()
+    .await?;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        rejected.text().await?,
+        "Telegraf fields do not match registered JSON Schema"
+    );
+    assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
+
+    let db = pool.get().await?;
+    let plan_record_type = registration["event_plan_record_type"].as_str().context("event plan record type")?;
+    let planned = json!({"response_window":{
+        "opens_at":occurred_at-chrono::Duration::minutes(1),"closes_at":occurred_at
+    }});
+    db.execute(
+        "INSERT INTO watch_tower.timetable_plan(subject_id,domain_id,record_type,id,request_key,planned_at,payload)
+         VALUES($1,$1,$2,'closed-plan','closed-plan',$3,$4)",
+        &[&subject,&plan_record_type,&occurred_at,&planned],
+    ).await?;
+    let mut late = mcp_event("late-mcp", json!(12));
+    late["plan_id"] = json!("closed-plan");
+    let error = write_mcp_event(&pool, &subject, &late)
+        .await
+        .expect_err("MCP must reject a closed plan");
+    assert!(
+        error
+            .to_string()
+            .contains("outside the plan response window"),
+        "{error:#}"
+    );
+    let response = http
+        .post(format!("{url}/events"))
+        .bearer_auth(token)
+        .json(&json!({
+            "kind":kind,"event_key":"late-http","schema_version":version,
+            "occurred_at":occurred_at,"payload":{"minutes":12},"plan_id":"closed-plan"
+        }))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(response
+        .text()
+        .await?
+        .contains("outside the plan response window"));
+    let mut late_metric = metric("late-mqtt", json!(12));
+    late_metric["tags"]["plan_id"] = json!("closed-plan");
+    let response = telegraf(vec![metric("otherwise-valid", json!(12)), late_metric])
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(response
+        .text()
+        .await?
+        .contains("outside the plan response window"));
+    assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
+    drop(db);
+
+    let expected = json!({"status":"queued","stream":"WATCH_TOWER_INGEST","event_key":"retry"});
+    for _ in 0..2 {
+        assert_eq!(
+            write_mcp_event(&pool, &subject, &mcp_event("retry", json!(12))).await?,
+            expected
+        );
+        let response = http_event("retry", json!(12)).send().await?;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(response.json::<Value>().await?, expected);
+        let response = telegraf(vec![metric("retry", json!(12)), metric("other", json!(5))])
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            response.json::<Value>().await?,
+            json!({"status":"queued","accepted":2})
+        );
+    }
+    let last_sequence = stream.info().await?.state.last_sequence;
+    assert_eq!(last_sequence, original_sequence + 8);
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            if consumer.info().await?.ack_floor.stream_sequence == last_sequence {
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("writer did not acknowledge all retries")??;
+    let data = read_events(
+        &pool,
+        &subject,
+        &json!({
+            "domain_id":subject,"kind":kind,"start":occurred_at - chrono::Duration::seconds(1),
+            "end":occurred_at + chrono::Duration::seconds(1)
+        }),
+    )
+    .await?;
+    let items = data["events"].as_array().context("expected events")?;
+    assert_eq!(items.len(), 2, "{data}");
+    assert!(items
+        .iter()
+        .any(|event| event["event_key"] == "retry" && event["payload"]["minutes"] == 12));
+    assert!(items
+        .iter()
+        .any(|event| event["event_key"] == "other" && event["payload"]["minutes"] == 5));
+
+    let db = pool.get().await?;
+    db.batch_execute(
+        "CREATE SEQUENCE public.event_retry_attempts;
+         CREATE FUNCTION public.reject_test_event() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+            IF NEW.event_key='transient' AND nextval('public.event_retry_attempts')=1 THEN
+                RAISE serialization_failure USING MESSAGE='retry fixture';
+            ELSIF NEW.event_key='permanent' THEN
+                RAISE check_violation USING MESSAGE='terminal fixture';
+            END IF;
+            RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_test_event BEFORE INSERT ON watch_tower.ingest_event
+         FOR EACH ROW EXECUTE FUNCTION public.reject_test_event();",
+    )
+    .await?;
+    let broker = async_nats::connect(&nats).await?;
+    let mut terminated = broker.subscribe(
+        "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.WATCH_TOWER_INGEST.watch_tower_postgres_writer",
+    ).await?;
+    broker.flush().await?;
+    let jetstream = async_nats::jetstream::new(broker);
+    write_mcp_event(&pool, &subject, &mcp_event("retry", json!(13))).await?;
+    let conflict_sequence = stream.info().await?.state.last_sequence;
+    let malformed_sequence = jetstream
+        .publish("watch_tower.ingest.event", "invalid JSON".into())
+        .await?
+        .await?
+        .sequence;
+    write_mcp_event(&pool, &subject, &mcp_event("permanent", json!(11))).await?;
+    let permanent_sequence = stream.info().await?.state.last_sequence;
+    let mut terminal_sequences = Vec::new();
+    for _ in 0..3 {
+        let advisory = tokio::time::timeout(std::time::Duration::from_secs(10), terminated.next())
+            .await?
+            .context("consumer termination advisory")?;
+        let advisory: Value = serde_json::from_slice(&advisory.payload)?;
+        terminal_sequences.push(advisory["stream_seq"].as_u64().context("stream sequence")?);
+        assert_eq!(advisory["deliveries"], 1, "{advisory}");
+    }
+    terminal_sequences.sort_unstable();
+    assert_eq!(
+        terminal_sequences,
+        [conflict_sequence, malformed_sequence, permanent_sequence]
+    );
+
+    write_mcp_event(&pool, &subject, &mcp_event("transient", json!(9))).await?;
+    let transient_sequence = stream.info().await?.state.last_sequence;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let saved: bool = db
+                .query_one(
+                    "SELECT EXISTS(SELECT FROM watch_tower.ingest_event
+                   WHERE subject_id=$1 AND event_key='transient')",
+                    &[&subject],
+                )
+                .await?
+                .get(0);
+            if saved && consumer.info().await?.ack_floor.stream_sequence == transient_sequence {
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("temporary failure did not recover on redelivery")??;
+    let attempts: i64 = db
+        .query_one("SELECT last_value FROM public.event_retry_attempts", &[])
+        .await?
+        .get(0);
+    assert_eq!(attempts, 2);
+    assert!(db
+        .query_one(
+            "SELECT count(*)=3 AND count(*) FILTER
+                 (WHERE event_key='retry' AND payload->>'minutes'='12')=1
+         FROM watch_tower.ingest_event WHERE subject_id=$1",
+            &[&subject],
+        )
+        .await?
+        .get::<_, bool>(0));
+    let mut registry = pool.get().await?;
+    let tx = registry.transaction().await?;
+    crate::timetable::goal_followups::lock_domain(&tx, &subject, &subject).await?;
+    write_mcp_event(&pool, &subject, &mcp_event("disabled-after-queue", json!(7))).await?;
+    let disabled_sequence = stream.info().await?.state.last_sequence;
+    tx.execute(
+        "UPDATE watch_tower.ingest_type SET enabled=false
+           WHERE domain_id=$1 AND kind=$2 AND schema_version=$3::bigint",
+        &[&subject, &kind, &version],
+    ).await?;
+    tx.commit().await?;
+    let advisory = tokio::time::timeout(std::time::Duration::from_secs(10), terminated.next())
+        .await?
+        .context("disabled type should terminate at storage")?;
+    let advisory: Value = serde_json::from_slice(&advisory.payload)?;
+    assert_eq!(advisory["stream_seq"], disabled_sequence);
+    assert_eq!(advisory["deliveries"], 1);
+    assert!(!db.query_one(
+        "SELECT EXISTS(SELECT FROM watch_tower.ingest_event
+           WHERE subject_id=$1 AND event_key='disabled-after-queue')",
+        &[&subject],
+    ).await?.get::<_, bool>(0));
+    db.execute(
+        "UPDATE watch_tower.ingest_type SET enabled=true
+           WHERE domain_id=$1 AND kind=$2 AND schema_version=$3::bigint",
+        &[&subject, &kind, &version],
+    ).await?;
+    drop(registry);
+
+    let bridge_token = "admission-fixture-bridge";
+    let bridge = StateData {
+        pool: pool.clone(),
+        admin_token: Arc::new(admin_token.into()),
+        mqtt_bridge_token: Some(Arc::new(bridge_token.into())),
+        mqtt_broker: None,
+    };
+    let bearer = |token: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", format!("Bearer {token}").parse().unwrap());
+        headers
+    };
+    let (_, Json(binding)) = mqtt_http::bind(State(bridge.clone()), bearer(token))
+        .await.map_err(|(_, message)| anyhow::anyhow!(message))?;
+    let topic = binding["event_topic"].as_str().context("MQTT event topic")?;
+    let bridge_body = |minutes: Value| serde_json::from_value(json!({
+        "topic":topic,"body":{
+            "kind":kind,"event_key":"scoped-mqtt","schema_version":version,
+            "occurred_at":occurred_at,"payload":{"minutes":minutes}
+        }
+    }));
+    let invalid = mqtt_http::write(
+        State(bridge.clone()), bearer(bridge_token), Json(bridge_body(json!("invalid"))?),
+    ).await.expect_err("MQTT bridge must reject an invalid event payload");
+    assert_eq!(invalid.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(stream.info().await?.state.last_sequence, disabled_sequence);
+    let (status, _) = mqtt_http::write(
+        State(bridge), bearer(bridge_token), Json(bridge_body(json!(7))?),
+    ).await.map_err(|(_, message)| anyhow::anyhow!(message))?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let mqtt_sequence = stream.info().await?.state.last_sequence;
+    assert_eq!(mqtt_sequence, disabled_sequence + 1);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while consumer.info().await?.ack_floor.stream_sequence < mqtt_sequence {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok::<(), anyhow::Error>(())
+    }).await??;
+    assert_eq!(db.query_one(
+        "SELECT count(*) FROM watch_tower.ingest_event
+           WHERE subject_id=$1 AND event_key='scoped-mqtt'",
+        &[&subject],
+    ).await?.get::<_, i64>(0), 1);
+
+    let identity = watch_tower_core::policy::ExternalIdentity {
+        issuer: "https://issuer.example".into(),
+        subject: "external-fixture".into(),
+        client_id: "source-agent".into(),
+    };
+    db.execute(
+        "INSERT INTO watch_tower.identity_link(issuer,client_id,external_subject,subject_id)
+         VALUES ($1,$2,$3,$4)",
+        &[&identity.issuer,&identity.client_id,&identity.subject,&subject],
+    ).await?;
+    db.execute(
+        "INSERT INTO watch_tower.consent_grant(grant_id,subject_id,client_id,scope,version,granted_by_identity)
+         VALUES ('source-grant',$1,$2,$3,1,'fixture')",
+        &[&subject,&identity.client_id,&format!("{subject}.write")],
+    ).await?;
+    crate::series::register(&pool, &json!({
+        "domain_id":subject,"kind":"delegated.sample","unit":"count",
+        "retention_seconds":86400,"schema":{"type":"integer"}
+    })).await?;
+    let delegated = register_data_source(&pool,&subject,&identity,"source-grant",&json!({
+        "domain_id":subject,"source_id":"delegated-source","allowed_kinds":[kind],
+        "allowed_series_kinds":["delegated.sample"]
+    })).await?;
+    let delegated = delegated["token"].as_str().context("expected delegated token")?;
+    let send_series = || http.post(format!("{url}/series")).bearer_auth(delegated).json(&json!({
+        "kind":"delegated.sample","request_key":"delegated-sample-attempt","samples":[
+            {"sample_key":"one","occurred_at":occurred_at,"value":7}
+        ]
+    })).send();
+    let send_metric = || http.post(format!("{url}/telegraf")).bearer_auth(delegated)
+        .json(&json!({"metrics":[metric("delegated-mqtt",json!(7))]})).send();
+    let send_event = |key| http.post(format!("{url}/events")).bearer_auth(delegated)
+        .json(&json!({"kind":kind,"event_key":key,"schema_version":version,
+                     "occurred_at":occurred_at,"payload":{"minutes":7}})).send();
+    assert_eq!(send_event("delegated-http").await?.status(),StatusCode::ACCEPTED);
+    assert_eq!(send_metric().await?.status(),StatusCode::ACCEPTED);
+    assert_eq!(send_series().await?.status(),StatusCode::OK);
+    assert_eq!(db.execute("UPDATE watch_tower.consent_grant SET expires_at=now()
+        WHERE grant_id='source-grant'",&[]).await?,1);
+    assert_eq!(send_event("delegated-after-expiry").await?.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(send_metric().await?.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(send_series().await?.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(http.get(format!("{url}/source")).bearer_auth(delegated).send().await?.status(),StatusCode::UNAUTHORIZED);
+    assert!(!db.query_one(
+        "SELECT watch_tower.series_source_access_allowed($1,$1,'delegated.sample','delegated-source',
+            '{\"authority\":\"registered_source\"}')",
+        &[&subject],
+    ).await?.get::<_,bool>(0));
+    server.abort();
+    Ok(())
+}

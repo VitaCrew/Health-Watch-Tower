@@ -1,18 +1,23 @@
 mod auth;
-mod clinical;
-mod cloud_receipts;
-mod etl;
-mod etl_runtime;
+mod ingest;
+mod jetstream;
 mod provision;
+mod record_disposal;
+mod record_journal_consumers;
+mod rule_projection;
 mod rules;
+mod runtime;
+mod series;
+mod state_machine;
+mod storage_failure;
 mod store;
+mod timetable;
 mod unified_mcp;
 
 #[cfg(test)]
-#[path = "etl_queue_tests.rs"]
-mod etl_queue_tests;
+mod test_database;
 
-use std::{env, net::SocketAddr, sync::Arc};
+use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use axum::{
@@ -24,13 +29,17 @@ use axum::{
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let command = env::args().nth(1);
     if let Some(
         command @ ("provision-person"
         | "revoke-consent"
         | "revoke-identity"
         | "grant-role"
         | "revoke-role"
-        | "erase-personal-record"
+        | "grant-followup-role"
+        | "revoke-followup-role"
+        | "register-followup-role"
+        | "erase-record"
         | "erase-subject"
         | "export-erasure-manifest"
         | "reapply-erasure-manifest"
@@ -39,20 +48,19 @@ async fn main() -> Result<()> {
         | "simulate-rule"
         | "replay-rule-decision"
         | "set-record-source-priority"),
-    ) = env::args().nth(1).as_deref()
+    ) = command.as_deref()
     {
         return provision::run_from_stdin(command).await;
     }
-    let database_url = env::var("AVATAR_HSM_DATABASE_URL")
-        .context("set AVATAR_HSM_DATABASE_URL to the shared Watch Tower PostgreSQL database")?;
-    let read_token = token("AVATAR_HSM_READ_TOKEN")?;
-    let control_token = token("AVATAR_HSM_CONTROL_TOKEN")?;
+    ensure!(command.is_none(), "unknown Watch Tower operator command");
+    let database_url = env::var("WATCH_TOWER_DATABASE_URL")
+        .context("set WATCH_TOWER_DATABASE_URL to the shared Watch Tower PostgreSQL database")?;
+    let read_token = token("WATCH_TOWER_SERVICE_READ_TOKEN")?;
+    let control_token = token("WATCH_TOWER_SERVICE_CONTROL_TOKEN")?;
     ensure!(
         read_token != control_token,
         "read and control tokens must differ"
     );
-    let fitness_owner_id = env::var("FITNESS_OWNER_ID")
-        .context("set FITNESS_OWNER_ID to the explicitly mapped Fitness owner")?;
     let bind = env::var("WATCH_TOWER_BIND_ADDRESS")
         .unwrap_or_else(|_| "127.0.0.1:17842".to_owned())
         .parse::<SocketAddr>()
@@ -63,13 +71,49 @@ async fn main() -> Result<()> {
         bind.ip().is_loopback(),
     )?);
 
-    let hsm_pool = avatar_hsm::store::connect(&database_url).await?;
     let policy_pool = store::connect(&database_url).await?;
-    rules::start_worker(hsm_pool.clone(), policy_pool.clone());
+    if env::var("WATCH_TOWER_TIMESCALE_REQUIRED").as_deref() == Ok("1") {
+        let client = policy_pool.get().await?;
+        ensure!(
+            client
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='timescaledb')",
+                    &[]
+                )
+                .await?
+                .get::<_, bool>(0),
+            "WATCH_TOWER_TIMESCALE_REQUIRED=1 but TimescaleDB is not installed in the database"
+        );
+    }
+    let generic_ingest_enabled = env::var("WATCH_TOWER_NATS_URL")
+        .is_ok_and(|url| !url.trim().is_empty());
+    if generic_ingest_enabled {
+        jetstream::start_writer(policy_pool.clone()).await?;
+    }
+    let record_rules = policy_pool.clone();
+    runtime::periodic(Duration::from_secs(2), move || {
+        let db = record_rules.clone();
+        async move {
+            if let Err(error) = state_machine::process_record_queue(&db).await {
+                eprintln!("record rule queue failed: {error:#}");
+            }
+        }
+    });
+    rules::start_worker(policy_pool.clone());
+    let rule_projection_pool = policy_pool.clone();
+    runtime::periodic(Duration::from_secs(2), move || {
+        let db = rule_projection_pool.clone();
+        async move {
+            if let Err(error) = rule_projection::project_pending(&db).await {
+                eprintln!("rule result projection failed: {error:#}");
+            }
+        }
+    });
     {
         let policy_pool = policy_pool.clone();
-        tokio::spawn(async move {
-            loop {
+        runtime::periodic(Duration::from_secs(60), move || {
+            let policy_pool = policy_pool.clone();
+            async move {
                 match store::monitor_followup_deadlines(&policy_pool).await {
                     Ok(count) if count > 0 => {
                         eprintln!("marked {count} overdue Workflow acknowledgements")
@@ -77,29 +121,60 @@ async fn main() -> Result<()> {
                     Ok(_) => {}
                     Err(error) => eprintln!("follow-up deadline monitor failed: {error:#}"),
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
         });
     }
-    let hsm = Arc::new(avatar_hsm::mcp_app(
-        hsm_pool,
-        read_token.clone(),
-        control_token.clone(),
-    )?);
-    clinical::start_hsm_outbox_worker(hsm.db.clone(), policy_pool.clone());
-    avatar_hsm::wearable_series::start_state_worker(hsm.db.clone());
-    if env::var("WATCH_TOWER_START_ETL_WORKERS").as_deref() == Ok("1") {
-        etl_runtime::start(hsm.db.clone(), policy_pool.clone()).await?;
-    }
-    let fitness = Arc::new(avatar_fitness::mcp::App {
-        store: avatar_fitness::store::FitnessStore::connect(&database_url).await?,
-        owner_id: fitness_owner_id,
-        read_token,
-        write_token: control_token,
+    let ingest_db = policy_pool.clone();
+    runtime::periodic(Duration::from_secs(60), move || {
+        let db = ingest_db.clone();
+        async move {
+            if let Err(error) = jetstream::purge_expired(&db).await {
+                eprintln!("generic event retention failed: {error:#}");
+            }
+        }
     });
+    let series_db = policy_pool.clone();
+    runtime::periodic(Duration::from_secs(60), move || {
+        let db = series_db.clone();
+        async move {
+            if let Err(error) = series::purge_expired(&db).await {
+                eprintln!("sample series retention failed: {error:#}");
+            }
+        }
+    });
+    let domain_record_db = policy_pool.clone();
+    runtime::periodic(Duration::from_secs(60), move || {
+        let db = domain_record_db.clone();
+        async move {
+            if let Err(error) = timetable::domain_records::purge_expired(&db).await {
+                eprintln!("domain record retention failed: {error:#}");
+            }
+        }
+    });
+    let app = api_router(policy_pool, authenticator, control_token, generic_ingest_enabled);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    eprintln!(
+        "Health Watch Tower MCP listening on http://{}/mcp",
+        listener.local_addr()?
+    );
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
+    Ok(())
+}
 
+fn api_router(
+    policy_pool: deadpool_postgres::Pool,
+    authenticator: Arc<auth::Authenticator>,
+    control_token: String,
+    event_ingest: bool,
+) -> Router {
     let app = Router::new()
-        .merge(avatar_hsm::http_router(hsm.clone()))
         .route(
             "/healthz",
             get(|| async { Json(serde_json::json!({"status":"ok"})) }),
@@ -137,21 +212,15 @@ async fn main() -> Result<()> {
         .route(
             "/mcp",
             post({
-                let hsm = hsm.clone();
-                let fitness = fitness.clone();
                 let policy_pool = policy_pool.clone();
                 let authenticator = authenticator.clone();
                 move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
                       headers: axum::http::HeaderMap,
                       axum::Json(message): axum::Json<serde_json::Value>| {
-                    let hsm = hsm.clone();
-                    let fitness = fitness.clone();
                     let policy_pool = policy_pool.clone();
                     let authenticator = authenticator.clone();
                     async move {
                         unified_mcp::handle(
-                            hsm,
-                            fitness,
                             policy_pool,
                             authenticator,
                             peer,
@@ -164,20 +233,7 @@ async fn main() -> Result<()> {
             })
             .layer(DefaultBodyLimit::max(6 * 1024 * 1024)),
         );
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    eprintln!(
-        "Health Watch Tower MCP listening on http://{}/mcp",
-        listener.local_addr()?
-    );
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await?;
-    Ok(())
+    app.merge(ingest::router(policy_pool, control_token, event_ingest))
 }
 
 fn token(name: &str) -> Result<String> {

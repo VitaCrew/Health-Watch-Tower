@@ -18,9 +18,8 @@ if (!(Test-Path target/avatar-docker.env)) {
 | 환경변수 | 설정할 값 |
 | --- | --- |
 | `WATCH_TOWER_DB_PASSWORD` | 로컬 PostgreSQL 비밀번호 |
-| `AVATAR_HSM_READ_TOKEN` | HSM 읽기용 토큰 |
-| `AVATAR_HSM_CONTROL_TOKEN` | HSM 제어용 토큰 |
-| `FITNESS_OWNER_ID` | 운동 기록 소유자 ID |
+| `WATCH_TOWER_SERVICE_READ_TOKEN` | Watch Tower 서비스 읽기 토큰 |
+| `WATCH_TOWER_SERVICE_CONTROL_TOKEN` | 소스 등록과 후속 조치 실행에 쓰는 Watch Tower 제어 토큰 |
 | `OPENHUMAN_DOCKER_CORE_TOKEN` | 32자 이상의 URL 안전 문자로 만든 임의 토큰 |
 | `OPENHUMAN_DOCKER_MASTER_KEY` | 임의의 32바이트를 16진수로 표현한 64자리 키 |
 

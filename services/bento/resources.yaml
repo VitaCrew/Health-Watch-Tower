@@ -1,0 +1,159 @@
+processor_resources:
+  - label: hevy_workouts
+    try:
+      - branch:
+          request_map: 'root = ""'
+          processors:
+            - http:
+                url: "${WATCH_TOWER_HEVY_API:https://api.hevyapp.com/v1}/user/info"
+                verb: GET
+                headers:
+                  api-key: '${! env("WATCH_TOWER_HEVY_API_KEY") }'
+            - mapping: 'root = if this.data.id == env("WATCH_TOWER_HEVY_ACCOUNT_ID") { true } else { throw("Hevy account mismatch") }'
+          result_map: 'root = root'
+      - switch:
+          - check: this.trigger == "webhook"
+            processors:
+              - branch:
+                  request_map: |
+                    root = ""
+                    meta workout_id = this.id
+                  processors:
+                    - http:
+                        url: '${WATCH_TOWER_HEVY_API:https://api.hevyapp.com/v1}/workouts/${! @workout_id }'
+                        verb: GET
+                        headers:
+                          api-key: '${! env("WATCH_TOWER_HEVY_API_KEY") }'
+                        successful_on: [404]
+                  result_map: |
+                    root.events = if @http_status_code.number().catch(0) == 404 { [] } else if this.id == root.id {
+                      [{"type":"updated","workout":this}]
+                    } else { throw("Hevy workout ID mismatch") }
+          - check: this.trigger == "poll"
+            processors:
+              - mapping: |
+                  root = {"page":1,"page_count":1,"events":[],"since":now().ts_sub_iso8601("P7D").ts_format()}
+              - while:
+                  check: '!errored() && this.page <= this.page_count'
+                  max_loops: 100
+                  processors:
+                    - branch:
+                        request_map: |
+                          meta page = this.page
+                          meta since = this.since.escape_url_query()
+                          root = ""
+                        processors:
+                          - http:
+                              url: '${WATCH_TOWER_HEVY_API:https://api.hevyapp.com/v1}/workouts/events?page=${! @page }&pageSize=10&since=${! @since }'
+                              verb: GET
+                              headers:
+                                api-key: '${! env("WATCH_TOWER_HEVY_API_KEY") }'
+                        result_map: |
+                          root.page_count = this.page_count.number()
+                          root.page = root.page + 1
+                          root.events = root.events.concat(this.events)
+              - mapping: 'root = if this.page > this.page_count { this } else { throw("Hevy pagination limit exceeded") }'
+          - processors:
+              - mapping: 'root = throw("invalid sync trigger")'
+      - mapping: 'root = this.events'
+      - unarchive:
+          format: json_array
+      - mapping: |
+          let deleted = this.type == "deleted"
+          let id = if $deleted { this.id } else if this.type == "updated" { this.workout.id } else { throw("invalid Hevy event") }
+          let version = if $deleted { this.deleted_at } else { this.workout.updated_at.or(this.workout.created_at) }
+          root = if $id.or("").re_match("^[A-Za-z0-9_-]{1,120}$") { this } else { throw("invalid Hevy workout ID") }
+          root.upstream_id = "workout:" + $id
+          root.version = $version.ts_format("2006-01-02T15:04:05.000000-07:00", "UTC")
+          meta sync_provider = "hevy"
+          let gone = $deleted
+          let exercises = this.workout.exercises.or([])
+          let items = $exercises.enumerated().map_each(e -> e.value.sets.enumerated().map_each(s -> {"payload": {
+            "exercise": e.value.title, "exercise_index": e.index, "set_index": s.index,
+            "set_type": s.value.type, "weight_kg": s.value.weight_kg.or(deleted()),
+            "reps": s.value.reps.or(deleted()), "distance_meters": s.value.distance_meters.or(deleted()),
+            "duration_seconds": s.value.duration_seconds.or(deleted()), "rpe": s.value.rpe.or(deleted()),
+            "custom_metric": s.value.custom_metric.or(deleted()),
+            "exercise_template_id": e.value.exercise_template_id.or(deleted()),
+            "superset_id": e.value.superset_id.or(deleted())
+          }})).flatten()
+          root.record = if $gone { {} } else { {
+            "payload":{"resource_type":"workout","title":this.workout.title.or(deleted())},
+            "items":$items,"occurred_at":this.workout.end_time,
+            "started_at":this.workout.start_time,"ended_at":this.workout.end_time
+          } }
+          root.gone = $gone
+          root.ordered_version = true
+      - for_each:
+          - resource: reconcile_record
+  - label: reconcile_record
+    try:
+      - mapping: |
+          let prefix = "WATCH_TOWER_" + @sync_provider.uppercase()
+          root = this
+          root.domain_id = env($prefix + "_DOMAIN")
+          root.record_type = env($prefix + "_RECORD_TYPE")
+          root.identity = {"source_id":env($prefix + "_SOURCE_ID"),"source_record_id":this.upstream_id}
+          root.retirement_key = if this.ordered_version {
+            [root.domain_id,root.identity,env($prefix + "_ACCOUNT_ID")].format_json().hash("sha256").encode("hex")
+          } else { deleted() }
+      - switch:
+          - check: this.retirement_key != null
+            processors:
+              - branch:
+                  processors:
+                    - sql_raw:
+                        driver: sqlite
+                        dsn: /var/lib/watch-tower-bento/sync-state.sqlite
+                        init_statement: CREATE TABLE IF NOT EXISTS retired_source_record (key TEXT PRIMARY KEY)
+                        query: SELECT 1 FROM retired_source_record WHERE key=?
+                        args_mapping: 'root = [this.retirement_key]'
+                  result_map: 'root.retired = this.length() > 0'
+      - mapping: 'root = if this.retired.or(false) && !this.gone { deleted() } else { this }'
+      - branch:
+          request_map: |
+            root = {"domain_id":this.domain_id,"record_type":this.record_type,"payload_contains":{"provenance":this.identity},"limit":2}
+          processors:
+            - http:
+                url: "${WATCH_TOWER_BENTO_API:http://watch-tower-api:17842}/ingest/v1/connections/records/query"
+                verb: POST
+                headers:
+                  Authorization: 'Bearer ${! env("WATCH_TOWER_" + @sync_provider.uppercase() + "_SOURCE_TOKEN") }'
+                  Content-Type: application/json
+          result_map: |
+            root.current = if this.records.length() <= 1 && !this.truncated { this.records.index(0).catch(null) } else { throw("ambiguous source identity") }
+      - mapping: |
+          let prior = this.current.payload.provenance.source_version
+          let duplicate = $prior == this.version || (this.ordered_version && $prior.or("") > this.version)
+          let skip = if this.gone { this.ordered_version && $prior.or("") > this.version } else { $duplicate }
+          let op = if this.gone { "delete_record" } else if this.current == null { "create_record" } else { "update_record" }
+          let fields = {"domain_id":this.domain_id,"record_type":this.record_type,"operation":$op,
+              "id":this.current.id.or(deleted()),"expected_revision":this.current.revision.or(deleted()),
+              "source_identity":if $op == "create_record" { this.identity } else { deleted() },
+              "request_key":if $op == "create_record" { @sync_provider + ":" + this.identity.format_json().hash("sha256").encode("hex") } else { deleted() }}
+          let provenance = this.identity.merge({"provider":@sync_provider,"source_version":this.version})
+          root.write = if $skip || (this.gone && this.current == null) { deleted() } else if this.gone { $fields } else {
+            $fields.merge(this.record).merge({"payload":this.record.payload.merge({"provenance":$provenance})})
+          }
+          root.retirement_key = if this.gone && !$skip { this.retirement_key.or(deleted()) } else { deleted() }
+      - branch:
+          request_map: 'root = this.write.or(deleted())'
+          processors:
+            - http:
+                url: "${WATCH_TOWER_BENTO_API:http://watch-tower-api:17842}/ingest/v1/connections/records/write"
+                verb: POST
+                headers:
+                  Authorization: 'Bearer ${! env("WATCH_TOWER_" + @sync_provider.uppercase() + "_SOURCE_TOKEN") }'
+                  Content-Type: application/json
+                successful_on: [410]
+          result_map: 'root = root'
+      - switch:
+          - check: this.retirement_key != null
+            processors:
+              - sql_raw:
+                  driver: sqlite
+                  dsn: /var/lib/watch-tower-bento/sync-state.sqlite
+                  init_statement: CREATE TABLE IF NOT EXISTS retired_source_record (key TEXT PRIMARY KEY)
+                  query: INSERT OR IGNORE INTO retired_source_record(key) VALUES (?)
+                  args_mapping: 'root = [this.retirement_key]'
+                  exec_only: true

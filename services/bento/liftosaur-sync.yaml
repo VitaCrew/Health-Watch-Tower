@@ -1,0 +1,93 @@
+input:
+  generate:
+    interval: "${WATCH_TOWER_LIFTOSAUR_POLL_INTERVAL:5m}"
+    mapping: |
+      let end = now()
+      root = {"start":$end.ts_sub_iso8601("P7D").ts_format(),"end":$end.ts_format(),"more":true,"cursor":"","seen":[],"records":[]}
+pipeline:
+  threads: 1
+  processors:
+    - try:
+        - while:
+            check: '!errored() && this.more'
+            max_loops: 50
+            processors:
+              - branch:
+                  request_map: |
+                    meta params = "?limit=50&startDate=" + this.start.escape_url_query() + "&endDate=" + this.end.escape_url_query()
+                    meta cursor = if this.cursor != "" { "&cursor=" + this.cursor } else { "" }
+                    root = ""
+                  processors:
+                    - http:
+                        url: '${WATCH_TOWER_LIFTOSAUR_API:https://www.liftosaur.com/api/v1}/history${! @params }${! @cursor }'
+                        verb: GET
+                        headers:
+                          Authorization: "Bearer ${WATCH_TOWER_LIFTOSAUR_API_KEY}"
+                  result_map: |
+                    let cursor = if this.data.hasMore { this.data.nextCursor.string() } else { "" }
+                    root.more = this.data.hasMore.bool()
+                    root.cursor = if !$cursor.re_match("^[1-9][0-9]{0,19}$") && root.more || root.seen.contains($cursor) {
+                      throw("invalid or repeated Liftosaur cursor")
+                    } else { $cursor }
+                    root.seen = root.seen.append($cursor)
+                    root.records = root.records.concat(this.data.records.map_each(entry -> {
+                      "entry":entry,"start":root.start,"end":root.end
+                    }))
+        - mapping: 'root = if this.more { throw("Liftosaur pagination limit exceeded") } else { this.records }'
+        - unarchive:
+            format: json_array
+        - mapping: |
+            map parse_set {
+              let m = this.text.trim().re_find_object("^(?P<count>[0-9]{1,3})x(?P<reps>[0-9]{1,4}) +(?P<weight>[0-9]{1,4}([.][0-9]{1,6})?)(?P<unit>kg|lb)( +(?P<rest>[0-9]{1,6})s)?$")
+              let count = $m.count.number().catch(0)
+              let reps = $m.reps.number().catch(0)
+              let weight = $m.weight.number().catch(0)
+              root = if $count == 0 || $reps == 0 || (this.kind != "target" && $m.rest.or("") != "") {
+                {"unparsed":true}
+              } else {
+                {"count":$count,"kind":this.kind,"payload":{
+                  "exercise":this.exercise,"set_type":this.kind,"reps":$reps,
+                  "weight":$weight,"weight_unit":$m.unit,
+                  "weight_kg":if $m.unit == "lb" { $weight * 0.45359237 } else { $weight },
+                  "rest_seconds":$m.rest.number().catch(deleted())
+                }}
+              }
+            }
+            let raw = this.entry.text
+            let id = this.entry.id.string()
+            let sections = $raw.split(" / exercises: {")
+            let header = $sections.index(0).split("\n").index(0).split(" / ")
+            let start = $header.index(0).trim().ts_format()
+            let duration = $header.filter(field -> field.has_prefix("duration: ")).index(0).catch("duration: 0s")
+            let seconds = $duration.re_find_object("^duration: (?P<seconds>[0-9]{1,6})s?$").seconds.number()
+            let end = $start.ts_add_iso8601("PT" + $seconds.string() + "S").ts_format()
+            let lines = $sections.index(1).catch("").split("}").index(0).split("\n").map_each(line -> line.trim().split(" / "))
+            let exercises = $lines.filter(fields -> fields.length() >= 2 && fields.index(0).length() > 0 && fields.index(0).length() <= 200)
+            map parse_exercise {
+              let fields = this
+              let exercise = $fields.index(0)
+              let categories = [{"kind":"work","text":$fields.index(1)}].concat($fields.slice(2).filter(field -> field.has_prefix("warmup: ") || field.has_prefix("target: ")).map_each(field -> {
+                "kind":field.split(": ").index(0),"text":field.split(": ").index(1)
+              }))
+              root = $categories.map_each(group -> group.text.split(",").filter(set -> set.trim() != "").map_each(set -> {
+                "exercise":$exercise,"kind":group.kind,"text":set
+              }.apply("parse_set"))).flatten()
+            }
+            let groups = $exercises.map_each(fields -> fields.apply("parse_exercise")).flatten()
+            let performed = $groups.filter(group -> !group.unparsed.or(false) && group.kind != "target")
+            let total = $performed.fold(0, pair -> pair.tally + pair.value.count)
+            let valid = $raw.length() <= 100000 && $id.re_match("^[1-9][0-9]{0,19}$") && $seconds <= 604800 && $total <= 300
+            let items = if $valid { $performed.map_each(group -> range(0, group.count).map_each(i -> {"payload":group.payload})).flatten() } else { [] }
+            let targets = $groups.filter(group -> group.kind == "target").map_each(group -> group.payload.merge({"set_count":group.count}))
+            root = if !$valid { throw("invalid Liftosaur history entry") } else if $start.ts_unix_nano() < this.start.ts_unix_nano() || $end.ts_unix_nano() > this.end.ts_unix_nano() { deleted() } else {
+              {"upstream_id":"history:" + $id,"version":$raw.format_json().hash("sha256").encode("hex"),
+                "gone":false,"ordered_version":false,"record":{
+                  "payload":{"resource_type":"workout","reported_targets":$targets,"unparsed_groups":$groups.length() - $performed.length() - $targets.length()},
+                  "items":$items,"occurred_at":$end,
+                  "started_at":if $seconds > 0 { $start } else { deleted() },"ended_at":if $seconds > 0 { $end } else { deleted() }
+                }}
+            }
+            meta sync_provider = "liftosaur"
+        - resource: reconcile_record
+output:
+  drop: {}

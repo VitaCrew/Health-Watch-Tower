@@ -1,0 +1,32 @@
+input:
+  http_server:
+    path: /webhooks/hevy
+    ws_path: ""
+    timeout: 4s
+    sync_response:
+      status: '${! @response_status.or("200") }'
+pipeline:
+  processors:
+    - mapping: |
+        let secret = env("WATCH_TOWER_HEVY_WEBHOOK_SECRET")
+        let expected = "sha256=" + content().hash("hmac_sha256", $secret).encode("hex")
+        let provided = metadata("Hevy-Signature").or(metadata("hevy-signature")).or("")
+        let signed = $provided.hash("hmac_sha256", $secret).encode("hex") == $expected.hash("hmac_sha256", $secret).encode("hex")
+        let event = content().parse_json().catch({})
+        let allowed = $signed && $event.type == "workout.created" && $event.userId == env("WATCH_TOWER_HEVY_ACCOUNT_ID") && $event.workoutId.or("").re_match("^[A-Za-z0-9_-]{1,120}$")
+        meta response_status = if $allowed { "200" } else { "401" }
+        root = if $allowed { {"trigger": "webhook", "id": $event.workoutId} } else { {"status": "rejected"} }
+output:
+  switch:
+    cases:
+      - check: '@response_status != "200"'
+        output:
+          sync_response: {}
+      - output:
+          http_client:
+            url: http://127.0.0.1:4196/jobs
+            verb: POST
+            headers:
+              Content-Type: application/json
+            timeout: 3s
+            retries: 0

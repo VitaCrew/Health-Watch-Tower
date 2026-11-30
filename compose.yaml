@@ -2,7 +2,7 @@ name: health-watch-tower
 
 services:
   watch-tower-postgres:
-    image: postgres:17
+    image: timescale/timescaledb:2.31.2-pg17-oss
     environment:
       POSTGRES_DB: watchtower
       POSTGRES_USER: watchtower
@@ -10,10 +10,92 @@ services:
     volumes:
       - watch-tower-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U watchtower -d watchtower"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "watchtower", "-d", "watchtower"]
       interval: 5s
       timeout: 3s
       retries: 20
+
+  watch-tower-nats:
+    image: nats:2.12.15-alpine
+    command: ["-js", "-m", "8222", "-sd", "/data"]
+    volumes:
+      - watch-tower-nats:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  watch-tower-mosquitto:
+    image: eclipse-mosquitto:2.0.23
+    profiles: ["mqtt"]
+    environment:
+      MQTT_USERNAME: ${WATCH_TOWER_MQTT_USERNAME:-watchtower}
+      MQTT_PASSWORD: ${WATCH_TOWER_MQTT_PASSWORD:-change-this-local-password}
+    command: ["sh", "-c", "mosquitto_passwd -b -c /mosquitto/data/passwd \"$$MQTT_USERNAME\" \"$$MQTT_PASSWORD\" && chown 1883:1883 /mosquitto/data/passwd && exec mosquitto -c /mosquitto/config/mosquitto.conf"]
+    volumes:
+      - ./services/watch-tower-api/mosquitto:/mosquitto/config:ro
+      - watch-tower-mqtt:/mosquitto/data
+    ports:
+      - "127.0.0.1:${WATCH_TOWER_MQTT_HOST_PORT:-1883}:1883"
+
+  watch-tower-mosquitto-scoped:
+    image: eclipse-mosquitto:2.0.23
+    profiles: ["mqtt-scoped"]
+    environment:
+      WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD:-}
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -s /mosquitto/data/dynamic-security.json ]; then
+          test -n "$$WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD"
+          mosquitto_ctrl dynsec init /mosquitto/data/dynamic-security.json watchtower-admin "$$WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD"
+          chown 1883:1883 /mosquitto/data/dynamic-security.json
+        fi
+        exec mosquitto -c /mosquitto/config/scoped.conf
+    volumes:
+      - ./services/watch-tower-api/mosquitto:/mosquitto/config:ro
+      - watch-tower-mqtt-scoped:/mosquitto/data
+    ports:
+      - "127.0.0.1:${WATCH_TOWER_SCOPED_MQTT_HOST_PORT:-1884}:1883"
+
+  watch-tower-bento:
+    build:
+      context: .
+      dockerfile: services/bento/Dockerfile
+    profiles: ["mqtt", "mqtt-scoped", "sync"]
+    restart: unless-stopped
+    environment:
+      WATCH_TOWER_MQTT_USERNAME: ${WATCH_TOWER_MQTT_USERNAME:-watchtower}
+      WATCH_TOWER_MQTT_PASSWORD: ${WATCH_TOWER_MQTT_PASSWORD:-change-this-local-password}
+      WATCH_TOWER_MQTT_SOURCE_TOKEN: ${WATCH_TOWER_MQTT_SOURCE_TOKEN:-}
+      WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:-watchtower-bridge}
+      WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}
+      WATCH_TOWER_MQTT_BRIDGE_TOKEN: ${WATCH_TOWER_MQTT_BRIDGE_TOKEN:-}
+      WATCH_TOWER_HEVY_SYNC: ${WATCH_TOWER_HEVY_SYNC:-0}
+      WATCH_TOWER_HEVY_API_KEY: ${WATCH_TOWER_HEVY_API_KEY:-}
+      WATCH_TOWER_HEVY_ACCOUNT_ID: ${WATCH_TOWER_HEVY_ACCOUNT_ID:-}
+      WATCH_TOWER_HEVY_WEBHOOK_SECRET: ${WATCH_TOWER_HEVY_WEBHOOK_SECRET:-}
+      WATCH_TOWER_HEVY_SOURCE_TOKEN: ${WATCH_TOWER_HEVY_SOURCE_TOKEN:-}
+      WATCH_TOWER_HEVY_DOMAIN: ${WATCH_TOWER_HEVY_DOMAIN:-}
+      WATCH_TOWER_HEVY_SOURCE_ID: ${WATCH_TOWER_HEVY_SOURCE_ID:-}
+      WATCH_TOWER_HEVY_RECORD_TYPE: ${WATCH_TOWER_HEVY_RECORD_TYPE:-}
+      WATCH_TOWER_HEVY_POLL_INTERVAL: ${WATCH_TOWER_HEVY_POLL_INTERVAL:-5m}
+      WATCH_TOWER_LIFTOSAUR_SYNC: ${WATCH_TOWER_LIFTOSAUR_SYNC:-0}
+      WATCH_TOWER_LIFTOSAUR_API_KEY: ${WATCH_TOWER_LIFTOSAUR_API_KEY:-}
+      WATCH_TOWER_LIFTOSAUR_SOURCE_TOKEN: ${WATCH_TOWER_LIFTOSAUR_SOURCE_TOKEN:-}
+      WATCH_TOWER_LIFTOSAUR_DOMAIN: ${WATCH_TOWER_LIFTOSAUR_DOMAIN:-}
+      WATCH_TOWER_LIFTOSAUR_SOURCE_ID: ${WATCH_TOWER_LIFTOSAUR_SOURCE_ID:-}
+      WATCH_TOWER_LIFTOSAUR_RECORD_TYPE: ${WATCH_TOWER_LIFTOSAUR_RECORD_TYPE:-}
+      WATCH_TOWER_LIFTOSAUR_POLL_INTERVAL: ${WATCH_TOWER_LIFTOSAUR_POLL_INTERVAL:-5m}
+    ports:
+      - "127.0.0.1:${WATCH_TOWER_BENTO_HOST_PORT:-4195}:4195"
+    volumes:
+      - watch-tower-bento:/var/lib/watch-tower-bento
+    depends_on:
+      watch-tower-api:
+        condition: service_healthy
 
   watch-tower-api:
     build:
@@ -21,33 +103,33 @@ services:
       dockerfile: services/watch-tower-api/Dockerfile
     image: health-watch-tower:local
     environment:
-      AVATAR_HSM_DATABASE_URL: postgres://watchtower:${WATCH_TOWER_DB_PASSWORD:?Set WATCH_TOWER_DB_PASSWORD}@watch-tower-postgres:5432/watchtower
-      AVATAR_HSM_READ_TOKEN: ${AVATAR_HSM_READ_TOKEN:?Set AVATAR_HSM_READ_TOKEN}
-      AVATAR_HSM_CONTROL_TOKEN: ${AVATAR_HSM_CONTROL_TOKEN:?Set AVATAR_HSM_CONTROL_TOKEN}
-      FITNESS_OWNER_ID: ${FITNESS_OWNER_ID:?Set FITNESS_OWNER_ID}
+      WATCH_TOWER_DATABASE_URL: postgres://watchtower:${WATCH_TOWER_DB_PASSWORD:?Set WATCH_TOWER_DB_PASSWORD}@watch-tower-postgres:5432/watchtower
+      WATCH_TOWER_SERVICE_READ_TOKEN: ${WATCH_TOWER_SERVICE_READ_TOKEN:?Set WATCH_TOWER_SERVICE_READ_TOKEN}
+      WATCH_TOWER_SERVICE_CONTROL_TOKEN: ${WATCH_TOWER_SERVICE_CONTROL_TOKEN:?Set WATCH_TOWER_SERVICE_CONTROL_TOKEN}
       WATCH_TOWER_BIND_ADDRESS: 0.0.0.0:17842
-      WATCH_TOWER_START_ETL_WORKERS: "1"
+      WATCH_TOWER_NATS_URL: nats://watch-tower-nats:4222
+      WATCH_TOWER_MQTT_BRIDGE_TOKEN: ${WATCH_TOWER_MQTT_BRIDGE_TOKEN:-}
+      WATCH_TOWER_SCOPED_MQTT_HOST: ${WATCH_TOWER_SCOPED_MQTT_HOST:-watch-tower-mosquitto-scoped}
+      WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD:-}
+      WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:-watchtower-bridge}
+      WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}
+      WATCH_TOWER_SCOPED_MQTT_ENDPOINT: ${WATCH_TOWER_SCOPED_MQTT_ENDPOINT:-mqtt://127.0.0.1:1884}
+      WATCH_TOWER_TIMESCALE_REQUIRED: "1"
       WATCH_TOWER_ALLOW_DEV_BEARERS: "0"
       WATCH_TOWER_ALLOW_PRIVATE_SERVICE_BEARERS: "1"
-      WATCH_TOWER_REQUIRE_OPENHUMAN_IDENTITY: ${WATCH_TOWER_REQUIRE_OPENHUMAN_IDENTITY:-1}
       WATCH_TOWER_OIDC_ISSUER: ${WATCH_TOWER_OIDC_ISSUER:-}
       WATCH_TOWER_OIDC_AUDIENCE: ${WATCH_TOWER_OIDC_AUDIENCE:-}
       WATCH_TOWER_OIDC_JWKS_URL: ${WATCH_TOWER_OIDC_JWKS_URL:-}
       WATCH_TOWER_OIDC_CLIENT_IDS: ${WATCH_TOWER_OIDC_CLIENT_IDS:-}
       WATCH_TOWER_PUBLIC_URL: ${WATCH_TOWER_PUBLIC_URL:-}
-      AVATAR_WEARABLE_PUBLIC_URL: ${AVATAR_WEARABLE_PUBLIC_URL:-}
-      AVATAR_OURA_CLIENT_ID: ${AVATAR_OURA_CLIENT_ID:-}
-      AVATAR_OURA_CLIENT_SECRET: ${AVATAR_OURA_CLIENT_SECRET:-}
-      AVATAR_OURA_WEBHOOK_VERIFY_TOKEN: ${AVATAR_OURA_WEBHOOK_VERIFY_TOKEN:-}
-      AVATAR_COROS_ACCESS_TOKEN: ${AVATAR_COROS_ACCESS_TOKEN:-}
-      AVATAR_COROS_OPEN_ID: ${AVATAR_COROS_OPEN_ID:-}
-      AVATAR_COROS_FIT_HOSTS: ${AVATAR_COROS_FIT_HOSTS:-}
       OPENFGA_API_URL: ${OPENFGA_API_URL:-}
       OPENFGA_STORE_ID: ${OPENFGA_STORE_ID:-}
       OPENFGA_AUTHORIZATION_MODEL_ID: ${OPENFGA_AUTHORIZATION_MODEL_ID:-}
       OPENFGA_API_TOKEN: ${OPENFGA_API_TOKEN:-}
     depends_on:
       watch-tower-postgres:
+        condition: service_healthy
+      watch-tower-nats:
         condition: service_healthy
     ports:
       - "127.0.0.1:${WATCH_TOWER_HOST_PORT:-17842}:17842"
@@ -59,3 +141,7 @@ services:
 
 volumes:
   watch-tower-postgres:
+  watch-tower-nats:
+  watch-tower-mqtt:
+  watch-tower-mqtt-scoped:
+  watch-tower-bento:

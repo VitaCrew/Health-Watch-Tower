@@ -1,0 +1,4 @@
+http:
+  address: 0.0.0.0:4195
+logger:
+  level: INFO

@@ -1,0 +1,31 @@
+input:
+  mqtt:
+    urls: ["${WATCH_TOWER_BENTO_SCOPED_BROKER:tcp://watch-tower-mosquitto-scoped:1883}"]
+    topics: ["watchtower-source/+/event", "watchtower-source/+/series"]
+    client_id: watch-tower-scoped-bento
+    clean_session: false
+    qos: 1
+    user: "${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:watchtower-bridge}"
+    password: "${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD}"
+buffer:
+  sqlite:
+    path: /var/lib/watch-tower-bento/mqtt-scoped.sqlite
+pipeline:
+  processors:
+    - mapping: |
+        root = {"topic": @mqtt_topic, "body": this}
+output:
+  switch:
+    cases:
+      - check: errored()
+        output:
+          drop: {}
+      - output:
+          http_client:
+            url: "${WATCH_TOWER_BENTO_API:http://watch-tower-api:17842}/ingest/v1/mqtt"
+            verb: POST
+            headers:
+              Authorization: "Bearer ${WATCH_TOWER_MQTT_BRIDGE_TOKEN}"
+              Content-Type: application/json
+            successful_on: [400, 403, 413, 422]
+            max_in_flight: 1

@@ -53,11 +53,7 @@ The tables describe the implemented ingestion and read paths. Available data dep
 
 ### Clinical Records
 
-| Source | Data imported | Connection requirements |
-| --- | --- | --- |
-| **Connected clinical data provider** | Patient linkage, diagnoses and conditions, test and observation results, allergies and intolerances, and prescription requests | Verified patient linkage, write consent, and configuration for the supported FHIR R4 format and KR Core profiles |
-
-The clinical data import path is implemented. Integration with a live provider account remains unverified.
+An authorized AI agent can convert FHIR resources into registered Watch Tower records and submit them with `write_data_record`. The agent verifies the source patient and preserves the original resource identifier and version as provenance. [Importing agent-normalized data](../docs/generic-event-ingestion.md#submit-agent-normalized-source-records)
 
 ### Food and Medication Reference Data
 

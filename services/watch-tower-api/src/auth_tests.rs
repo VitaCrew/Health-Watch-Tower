@@ -52,10 +52,10 @@ fn oauth_principal_must_have_the_scope_for_each_mcp_operation() {
 }
 
 #[test]
-fn openhuman_private_service_principal_uses_its_existing_delegation_policy() {
+fn private_service_principal_uses_service_credentials() {
     let principal = Principal {
         actor_id: "service:control".into(),
-        client_id: "openhuman-local".into(),
+        client_id: "watch-tower-service".into(),
         can_write: true,
         identity: None,
         scopes: Vec::new(),
@@ -130,7 +130,7 @@ async fn oidc_authentication_fetches_and_caches_the_signing_key_from_jwks() {
 }
 
 #[tokio::test]
-async fn openfga_relationship_check_uses_opaque_identity_and_subject_object() {
+async fn openfga_relationship_check_uses_opaque_identity_and_domain_object() {
     let (url, state, server) = start_openfga_mock(true).await;
     let mut authenticator = test_authenticator();
     authenticator.openfga = Some(test_openfga_config(url));
@@ -149,7 +149,7 @@ async fn openfga_relationship_check_uses_opaque_identity_and_subject_object() {
     };
 
     assert!(authenticator
-        .has_relationship(&principal, "subject-42", "read")
+        .has_resource_relationship(&principal, "subject-42", "health", "read")
         .await
         .unwrap());
     let requests = state.requests.lock().await;
@@ -159,7 +159,7 @@ async fn openfga_relationship_check_uses_opaque_identity_and_subject_object() {
         crate::store::fga_user_key(&identity.issuer, &identity.subject)
     );
     assert_eq!(tuple["relation"], "can_read");
-    assert_eq!(tuple["object"], "person:subject-42");
+    assert_eq!(tuple["object"], "domain_resource:health.c3ViamVjdC00Mg");
     assert!(!tuple["user"].as_str().unwrap().contains("person-oidc-42"));
     server.abort();
 }
@@ -174,14 +174,57 @@ async fn openfga_role_query_maps_assigned_reviewer_to_openhuman_account() {
     let identity_users = HashMap::from([(fga_user, "openhuman-user-17".into())]);
 
     let users = authenticator
-        .users_for_role("trainer", "subject-42", &identity_users)
+        .users_for_object_role(
+            &crate::auth::review_role_object("health", "subject-42", "trainer"), "assignee", &identity_users,
+        )
         .await
         .unwrap();
     assert_eq!(users, ["openhuman-user-17"]);
     let requests = state.requests.lock().await;
-    assert_eq!(requests[0]["tuple_key"]["object"], "person:subject-42");
-    assert_eq!(requests[0]["tuple_key"]["relation"], "trainer");
+    assert_eq!(requests[0]["tuple_key"]["object"], "review_role:health.trainer.c3ViamVjdC00Mg");
+    assert_eq!(requests[0]["tuple_key"]["relation"], "assignee");
     server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
+async fn named_followup_role_routes_only_within_its_registered_domain() -> anyhow::Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let url = fixture.url().to_owned();
+    let pool = crate::store::connect(&url).await?;
+    pool.get().await?.batch_execute(
+        "INSERT INTO watch_tower.subject(id,timezone) VALUES ('subject-42','UTC');
+         INSERT INTO watch_tower.identity_link(issuer,client_id,external_subject,subject_id)
+         VALUES ('https://identity.example/realms/health','library-client','reviewer-17','subject-42');
+         INSERT INTO watch_tower.external_subject_binding
+             (subject_id,binding_type,authority,external_id,confirmed_by)
+         SELECT 'subject-42', b.binding_type,
+                watch_tower.identity_link_authority('https://identity.example/realms/health',
+                    'library-client','reviewer-17'), b.external_id, 'fixture'
+         FROM (VALUES ('library.mailbox','library-mailbox-17'),
+                      ('workflow.recipient','openhuman-user-17')) b(binding_type,external_id);
+         INSERT INTO watch_tower.followup_role(domain_id,role,recipient_binding_types)
+         VALUES ('library','catalog_reviewer',ARRAY['library.mailbox']);"
+    ).await?;
+    let (url, state, server) = start_openfga_mock(true).await;
+    let mut authenticator = test_authenticator();
+    authenticator.openfga = Some(test_openfga_config(url));
+    let subject = "subject-42";
+    let role = "catalog_reviewer";
+    assert!(authenticator.users_for_domain_role(&pool,"study",role,subject).await?.is_empty());
+    assert_eq!(
+        authenticator.users_for_domain_role(&pool,"library",role,subject).await?,
+        ["library-mailbox-17"],
+    );
+    let requests = state.requests.lock().await;
+    assert_eq!(requests.len(),1);
+    let tuple = &requests[0]["tuple_key"];
+    assert_eq!(tuple["object"],"review_role:library.catalog_reviewer.c3ViamVjdC00Mg");
+    assert_eq!(tuple["relation"],"assignee");
+    assert!(crate::auth::object_belongs_to_subject(tuple["object"].as_str().unwrap(),subject));
+    assert!(!crate::auth::object_belongs_to_subject(tuple["object"].as_str().unwrap(),"subject-43"));
+    server.abort();
+    Ok(())
 }
 
 fn test_authenticator() -> Authenticator {
@@ -190,7 +233,6 @@ fn test_authenticator() -> Authenticator {
         control_token: "unused-control-token".into(),
         allow_dev_bearers: false,
         allow_private_service_bearers: false,
-        require_openhuman_identity: true,
         oidc: Some(OidcConfig {
             issuer: "https://identity.example/realms/health".into(),
             audience: "health-watch-tower".into(),
@@ -218,6 +260,14 @@ fn test_authenticator() -> Authenticator {
             }]}),
         )))),
     }
+}
+
+pub(crate) fn gateway_authenticator(api_url: String, read: &str, control: &str) -> Authenticator {
+    let mut auth = test_authenticator().with_test_openfga(api_url);
+    auth.read_token = read.into();
+    auth.control_token = control.into();
+    auth.allow_dev_bearers = true;
+    auth
 }
 
 fn test_openfga_config(api_url: String) -> OpenFgaConfig {
@@ -300,7 +350,7 @@ async fn openfga_read(
     }))
 }
 
-fn signed_token(client_id: &str, scopes: &str) -> String {
+pub(crate) fn signed_token(client_id: &str, scopes: &str) -> String {
     signed_token_with(client_id, scopes, "health-watch-tower")
 }
 

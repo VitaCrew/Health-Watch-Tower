@@ -1,25 +1,29 @@
 # Privacy erasure and backup restore
 
 Health Watch Tower can erase a subject from its live PostgreSQL database and
-remove its OpenFGA relationships. A pre-erasure database backup can still
+remove its OpenFGA relationships. The result lists removed registered source connections in `source_connections_removed`. A pre-erasure database backup can still
 contain the old records. The erasure manifest carries only SHA-256 subject and
 record hashes; these are still pseudonymous personal data and must be protected.
 
-For one-record erasure, `erase-personal-record` marks the record pending,
-requests cancellation of linked AI Agent Workflows, and supersedes queued rule
-evaluations in one transaction. While an ACK or compensation is pending, Watch
-Tower denies all ordinary MCP health reads and writes for that subject; only
-Workflow delivery-alert and cancellation-acknowledgement tools remain
-available. This prevents the retained source from being read through another
-MCP surface during cleanup. The command returns `erased:false`; poll
-`get_followup_delivery_alerts`, stop and scrub the affected Workflow, acknowledge
-it, then rerun the same record-erasure command. The command deletes the source
-and its HSM/Fitness projections only after the required ACKs are complete, which
-also removes the temporary access hold.
+The `erase-record` command requires the subject, domain, and record identifiers.
+It marks the record pending, requests cancellation of linked AI Agent Workflows,
+and supersedes queued rule evaluations in one transaction. While cleanup is
+pending, Watch Tower blocks ordinary MCP reads and writes for that subject in
+the affected domain. Workflow delivery alerts and cancellation acknowledgements
+remain available. If the command returns `erased:false`, check
+`get_followup_delivery_alerts`, stop the affected Workflow, complete its data
+cleanup, and acknowledge it. Rerun the command to delete the record and clear
+the temporary hold. The result lists registered projections that changed in
+`updated_consumers`.
 
-The record hash tombstone is persisted when erasure is requested, including
-while Workflow cancellation is pending, so an older backup cannot silently
-restore the record without the manifest reapplying the request.
+Registered integration handlers capture source references before deletion. When
+a handler is linked to a state machine, Watch Tower redacts and replays that
+machine before cleaning up the captured references in the same transaction.
+
+Watch Tower stores a record hash tombstone when erasure is requested, including
+while Workflow cancellation is pending. Each record fingerprint includes its
+domain, so the manifest affects the intended record even when another domain
+uses the same ID.
 
 ## Capture the manifest
 
@@ -41,13 +45,12 @@ pending Workflow ACK is not lost from the restore record.
 Keep the restored API inaccessible to users and AI Agents until all steps are
 complete:
 
-1. Restore PostgreSQL and start the local Watch Tower services needed to apply
-   migrations and contact OpenFGA. Keep MCP ingress unavailable.
+1. Restore a PostgreSQL backup with the current Watch Tower schema and connect the local services needed to reach OpenFGA. Keep MCP ingress unavailable.
 2. Provide the saved manifest to `reapply-erasure-manifest`:
 
    ```powershell
    @'
-   {"format":"health-watch-tower-erasure-manifest-v1","subject_hashes":["<64-character-lowercase-sha256>"],"record_hashes":["<64-character-lowercase-sha256>"],"actor_identity":"OPERATOR_ID","confirmation":"REAPPLY ERASURE MANIFEST"}
+   {"format":"health-watch-tower-erasure-manifest-v2","subject_hashes":["<64-character-lowercase-sha256>"],"record_hashes":["<64-character-lowercase-sha256>"],"actor_identity":"OPERATOR_ID","confirmation":"REAPPLY ERASURE MANIFEST"}
    '@ | cargo run --manifest-path services/watch-tower-api/Cargo.toml -- reapply-erasure-manifest
    ```
 

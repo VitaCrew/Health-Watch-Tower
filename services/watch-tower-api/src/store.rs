@@ -5,12 +5,9 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use serde_json::{json, Value};
 use std::future::Future;
 use tokio_postgres::NoTls;
-use watch_tower_core::{
-    policy::{AuditEvent, ConsentGrant, ExternalIdentity, SubjectMapping},
-    records::RecordEnvelope,
-};
+use watch_tower_core::policy::{AuditEvent, ConsentGrant, ExternalIdentity};
 
-pub async fn connect(url: &str) -> Result<Pool> {
+fn database_pool(url: &str) -> Result<Pool> {
     let config: tokio_postgres::Config = url.parse().context("invalid Watch Tower database URL")?;
     let manager = Manager::from_config(
         config,
@@ -19,122 +16,41 @@ pub async fn connect(url: &str) -> Result<Pool> {
             recycling_method: RecyclingMethod::Verified,
         },
     );
-    let pool = Pool::builder(manager).max_size(8).build()?;
+    Ok(Pool::builder(manager).max_size(8).build()?)
+}
+
+pub async fn connect(url: &str) -> Result<Pool> {
+    let pool = database_pool(url)?;
     let mut client = pool
         .get()
         .await
         .context("connecting Watch Tower policy store")?;
-    let tx = client.transaction().await?;
-    tx.query_one("SELECT pg_advisory_xact_lock(17842, 1)", &[])
-        .await?;
-    tx.batch_execute(include_str!("../migrations/001-policy-and-audit.sql"))
-        .await
-        .context("applying Watch Tower policy and audit schema")?;
-    tx.batch_execute(include_str!("../migrations/002-followup-dispatch.sql"))
-        .await
-        .context("applying Watch Tower follow-up dispatch schema")?;
-    tx.batch_execute(include_str!(
-        "../migrations/003-followup-workflow-lifecycle.sql"
-    ))
-    .await
-    .context("applying Watch Tower follow-up Workflow lifecycle schema")?;
-    tx.batch_execute(include_str!("../migrations/004-record-write-ledger.sql"))
-        .await
-        .context("applying Watch Tower common record-write ledger")?;
-    tx.batch_execute(include_str!("../migrations/005-openhuman-account-link.sql"))
-        .await
-        .context("applying OpenHuman account-link uniqueness")?;
-    tx.batch_execute(include_str!(
-        "../migrations/006-followup-record-revision.sql"
-    ))
-    .await
-    .context("applying revision-aware follow-up dispatch")?;
-    tx.batch_execute(include_str!("../migrations/007-etl-run-provenance.sql"))
-        .await
-        .context("applying ETL run provenance to the common receipt ledger")?;
-    tx.batch_execute(include_str!("../migrations/008-etl-run-ledger.sql"))
-        .await
-        .context("applying payload-free ETL run ledger")?;
-    tx.batch_execute(include_str!("../migrations/009-etl-run-failures.sql"))
-        .await
-        .context("applying ETL run failure tracking")?;
-    tx.batch_execute(include_str!("../migrations/010-wearable-etl-queues.sql"))
-        .await
-        .context("moving provider scheduling and replay queues into Watch Tower")?;
-    tx.batch_execute(include_str!("../migrations/011-wearable-etl-queues.sql"))
-        .await
-        .context("moving provider document and activity queues into Watch Tower")?;
-    tx.batch_execute(include_str!("../migrations/012-wearable-etl-run-state.sql"))
-        .await
-        .context("adding Watch Tower provider run lifecycle records")?;
-    tx.batch_execute(include_str!(
-        "../migrations/013-withings-cleanup-leases.sql"
-    ))
-    .await
-    .context("adding Watch Tower Withings cleanup leases")?;
-    tx.batch_execute(include_str!("../migrations/014-google-tcx-queue.sql"))
-        .await
-        .context("moving Google TCX scheduling metadata into Watch Tower")?;
-    tx.batch_execute(include_str!("../migrations/015-clinical-fhir-records.sql"))
-        .await
-        .context("adding Watch Tower clinical FHIR records and HSM outbox")?;
-    tx.batch_execute(include_str!(
-        "../migrations/016-followup-delivery-monitor.sql"
-    ))
-    .await
-    .context("adding Workflow deadline delivery monitoring")?;
-    tx.batch_execute(include_str!("../migrations/017-record-retention-holds.sql"))
-        .await
-        .context("adding explicit record retention holds")?;
-    tx.batch_execute(include_str!(
-        "../migrations/018-canonical-timetable-records.sql"
-    ))
-    .await
-    .context("adding conservative canonical Timetable selection")?;
-    tx.batch_execute(include_str!("../migrations/019-followup-supersession.sql"))
-        .await
-        .context("adding record-correction Workflow cancellation tracking")?;
-    tx.batch_execute(include_str!("../migrations/020-followup-heartbeats.sql"))
-        .await
-        .context("adding AI Agent Workflow liveness monitoring")?;
-    tx.batch_execute(include_str!(
-        "../migrations/021-versioned-rule-evaluation.sql"
-    ))
-    .await
-    .context("adding versioned rule releases and replayable evaluation queue")?;
-    tx.batch_execute(include_str!(
-        "../migrations/022-record-source-priority-audit.sql"
-    ))
-    .await
-    .context("adding audited record source priority changes")?;
-    tx.batch_execute(include_str!(
-        "../migrations/023-personal-record-erasure-hold.sql"
-    ))
-    .await
-    .context("adding pending personal-record erasure access holds")?;
-    tx.batch_execute(include_str!("../migrations/024-record-overlap-review.sql"))
-        .await
-        .context("adding revision-bound record overlap reviews")?;
-    tx.execute(
-        "INSERT INTO watch_tower.schema_migration(version) VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11), (12), (13), (14), (15), (16), (17), (18), (19), (20), (21), (22), (23), (24) ON CONFLICT DO NOTHING",
-        &[],
-    )
-    .await?;
-    tx.commit().await?;
+    watch_tower_core::database::initialize_database(&mut client).await?;
     Ok(pool)
 }
 
-pub async fn subject_has_pending_record_erasure(pool: &Pool, subject_id: &str) -> Result<bool> {
+pub async fn has_pending_record_erasure(pool: &Pool, subject_id: &str, domain: &str) -> Result<bool> {
     let row = pool
         .get()
         .await?
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM watch_tower.personal_health_record
-              WHERE subject_id=$1 AND erasure_requested_at IS NOT NULL AND deleted_at IS NULL)",
-            &[&subject_id],
+            "SELECT EXISTS(SELECT 1 FROM watch_tower.record
+              WHERE (subject_id,domain_id)=($1,$2) AND erasure_requested_at IS NOT NULL AND deleted_at IS NULL)",
+            &[&subject_id,&domain],
         )
         .await?;
     Ok(row.get(0))
+}
+
+pub async fn lock_active_subject(
+    db: &impl tokio_postgres::GenericClient,
+    subject: &str,
+) -> Result<bool> {
+    let row = db.query_opt(
+        "SELECT lifecycle_state='active' FROM watch_tower.subject WHERE id=$1 FOR SHARE",
+        &[&subject],
+    ).await?;
+    Ok(row.is_some_and(|row| row.get(0)))
 }
 
 /// Persist a human adjudication only while both overlap candidates still have
@@ -143,6 +59,7 @@ pub async fn subject_has_pending_record_erasure(pool: &Pool, subject_id: &str) -
 pub async fn review_record_overlap(
     pool: &Pool,
     subject_id: &str,
+    domain: &str,
     idempotency_key: &str,
     canonical_id: &str,
     canonical_revision: i64,
@@ -167,16 +84,26 @@ pub async fn review_record_overlap(
     );
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
+    anyhow::ensure!(lock_active_subject(&*tx, subject_id).await?, "subject is unavailable");
+    crate::timetable::goal_followups::lock_domain(&tx, subject_id, domain).await?;
+    let source_allowed: bool = tx.query_one(
+        "SELECT watch_tower.lock_record_source_inputs($1,$2,ARRAY[$3::text,$4::text])",
+        &[&subject_id,&domain,&canonical_id,&candidate_id],
+    ).await?.get(0);
+    anyhow::ensure!(source_allowed, "overlap review is stale or the records are unavailable");
     let pair = tx
         .query_opt(
             "SELECT a.record_type,a.started_at,a.ended_at,
-                    b.record_type,b.started_at,b.ended_at
-               FROM watch_tower.personal_health_record a
-               JOIN watch_tower.personal_health_record b ON b.subject_id=a.subject_id
-              WHERE a.subject_id=$1 AND a.id=$2 AND b.id=$3
+                    b.record_type,b.started_at,b.ended_at,t.deduplicate_interval
+               FROM watch_tower.record a
+               JOIN watch_tower.record b ON (b.subject_id,b.domain_id)=(a.subject_id,a.domain_id)
+               JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(a.domain_id,a.record_type)
+              WHERE a.subject_id=$1 AND a.domain_id=$6 AND a.id=$2 AND b.id=$3
                 AND a.revision=$4 AND b.revision=$5
                 AND a.deleted_at IS NULL AND b.deleted_at IS NULL
                 AND a.erasure_requested_at IS NULL AND b.erasure_requested_at IS NULL
+                AND watch_tower.record_source_access_allowed(a.subject_id,a.domain_id,a.id,a.payload)
+                AND watch_tower.record_source_access_allowed(b.subject_id,b.domain_id,b.id,b.payload)
               FOR SHARE OF a,b",
             &[
                 &subject_id,
@@ -184,6 +111,7 @@ pub async fn review_record_overlap(
                 &candidate_id,
                 &canonical_revision,
                 &candidate_revision,
+                &domain,
             ],
         )
         .await?;
@@ -198,25 +126,25 @@ pub async fn review_record_overlap(
     let candidate_end: Option<DateTime<Utc>> = pair.get(5);
     anyhow::ensure!(
         canonical_type == candidate_type
-            && matches!(canonical_type.as_str(), "exercise" | "sleep")
+            && pair.get::<_, bool>(6)
             && canonical_start.is_some_and(|start| candidate_end.is_some_and(|end| start < end))
             && candidate_start.is_some_and(|start| canonical_end.is_some_and(|end| start < end))
             && (canonical_start, canonical_end) != (candidate_start, candidate_end),
-        "records are not a current approximate workout or sleep overlap"
+        "records are not a current approximate overlap for this type"
     );
     let inserted = tx.execute(
         "INSERT INTO watch_tower.record_overlap_review
-            (subject_id,idempotency_key,canonical_record_id,canonical_revision,candidate_record_id,candidate_revision,decision,actor_identity)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-         ON CONFLICT(subject_id,idempotency_key) DO NOTHING",
-        &[&subject_id,&idempotency_key,&canonical_id,&canonical_revision,&candidate_id,&candidate_revision,&decision,&actor_identity],
+            (subject_id,idempotency_key,canonical_record_id,canonical_revision,candidate_record_id,candidate_revision,decision,actor_identity,domain_id)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         ON CONFLICT(subject_id,domain_id,idempotency_key) DO NOTHING",
+        &[&subject_id,&idempotency_key,&canonical_id,&canonical_revision,&candidate_id,&candidate_revision,&decision,&actor_identity,&domain],
     ).await?;
     if inserted == 0 {
         let prior = tx
             .query_one(
                 "SELECT canonical_record_id,canonical_revision,candidate_record_id,candidate_revision,decision,actor_identity
-                   FROM watch_tower.record_overlap_review WHERE subject_id=$1 AND idempotency_key=$2",
-                &[&subject_id,&idempotency_key],
+                   FROM watch_tower.record_overlap_review WHERE subject_id=$1 AND idempotency_key=$2 AND domain_id=$3",
+                &[&subject_id,&idempotency_key,&domain],
             )
             .await?;
         anyhow::ensure!(
@@ -228,6 +156,10 @@ pub async fn review_record_overlap(
                 && prior.get::<_, String>(5) == actor_identity,
             "overlap review idempotency key was reused for different input"
         );
+    } else {
+        crate::timetable::goal_followups::reconcile(
+            &tx,subject_id,domain,crate::timetable::goal_followups::Change::Record(&canonical_type,None),
+        ).await?;
     }
     tx.commit().await?;
     Ok(
@@ -238,227 +170,58 @@ pub async fn review_record_overlap(
     )
 }
 
-/// Serialize writes sharing an idempotency key, reject payload changes before
-/// calling the domain owner, and record only the common provenance envelope.
-/// The owner adapter remains responsible for the domain record and its result.
-pub async fn with_record_write<F, Fut>(
-    pool: &Pool,
-    envelope: &RecordEnvelope,
-    request_sha256: &str,
-    apply: F,
-) -> Result<Value>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<Value>>,
-{
-    anyhow::ensure!(
-        envelope.is_valid()
-            && request_sha256.len() == 64
-            && request_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-        "invalid common record-write envelope"
-    );
-    let lock_key = serde_json::to_string(&(
-        &envelope.subject_id,
-        &envelope.adapter_id,
-        &envelope.idempotency_key,
-    ))?;
-    let mut client = pool.get().await?;
-    let tx = client.transaction().await?;
-    tx.query_one(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-        &[&lock_key],
-    )
-    .await?;
-    let prior_receipt = tx
-        .query_opt(
-            "SELECT request_sha256,source_id,record_id,revision,last_run_id::text
-             FROM watch_tower.record_receipt
-             WHERE subject_id=$1 AND adapter_id=$2 AND idempotency_key=$3
-             FOR UPDATE",
-            &[
-                &envelope.subject_id,
-                &envelope.adapter_id,
-                &envelope.idempotency_key,
-            ],
-        )
-        .await?;
-    let count_for_run = prior_receipt
-        .as_ref()
-        .is_none_or(|row| row.get::<_, Option<String>>(4).as_deref() != envelope.run_id.as_deref());
-    if let Some(row) = prior_receipt {
-        anyhow::ensure!(
-            row.get::<_, String>(0) == request_sha256
-                && row.get::<_, String>(1) == envelope.source_id
-                && row.get::<_, String>(2) == envelope.record_id
-                && row.get::<_, i64>(3) == envelope.revision,
-            "idempotency key was reused for a different record payload"
-        );
-    }
-
-    let result = apply().await?;
-    anyhow::ensure!(
-        result["status"] != "conflict",
-        "domain adapter rejected a stale record revision"
-    );
-    if envelope.revision > 1 {
-        tx.execute(
-            "UPDATE watch_tower.followup_request
-                SET superseded_by_revision=$4,cancellation_reason='record_corrected',
-                    cancellation_requested_at=COALESCE(cancellation_requested_at,now()),
-                    cancellation_acknowledged_at=CASE WHEN dispatch_state='pending'
-                        THEN COALESCE(cancellation_acknowledged_at,now()) ELSE cancellation_acknowledged_at END,
-                    cancellation_outcome=CASE WHEN dispatch_state='pending'
-                        THEN COALESCE(cancellation_outcome,'cancelled') ELSE cancellation_outcome END,
-                    dispatch_state=CASE WHEN dispatch_state IN ('pending','dispatching','dispatched','finished')
-                                        THEN 'cancelled' ELSE dispatch_state END,
-                    lease_owner=NULL,lease_until=NULL
-              WHERE subject_id=$1 AND adapter_id=$2 AND record_id=$3
-                AND record_revision<$4 AND dispatch_state<>'cancelled'
-                AND cancellation_requested_at IS NULL",
-            &[&envelope.subject_id,&envelope.adapter_id,&envelope.record_id,&envelope.revision],
-        ).await.context("marking older follow-up workflows superseded by record correction")?;
-    }
-    if let Some(run_id) = envelope.run_id.as_deref() {
-        let changed = tx
-            .execute(
-                "INSERT INTO watch_tower.etl_run
-                    (subject_id,run_id,source_id,status,receipt_count,latest_request_sha256)
-                 VALUES($1,$2::text::uuid,$3,'succeeded',1,$4)
-                 ON CONFLICT(subject_id,run_id) DO UPDATE
-                SET status='succeeded',receipt_count=watch_tower.etl_run.receipt_count+$5::bigint,
-                     latest_request_sha256=EXCLUDED.latest_request_sha256,last_receipt_at=now(),
-                     last_failure_code=NULL
-                 WHERE watch_tower.etl_run.source_id=EXCLUDED.source_id",
-                &[
-                    &envelope.subject_id,
-                    &run_id,
-                    &envelope.source_id,
-                    &request_sha256,
-                    &(count_for_run as i64),
-                ],
-            )
-            .await?;
-        anyhow::ensure!(changed == 1, "ETL run ID was reused for a different source");
-    }
-    let observed_at = envelope.observed_at_unix as f64;
-    tx.query_one(
-        "INSERT INTO watch_tower.record_receipt
-            (subject_id,adapter_id,idempotency_key,request_sha256,source_id,record_id,revision,actor_id,observed_at,last_run_id)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,to_timestamp($9::double precision),$10::text::uuid)
-         ON CONFLICT(subject_id,adapter_id,idempotency_key) DO UPDATE
-         SET last_seen_at=now(),last_run_id=COALESCE(EXCLUDED.last_run_id,watch_tower.record_receipt.last_run_id)
-         WHERE watch_tower.record_receipt.request_sha256=EXCLUDED.request_sha256
-           AND watch_tower.record_receipt.source_id=EXCLUDED.source_id
-           AND watch_tower.record_receipt.record_id=EXCLUDED.record_id
-           AND watch_tower.record_receipt.revision=EXCLUDED.revision
-         RETURNING idempotency_key",
-        &[
-            &envelope.subject_id,
-            &envelope.adapter_id,
-            &envelope.idempotency_key,
-            &request_sha256,
-            &envelope.source_id,
-            &envelope.record_id,
-            &envelope.revision,
-            &envelope.actor_id,
-            &observed_at,
-            &envelope.run_id,
-        ],
-    )
-    .await?
-    .try_get::<_, String>(0)
-    .map_err(|_| anyhow::anyhow!("record idempotency metadata changed during write"))?;
-    tx.commit().await?;
-    Ok(result)
-}
-
-/// Record only a fixed failure category; provider or health payload details are
-/// deliberately excluded from the ETL execution ledger.
-pub async fn record_etl_run_failure(
-    pool: &Pool,
+/// Lock the selected grant through the caller's durable write and follow-up.
+/// Operator revocation takes an exclusive lock on the same row.
+pub async fn lock_domain_consent(
+    tx: &tokio_postgres::Transaction<'_>,
     subject_id: &str,
-    run_id: &str,
-    source_id: &str,
-    request_sha256: &str,
-) -> Result<()> {
+    client_id: &str,
+    domain: &str,
+    scope: &str,
+    expected_grant: Option<&str>,
+) -> Result<(String, i64)> {
+    let row = tx.query_opt(
+        "SELECT c.grant_id,c.version,watch_tower.consent_is_active(c)
+         FROM watch_tower.consent_grant c
+         WHERE c.grant_id=(SELECT selected.grant_id
+             FROM watch_tower.select_domain_consent($1,$2,$3,$4) selected)
+         FOR SHARE OF c",
+        &[&subject_id,&client_id,&domain,&scope],
+    ).await?.context("consent is missing or was revoked")?;
+    let grant: String = row.get(0);
     anyhow::ensure!(
-        !subject_id.trim().is_empty()
-            && !source_id.trim().is_empty()
-            && request_sha256.len() == 64
-            && request_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-        "invalid ETL failure envelope"
+        row.get::<_, bool>(2) && expected_grant.is_none_or(|id| id==grant),
+        "consent changed or expired before persistence"
     );
-    let changed = pool
-        .get()
-        .await?
-        .query_opt(
-            "INSERT INTO watch_tower.etl_run
-                (subject_id,run_id,source_id,status,receipt_count,failure_count,
-                 last_failure_code,latest_request_sha256)
-             VALUES($1,$2::text::uuid,$3,'failed',0,1,'record_dispatch_failed',$4)
-             ON CONFLICT(subject_id,run_id) DO UPDATE
-             SET status='failed',failure_count=watch_tower.etl_run.failure_count+1,
-                 last_failure_code='record_dispatch_failed',
-                 latest_request_sha256=EXCLUDED.latest_request_sha256,last_receipt_at=now()
-             WHERE watch_tower.etl_run.source_id=EXCLUDED.source_id
-             RETURNING run_id",
-            &[&subject_id, &run_id, &source_id, &request_sha256],
-        )
-        .await?;
-    anyhow::ensure!(
-        changed.is_some(),
-        "ETL run ID was reused for a different source"
-    );
-    Ok(())
+    Ok((grant,row.get(1)))
 }
 
-/// Hold the active consent row against revocation until the complete owner
-/// write and its Watch Tower receipt/follow-up work have finished. The
-/// operator revocation path locks the same row FOR UPDATE, so either the
-/// revocation commits first and this check denies the write, or the write
-/// holds the consent through its durable effects.
-pub async fn with_write_consent<F, Fut>(
+pub async fn with_domain_write_consent<F, Fut>(
     pool: &Pool,
     subject_id: &str,
     client_id: &str,
-    expected_version: i64,
+    domain: &str,
+    expected_grant: &str,
     apply: F,
 ) -> Result<Value>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
-    anyhow::ensure!(expected_version > 0, "invalid write-consent version");
-    let mut client = pool.get().await?;
-    let tx = client.transaction().await?;
-    let row = tx
-        .query_opt(
-            "SELECT version, revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
-             FROM watch_tower.consent_grant
-             WHERE subject_id=$1 AND client_id=$2 AND scope='records.write'
-             ORDER BY version DESC LIMIT 1 FOR SHARE",
-            &[&subject_id, &client_id],
-        )
-        .await?;
-    let Some(row) = row else {
-        anyhow::bail!("write consent is missing or was revoked");
-    };
-    anyhow::ensure!(
-        row.get::<_, i64>(0) == expected_version && row.get::<_, bool>(1),
-        "write consent changed or expired before persistence"
-    );
+    let mut db = pool.get().await?;
+    let tx = db.transaction().await?;
+    anyhow::ensure!(lock_active_subject(&*tx,subject_id).await?, "subject is unavailable");
+    lock_domain_consent(&tx,subject_id,client_id,domain,"records.write",Some(expected_grant)).await?;
     let result = apply().await?;
     tx.commit().await?;
     Ok(result)
 }
 
+#[cfg(test)]
 pub async fn create_followup(
     pool: &Pool,
     request: &watch_tower_core::followups::FollowupRequest,
+    domain: &str,
     assignees: &[String],
 ) -> Result<Value> {
     anyhow::ensure!(
@@ -467,9 +230,102 @@ pub async fn create_followup(
     );
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
-    let assignees = serde_json::to_value(assignees)?;
+    anyhow::ensure!(
+        lock_record_source_access(&tx,&request.subject_id,domain,&request.record_id).await?,
+        "record source access was revoked"
+    );
+    let result = create_followup_in(&tx, request, domain, Some(assignees)).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub async fn lock_record_source_access(
+    tx: &tokio_postgres::Transaction<'_>, subject: &str, domain: &str, id: &str,
+) -> Result<bool> {
+    Ok(tx.query_one(
+        "SELECT watch_tower.lock_record_source_access($1,$2,$3)",
+        &[&subject,&domain,&id],
+    ).await?.get(0))
+}
+
+pub async fn submit_record_followup(
+    pool: &Pool,
+    subject: &str,
+    client_id: &str,
+    write_grant: &str,
+    args: &Value,
+) -> Result<Value> {
+    use watch_tower_core::followups::FollowupRequest;
+
+    let domain = crate::timetable::domain_records::field(args, "domain_id")?;
+    let role = crate::timetable::domain_records::field(args, "role")?;
+    let request = FollowupRequest {
+        idempotency_key: crate::timetable::domain_records::field(args, "idempotency_key")?.into(),
+        subject_id: subject.into(),
+        adapter_id: domain.into(),
+        record_id: crate::timetable::domain_records::field(args, "record_id")?.into(),
+        record_revision: args["record_revision"].as_i64().context("missing record_revision")?,
+        reason_code: crate::timetable::domain_records::field(args, "reason_code")?.into(),
+        urgency: crate::timetable::domain_records::field(args, "urgency")?.into(),
+        role: role.into(),
+    };
+    anyhow::ensure!(request.is_valid() && request.reason_code!="goal_missed", "invalid follow-up request");
+    let mut db = pool.get().await?;
+    let tx = db.transaction().await?;
+    anyhow::ensure!(lock_active_subject(&*tx,subject).await?, "subject is unavailable");
+    anyhow::ensure!(
+        followup_role_registered(&*tx, domain, role).await?,
+        "follow-up role is not registered for this domain"
+    );
+    let (read_grant, _) = lock_domain_consent(&tx,subject,client_id,domain,"records.read",None).await?;
+    let (write_grant, _) = lock_domain_consent(&tx,subject,client_id,domain,"records.write",Some(write_grant)).await?;
+    crate::timetable::goal_followups::lock_domain(&tx,subject,domain).await?;
+    anyhow::ensure!(lock_record_source_access(&tx,subject,domain,&request.record_id).await?,
+        "record source access was revoked");
+    let active = tx.query_opt(
+        "SELECT 1 FROM watch_tower.record r JOIN watch_tower.timetable_record_type t
+           ON (t.id,t.domain_id)=(r.record_type,r.domain_id)
+          WHERE (r.subject_id,r.domain_id,r.id,r.revision)=($1,$2,$3,$4)
+            AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
+            AND watch_tower.record_retention_allows(r.occurred_at,t.retention) FOR SHARE OF r",
+        &[&subject,&domain,&request.record_id,&request.record_revision],
+    ).await?.is_some();
+    anyhow::ensure!(active, "current record revision is unavailable");
+    let result = create_followup_in(&tx, &request, domain, None).await?;
+    if result["idempotency_key"]==request.idempotency_key {
+        tx.execute(
+            "INSERT INTO watch_tower.record_followup(idempotency_key,client_id,read_grant,write_grant)
+             VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            &[&request.idempotency_key,&client_id,&read_grant,&write_grant],
+        ).await?;
+    }
+    anyhow::ensure!(tx.query_one(
+        "SELECT watch_tower.input_followup_invalid_reason($1) IS NULL",
+        &[&result["idempotency_key"].as_str()],
+    ).await?.get::<_,bool>(0), "follow-up key refers to an outdated request");
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn followup_role_registered(
+    db: &impl tokio_postgres::GenericClient, domain: &str, role: &str,
+) -> Result<bool> {
+    Ok(db.query_one(
+        "SELECT EXISTS (SELECT FROM watch_tower.followup_role WHERE (domain_id,role)=($1,$2))",
+        &[&domain,&role],
+    ).await?.get(0))
+}
+
+pub async fn create_followup_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    request: &watch_tower_core::followups::FollowupRequest,
+    domain: &str,
+    assignees: Option<&[String]>,
+) -> Result<Value> {
+    let assign_pending = assignees.is_some();
+    let assignees = serde_json::to_value(assignees.unwrap_or_default())?;
     let row = tx.query_opt(
-        "SELECT id, idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, dispatch_state \
+        "SELECT id, idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, dispatch_state, domain_id \
          FROM watch_tower.followup_request WHERE idempotency_key=$1 FOR UPDATE",
         &[&request.idempotency_key],
     ).await?;
@@ -481,10 +337,11 @@ pub async fn create_followup(
                 && row.get::<_, i64>(5) == request.record_revision
                 && row.get::<_, String>(6) == request.reason_code
                 && row.get::<_, String>(7) == request.role
-                && row.get::<_, String>(8) == request.urgency,
+                && row.get::<_, String>(8) == request.urgency
+                && row.get::<_, &str>(11) == domain,
             "idempotency key was reused for a different follow-up"
         );
-        if row.get::<_, String>(10) == "pending" {
+        if assign_pending && row.get::<_, String>(10) == "pending" {
             tx.execute(
                 "UPDATE watch_tower.followup_request SET assignees=$2 WHERE id=$1",
                 &[&row.get::<_, i64>(0), &assignees],
@@ -494,20 +351,20 @@ pub async fn create_followup(
     } else {
         tx.execute(
         "INSERT INTO watch_tower.followup_request \
-         (idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
+         (idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, domain_id) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
         &[&request.idempotency_key, &request.subject_id, &request.adapter_id, &request.record_id,
-          &request.record_revision, &request.reason_code, &request.role, &request.urgency, &assignees],
+          &request.record_revision, &request.reason_code, &request.role, &request.urgency, &assignees, &domain],
         ).await.context("creating generic Watch Tower follow-up")?;
     }
     let row = tx.query_one(
-        "SELECT id, idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, dispatch_state \
+        "SELECT id, idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, dispatch_state, domain_id \
          FROM watch_tower.followup_request WHERE idempotency_key=$1 \
-         UNION ALL SELECT id, idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, dispatch_state \
-         FROM watch_tower.followup_request WHERE subject_id=$2 AND adapter_id=$3 AND record_id=$4 AND record_revision=$5 AND reason_code=$6 AND role=$7 AND urgency=$8 \
+         UNION ALL SELECT id, idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, dispatch_state, domain_id \
+         FROM watch_tower.followup_request WHERE subject_id=$2 AND adapter_id=$3 AND record_id=$4 AND record_revision=$5 AND reason_code=$6 AND role=$7 AND urgency=$8 AND domain_id=$9 \
          LIMIT 1",
         &[&request.idempotency_key, &request.subject_id, &request.adapter_id, &request.record_id, &request.record_revision,
-          &request.reason_code, &request.role, &request.urgency],
+          &request.reason_code, &request.role, &request.urgency, &domain],
     ).await.context("reading idempotent Watch Tower follow-up")?;
     anyhow::ensure!(
         row.get::<_, String>(2) == request.subject_id
@@ -516,10 +373,10 @@ pub async fn create_followup(
             && row.get::<_, i64>(5) == request.record_revision
             && row.get::<_, String>(6) == request.reason_code
             && row.get::<_, String>(7) == request.role
-            && row.get::<_, String>(8) == request.urgency,
+            && row.get::<_, String>(8) == request.urgency
+            && row.get::<_, &str>(11) == domain,
         "idempotency key was reused for a different follow-up"
     );
-    tx.commit().await?;
     Ok(serde_json::json!({
         "id": row.get::<_, i64>(0),
         "idempotency_key": row.get::<_, String>(1),
@@ -548,7 +405,10 @@ pub async fn refresh_claimed_followup_assignees(
            dispatch_state=CASE WHEN jsonb_array_length($3)=0 THEN 'pending' ELSE dispatch_state END, \
            lease_owner=CASE WHEN jsonb_array_length($3)=0 THEN NULL ELSE lease_owner END, \
            lease_until=CASE WHEN jsonb_array_length($3)=0 THEN NULL ELSE lease_until END \
-         WHERE idempotency_key=$1 AND lease_owner=$2 AND dispatch_state='dispatching' AND lease_until > now()",
+         WHERE idempotency_key=$1 AND lease_owner=$2 AND dispatch_state='dispatching' AND lease_until > now()
+           AND (reason_code<>'goal_missed'
+             OR watch_tower.goal_followup_consent_active(subject_id,domain_id,record_id,record_revision))
+           AND watch_tower.input_followup_invalid_reason(idempotency_key) IS NULL",
         &[&idempotency_key, &worker_id, &value],
     ).await?;
     Ok(updated == 1)
@@ -561,11 +421,14 @@ pub async fn claim_followups(pool: &Pool, worker_id: &str, limit: i64) -> Result
         "WITH picked AS (\
            SELECT id FROM watch_tower.followup_request \
            WHERE (dispatch_state = 'pending' OR (dispatch_state = 'dispatching' AND lease_until < now())) \
+             AND (reason_code<>'goal_missed'
+               OR watch_tower.goal_followup_consent_active(subject_id,domain_id,record_id,record_revision)) \
+             AND watch_tower.input_followup_invalid_reason(idempotency_key) IS NULL \
            ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED\
          ) UPDATE watch_tower.followup_request f \
            SET dispatch_state = 'dispatching', lease_owner = $2, lease_until = now() + interval '5 minutes' \
            FROM picked WHERE f.id = picked.id \
-           RETURNING f.id, f.idempotency_key, f.subject_id, f.adapter_id, f.record_id, f.record_revision, f.reason_code, f.role, f.urgency, f.assignees, f.rule_decision_id, f.rule_id, f.rule_version",
+           RETURNING f.id, f.idempotency_key, f.subject_id, f.adapter_id, f.record_id, f.record_revision, f.reason_code, f.role, f.urgency, f.assignees, f.rule_decision_id, f.rule_id, f.rule_version, f.domain_id",
         &[&limit.clamp(1, 100), &worker_id],
     ).await?;
     let results = rows
@@ -585,6 +448,7 @@ pub async fn claim_followups(pool: &Pool, worker_id: &str, limit: i64) -> Result
                 "rule_decision_id": row.get::<_, Option<String>>(10),
                 "rule_id": row.get::<_, Option<String>>(11),
                 "rule_version": row.get::<_, Option<String>>(12),
+                "domain_id": row.get::<_, &str>(13),
             })
         })
         .collect();
@@ -612,7 +476,10 @@ pub async fn bind_followup_workflow(
         "UPDATE watch_tower.followup_request SET dispatch_state='dispatched', lease_until=NULL, assigned_actor=$3, \
          workflow_id=$4, workflow_run_id=$5, task_key=$6, dispatched_at=now(), workflow_deadline_at=$7, workflow_deadline_alerted_at=NULL, \
          workflow_heartbeat_deadline_at=now()+(SELECT heartbeat_timeout FROM watch_tower.workflow_delivery_policy WHERE singleton),workflow_heartbeat_alerted_at=NULL \
-         WHERE idempotency_key=$1 AND lease_owner=$2 AND dispatch_state='dispatching' AND lease_until > now()",
+         WHERE idempotency_key=$1 AND lease_owner=$2 AND dispatch_state='dispatching' AND lease_until > now()
+           AND (reason_code<>'goal_missed'
+             OR watch_tower.goal_followup_consent_active(subject_id,domain_id,record_id,record_revision))
+           AND watch_tower.input_followup_invalid_reason(idempotency_key) IS NULL",
         &[&idempotency_key, &worker_id, &workflow.assignee_id, &workflow.workflow_id, &workflow.run_id, &workflow.task_key, &workflow.deadline_at],
     ).await?;
     Ok(updated == 1)
@@ -677,28 +544,27 @@ pub async fn acknowledge_followup_cancellation(
         "unsupported follow-up cancellation outcome"
     );
     let client = pool.get().await?;
-    let updated = if let Some(run_id) = workflow_run_id {
-        client.execute(
-            "UPDATE watch_tower.followup_request
-                SET cancellation_acknowledged_at=COALESCE(cancellation_acknowledged_at,now()),cancellation_outcome=$3
-              WHERE idempotency_key=$1 AND workflow_run_id=$2 AND dispatch_state='cancelled'
-                AND cancellation_requested_at IS NOT NULL",
-            &[&idempotency_key,&run_id,&outcome],
-        ).await?
-    } else {
-        client.execute(
-            "UPDATE watch_tower.followup_request
-                SET cancellation_acknowledged_at=COALESCE(cancellation_acknowledged_at,now()),cancellation_outcome=$2
-              WHERE idempotency_key=$1 AND workflow_run_id IS NULL AND dispatch_state='cancelled'
-                AND cancellation_requested_at IS NOT NULL",
-            &[&idempotency_key,&outcome],
-        ).await?
-    };
+    let updated = client.execute(
+        "UPDATE watch_tower.followup_request
+            SET cancellation_acknowledged_at=coalesce(cancellation_acknowledged_at,now()),
+                cancellation_outcome=$3
+          WHERE idempotency_key=$1 AND workflow_run_id IS NOT DISTINCT FROM $2
+            AND dispatch_state='cancelled' AND cancellation_requested_at IS NOT NULL
+            AND (cancellation_outcome IS NULL OR cancellation_outcome=$3
+                 OR (cancellation_outcome='compensation_required' AND $3='compensation_completed'))",
+        &[&idempotency_key,&workflow_run_id,&outcome],
+    ).await?;
     Ok(updated == 1)
 }
 
 pub async fn monitor_followup_deadlines(pool: &Pool) -> Result<u64> {
     let client = pool.get().await?;
+    client
+        .query_one("SELECT watch_tower.cancel_invalid_goal_followups()", &[])
+        .await?;
+    client
+        .query_one("SELECT watch_tower.cancel_invalid_state_followups()", &[])
+        .await?;
     let deadlines = client
         .execute(
             "UPDATE watch_tower.followup_request
@@ -736,8 +602,8 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
                  AND workflow_deadline_at <= now())
              OR (dispatch_state='dispatched' AND workflow_finished_at IS NULL
                  AND workflow_heartbeat_deadline_at <= now())
-             OR (cancellation_requested_at IS NOT NULL
-                 AND (cancellation_acknowledged_at IS NULL OR cancellation_outcome='compensation_required'))
+             OR watch_tower.followup_cancellation_pending(
+                   cancellation_requested_at,cancellation_acknowledged_at,cancellation_outcome)
           ORDER BY coalesce(workflow_deadline_at,created_at),id LIMIT 200",
         &[],
     ).await?;
@@ -761,11 +627,11 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
         "rule_version":row.get::<_,Option<String>>(21)
     })).collect();
     let rule_rows=client.query(
-        "SELECT id,subject_id,record_id,record_revision,rule_id,rule_version,status,attempts,last_error_code,created_at FROM watch_tower.rule_evaluation_queue WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes') OR (status='claimed' AND lease_until<=now()) ORDER BY created_at,id LIMIT 200",
+        "SELECT id,subject_id,record_id,record_revision,rule_id,rule_version,status,attempts,last_error_code,created_at,domain_id FROM watch_tower.rule_evaluation_queue WHERE status='failed' OR (status='pending' AND created_at<now()-interval '5 minutes') OR (status='claimed' AND lease_until<=now()) ORDER BY created_at,id LIMIT 200",
         &[],
     ).await?;
     let rule_alerts:Vec<Value>=rule_rows.iter().map(|row|serde_json::json!({
-        "queue_id":row.get::<_,i64>(0),"subject_id":row.get::<_,String>(1),
+        "queue_id":row.get::<_,i64>(0),"subject_id":row.get::<_,String>(1),"domain_id":row.get::<_,String>(10),
         "record_id":row.get::<_,String>(2),"record_revision":row.get::<_,i64>(3),
         "rule_id":row.get::<_,String>(4),"rule_version":row.get::<_,String>(5),
         "status":row.get::<_,String>(6),"attempts":row.get::<_,i32>(7),
@@ -777,92 +643,62 @@ pub async fn list_followup_delivery_alerts(pool: &Pool) -> Result<Value> {
     )
 }
 
+pub type AccountBindings = std::collections::BTreeMap<String, String>;
+
+pub struct ResolvedSubject {
+    pub subject_id: String,
+    pub bindings: AccountBindings,
+}
+
+impl ResolvedSubject {
+    #[cfg(test)]
+    pub fn external_binding(&self, binding_type: &str) -> Option<&str> {
+        self.bindings.get(binding_type).map(String::as_str)
+    }
+}
+
 pub async fn resolve_identity(
     pool: &Pool,
     identity: &ExternalIdentity,
-) -> Result<Option<SubjectMapping>> {
+) -> Result<Option<ResolvedSubject>> {
     let client = pool.get().await?;
     let row = client
         .query_opt(
-            "SELECT l.subject_id, l.fitness_owner_id FROM watch_tower.identity_link l \
-         JOIN avatar_hsm.subject s ON s.id=l.subject_id \
+            "SELECT l.subject_id,watch_tower.identity_account_bindings(
+                  l.subject_id,l.issuer,l.client_id,l.external_subject
+             ) FROM watch_tower.identity_link l \
+         JOIN watch_tower.subject s ON s.id=l.subject_id \
          WHERE l.issuer = $1 AND l.client_id = $2 AND l.external_subject = $3 \
            AND l.revoked_at IS NULL AND s.lifecycle_state='active'",
             &[&identity.issuer, &identity.client_id, &identity.subject],
         )
         .await?;
-    Ok(row.map(|row| SubjectMapping {
+    row.map(|row| Ok(ResolvedSubject {
         subject_id: row.get(0),
-        fitness_owner_id: row.get(1),
-    }))
+        bindings: serde_json::from_value(row.get(1))?,
+    })).transpose()
 }
 
-/// Resolve the authenticated OpenHuman account assertion to its already
-/// provisioned Watch Tower identity. The MCP service bearer authenticates the
-/// runtime; this mapping never accepts a subject ID from the caller.
-pub async fn resolve_openhuman_user_id(
-    pool: &Pool,
-    openhuman_user_id: &str,
-) -> Result<Option<(SubjectMapping, ExternalIdentity)>> {
-    anyhow::ensure!(
-        (1..=255).contains(&openhuman_user_id.len())
-            && openhuman_user_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
-        "invalid OpenHuman user ID assertion"
-    );
-    let client = pool.get().await?;
-    let rows = client
-        .query(
-            "SELECT DISTINCT l.issuer,l.client_id,l.external_subject,l.subject_id,l.fitness_owner_id
-             FROM watch_tower.identity_link l
-             JOIN avatar_hsm.subject s ON s.id=l.subject_id AND s.lifecycle_state='active'
-             WHERE l.openhuman_user_id=$1 AND l.client_id='openhuman-local' AND l.revoked_at IS NULL",
-            &[&openhuman_user_id],
-        )
-        .await?;
-    anyhow::ensure!(
-        rows.len() <= 1,
-        "OpenHuman account maps to multiple Watch Tower identities"
-    );
-    Ok(rows.into_iter().next().map(|row| {
-        let issuer: String = row.get(0);
-        let client_id: String = row.get(1);
-        let subject: String = row.get(2);
-        (
-            SubjectMapping {
-                subject_id: row.get(3),
-                fitness_owner_id: row.get(4),
-            },
-            ExternalIdentity {
-                issuer,
-                subject,
-                client_id,
-            },
-        )
-    }))
-}
-
-pub async fn openhuman_assignees(
-    pool: &Pool,
+pub async fn subject_linked_accounts(
+    db: &impl tokio_postgres::GenericClient,
     subject_id: &str,
+    binding_types: &[String],
 ) -> Result<std::collections::HashMap<String, String>> {
-    let client = pool.get().await?;
-    let rows = client
+    let rows = db
         .query(
-            "SELECT l.issuer, l.external_subject, l.openhuman_user_id FROM watch_tower.identity_link l \
-         JOIN avatar_hsm.subject s ON s.id=l.subject_id AND s.lifecycle_state='active' \
-         WHERE l.subject_id=$1 AND l.revoked_at IS NULL AND l.openhuman_user_id IS NOT NULL",
-            &[&subject_id],
+            "SELECT issuer,external_subject,external_id FROM watch_tower.active_identity_accounts
+             WHERE subject_id=$1 AND binding_type=ANY($2::text[])
+             ORDER BY array_position($2::text[],binding_type) DESC,client_id",
+            &[&subject_id,&binding_types],
         )
         .await?;
     let mut users = std::collections::HashMap::new();
     for row in rows {
         let issuer: String = row.get(0);
         let external_subject: String = row.get(1);
-        let openhuman_user_id: String = row.get(2);
+        let account_id: String = row.get(2);
         let key = fga_user_key(&issuer, &external_subject);
-        users.insert(key, openhuman_user_id);
+        users.insert(key, account_id);
     }
     Ok(users)
 }
@@ -878,34 +714,34 @@ pub fn fga_user_key(issuer: &str, external_subject: &str) -> String {
     )
 }
 
-pub async fn current_consent(
+pub async fn current_domain_consent(
     pool: &Pool,
     subject_id: &str,
     client_id: &str,
+    domain: &str,
     scope: &str,
-) -> Result<Option<ConsentGrant>> {
+) -> Result<Option<(ConsentGrant, bool)>> {
     let client = pool.get().await?;
     let row = client
         .query_opt(
-            "SELECT grant_id, version, EXTRACT(EPOCH FROM expires_at)::bigint, \
-                EXTRACT(EPOCH FROM revoked_at)::bigint FROM watch_tower.consent_grant \
-         WHERE subject_id = $1 AND client_id = $2 AND scope = $3 \
-         ORDER BY version DESC LIMIT 1",
-            &[&subject_id, &client_id, &scope],
+            "SELECT c.grant_id,c.version,extract(epoch FROM c.expires_at)::bigint,
+                    extract(epoch FROM c.revoked_at)::bigint,c.scope,watch_tower.consent_is_active(c)
+             FROM watch_tower.select_domain_consent($1,$2,$3,$4) c",
+            &[&subject_id,&client_id,&domain,&scope],
         )
         .await?;
     Ok(row.map(|row| {
         let expires_at: Option<i64> = row.get(2);
         let revoked_at: Option<i64> = row.get(3);
-        ConsentGrant {
+        (ConsentGrant {
             grant_id: row.get(0),
             subject_id: subject_id.to_owned(),
             client_id: client_id.to_owned(),
-            scope: scope.to_owned(),
+            scope: row.get(4),
             version: row.get(1),
             expires_at_unix: expires_at,
             revoked_at_unix: revoked_at,
-        }
+        },row.get(5))
     }))
 }
 
@@ -941,83 +777,278 @@ pub async fn finish_audit(pool: &Pool, id: i64, succeeded: bool) -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) const TEST_OWNER_BINDING: &str = "health.fitness.owner";
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    #[ignore = "requires an isolated PostgreSQL database in WATCH_TOWER_TEST_DATABASE_URL"]
-    async fn domain_conflicts_do_not_create_success_receipts() -> Result<()> {
-        let url = std::env::var("WATCH_TOWER_TEST_DATABASE_URL")?;
+    #[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
+    async fn concurrent_instances_bootstrap_the_same_schema() -> Result<()> {
+        let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+        let url = fixture.url().to_owned();
+        let (pool, _, _) = tokio::try_join!(
+            connect(&url),
+            connect(&url),
+            connect(&url),
+        )?;
+        let db = pool.get().await?;
+        let shared: bool = db.query_one(
+            "SELECT to_regclass('watch_tower.record') IS NOT NULL
+                AND to_regclass('watch_tower.record_revision') IS NOT NULL
+                AND to_regclass('watch_tower.personal_health_record') IS NULL
+                AND to_regclass('watch_tower.personal_health_record_revision') IS NULL
+                AND to_regclass('watch_tower.domain_record') IS NULL
+                AND to_regclass('watch_tower.domain_record_revision') IS NULL
+                AND to_regclass('watch_tower.source_connection') IS NOT NULL
+                AND to_regclass('watch_tower.series_source_connection') IS NULL
+                AND (SELECT count(*) FROM pg_class WHERE oid IN
+                    ('watch_tower.record'::regclass, 'watch_tower.record_revision'::regclass)
+                    AND relkind='r') = 2
+                AND to_regclass('watch_tower_connectors.nutrition_daily_state') IS NULL
+                AND to_regclass('watch_tower_connectors.state_outbox') IS NULL
+                AND to_regnamespace('avatar_hsm') IS NULL
+                AND to_regclass('watch_tower_connectors.state_current') IS NULL
+                AND to_regclass('watch_tower_connectors.state_event') IS NULL
+                AND to_regclass('watch_tower_connectors.state_snapshot') IS NULL
+                AND to_regclass('watch_tower_connectors.acute_decision') IS NULL
+                AND to_regclass('watch_tower_connectors.health_outbox') IS NULL
+                AND NOT EXISTS (SELECT FROM watch_tower.plan_source_adapter
+                                WHERE id IN ('fitness_training_plan_v1','connector_schedule_v1'))
+                AND to_regclass('watch_tower.domain_authorization_resource') IS NULL
+                AND to_regnamespace('fitness') IS NULL
+                AND NOT EXISTS (SELECT FROM watch_tower.subject_erasure_schema WHERE schema_name='fitness')
+                AND NOT EXISTS (SELECT FROM watch_tower.subject_erasure_record_owner WHERE binding_type='health.fitness.owner')
+                AND NOT EXISTS (SELECT FROM watch_tower.identity_binding_policy
+                                WHERE binding_type IN ('openhuman.account','openhuman.assignee'))
+                AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='watch_tower.rule_release'::regclass
+                                AND attname='decision_model' AND NOT attisdropped)
+                AND NOT EXISTS (SELECT FROM watch_tower.timetable_goal_rule)
+                AND NOT EXISTS (SELECT FROM watch_tower.timetable_record_type)
+                AND NOT EXISTS (SELECT FROM watch_tower.ingest_type)
+                AND NOT EXISTS (SELECT FROM watch_tower.series_profile)
+                AND NOT EXISTS (SELECT FROM watch_tower.state_machine_definition)
+                AND NOT EXISTS (SELECT FROM watch_tower.followup_role)
+                AND NOT EXISTS (SELECT FROM watch_tower.record_disposal_subscription)
+                AND to_regclass('watch_tower.habit') IS NULL
+                AND EXISTS (SELECT FROM watch_tower.schema_migration WHERE version=200)
+                AND to_regclass('watch_tower.etl_run') IS NULL
+                AND to_regclass('watch_tower.record_receipt') IS NULL
+                AND to_regprocedure('watch_tower.delete_record_receipts()') IS NULL
+                AND to_regnamespace('watch_tower_connectors') IS NULL
+                AND to_regnamespace('avatar_catalog') IS NULL
+                AND NOT EXISTS (SELECT FROM watch_tower.subject_erasure_schema WHERE schema_name <> 'watch_tower')
+                AND to_regclass('watch_tower.clinical_record') IS NULL
+                AND to_regclass('watch_tower.clinical_patient_binding') IS NULL
+                AND to_regclass('watch_tower_fhir.clinical_patient_binding') IS NULL
+                AND to_regclass('watch_tower.clinical_connector_outbox') IS NULL
+                AND to_regnamespace('watch_tower_fhir') IS NULL
+                AND to_regprocedure('watch_tower.sync_clinical_patient_binding()') IS NULL
+                AND NOT EXISTS (SELECT FROM watch_tower.subject)
+                AND to_regclass('watch_tower_connectors.product') IS NULL
+                AND to_regclass('watch_tower_connectors.dur_coverage') IS NULL
+                AND to_regclass('watch_tower_connectors.dur_pair') IS NULL
+                AND to_regclass('watch_tower_connectors.regimen') IS NULL",
+            &[],
+        ).await?.get(0);
+        assert!(shared);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL in WATCH_TOWER_TEST_DATABASE_URL"]
+    async fn record_items_journal_and_disposal_use_the_same_domain_scope() -> Result<()> {
+        let fixture = crate::test_database::TestDatabase::new("WATCH_TOWER_TEST_DATABASE_URL").await?;
+        let url = fixture.url().to_owned();
         let pool = connect(&url).await?;
-        let subject_id = format!(
-            "receipt-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        );
-        let envelope = RecordEnvelope {
-            subject_id: subject_id.clone(),
-            actor_id: "test-actor".into(),
-            adapter_id: "hsm".into(),
-            source_id: "watch-tower-test".into(),
-            record_id: "record-1".into(),
-            revision: 1,
-            run_id: None,
-            observed_at_unix: chrono::Utc::now().timestamp(),
-            idempotency_key: "test-conflict-1".into(),
-        };
-        let result = with_record_write(&pool, &envelope, &"a".repeat(64), || async {
-            Ok(serde_json::json!({"status":"conflict"}))
-        })
-        .await;
-        assert!(result.is_err());
-        let client = pool.get().await?;
-        let receipt_count: i64 = client
-            .query_one(
-                "SELECT count(*) FROM watch_tower.record_receipt WHERE subject_id=$1",
-                &[&subject_id],
-            )
-            .await?
-            .get(0);
-        assert_eq!(receipt_count, 0);
+        let db = pool.get().await?;
+        db.batch_execute(r#"
+            INSERT INTO watch_tower.subject(id,timezone) VALUES ('synthetic-mvp','UTC');
+            INSERT INTO watch_tower.timetable_record_type(id,domain_id,record_schema)
+            VALUES ('library.note','library','{"type":"object"}'),
+                   ('study.note','study','{"type":"object"}');
+            INSERT INTO watch_tower.record(subject_id,domain_id,id,record_type,occurred_at,payload)
+            VALUES ('synthetic-mvp','library','shared-record','library.note',now(),'{"owner":"library-owner"}'),
+                   ('synthetic-mvp','study','shared-record','study.note',now(),'{}');
+            INSERT INTO watch_tower.timetable_record_item(id,subject_id,domain_id,record_id,position,item_type,payload)
+            VALUES ('library-item','synthetic-mvp','library','shared-record',1,'detail','{"pages":3}'),
+                   ('study-item','synthetic-mvp','study','shared-record',1,'detail','{"minutes":8}');
+            UPDATE watch_tower.timetable_record_item SET revision=2,payload='{"pages":4}'
+            WHERE id='library-item';
+        "#).await?;
+        let claimed = db.query(
+            "SELECT event_id,revision,fact FROM watch_tower.claim_record_item_changes('library','detail','worker-1',10)
+             ORDER BY revision", &[],
+        ).await?;
+        assert_eq!(claimed.len(),2);
+        assert_eq!(claimed[1].get::<_,Value>(2),json!({"pages":4}));
+        let event_id: &str = claimed[1].get(0);
+        assert!(event_id.starts_with("record-item:"));
+        db.query_one(
+            "SELECT watch_tower.finish_record_item_change('study','detail',$1,'worker-1',true,NULL)", &[&event_id],
+        ).await?;
+        assert!(db.query_one(
+            "SELECT applied_at IS NULL FROM watch_tower.record_item_outbox WHERE event_id=$1", &[&event_id],
+        ).await?.get::<_,bool>(0));
+        db.query_one(
+            "SELECT watch_tower.finish_record_item_change('library','detail',$1,'worker-1',true,NULL)", &[&event_id],
+        ).await?;
+        assert!(db.query_one(
+            "SELECT applied_at IS NOT NULL FROM watch_tower.record_item_outbox WHERE event_id=$1", &[&event_id],
+        ).await?.get::<_,bool>(0));
+        db.execute(
+            "UPDATE watch_tower.timetable_record_type SET record_change_policy=$1
+             WHERE (domain_id,id)=('library','library.note')",
+            &[&json!({"owner_field":"owner","owner_binding_type":"library.owner","preserve_payload":true,"align_interval":true,
+                "item_type":"detail"})],
+        ).await?;
+        db.batch_execute(r#"
+            CREATE TABLE public.fixture_record_projection (
+                domain_id text NOT NULL,
+                record_id text NOT NULL,
+                input jsonb NOT NULL,
+                PRIMARY KEY(domain_id,record_id)
+            );
+            CREATE TABLE public.fixture_disposal_blocked (locked boolean);
+            CREATE FUNCTION public.fixture_project(input jsonb) RETURNS jsonb LANGUAGE sql AS $$
+                INSERT INTO public.fixture_record_projection VALUES (input->>'domain_id',input->>'record_id',input)
+                RETURNING 'null'::jsonb;
+            $$;
+            CREATE FUNCTION public.fixture_capture(input jsonb) RETURNS jsonb LANGUAGE sql STABLE AS $$
+                SELECT to_jsonb(r) FROM watch_tower.record r
+                WHERE (r.subject_id,r.domain_id,r.id)=
+                      (input->>'subject_id',input->>'domain_id',input->>'record_id');
+            $$;
+            CREATE FUNCTION public.fixture_redact(p_input jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+            BEGIN
+                IF EXISTS(SELECT FROM public.fixture_disposal_blocked) THEN
+                    RAISE EXCEPTION 'fixture redaction blocked';
+                END IF;
+                IF p_input#>>'{captured,revision}' IS DISTINCT FROM '2'
+                   OR p_input#>>'{captured,domain_id}' IS DISTINCT FROM p_input->>'domain_id'
+                   OR EXISTS(SELECT FROM watch_tower.record r
+                        WHERE (r.subject_id,r.domain_id,r.id)=
+                              (p_input->>'subject_id',p_input->>'domain_id',p_input->>'record_id'))
+                THEN RAISE EXCEPTION 'fixture disposal phases were out of order'; END IF;
+                DELETE FROM public.fixture_record_projection
+                WHERE (domain_id,record_id)=(p_input->>'domain_id',p_input->>'record_id');
+                RETURN to_jsonb(FOUND);
+            END $$;
+            INSERT INTO watch_tower.record_lifecycle_consumer(id,journal_handler,capture_handler,redact_handler)
+            VALUES ('fixture','public.fixture_project(jsonb)','public.fixture_capture(jsonb)','public.fixture_redact(jsonb)');
+            INSERT INTO watch_tower.record_disposal_subscription(consumer,domain_filter,record_type_filter)
+            VALUES ('fixture','library','library.note'),('fixture','study','library.note');
+            INSERT INTO watch_tower.record_journal_subscription(domain_id,record_type,operation,consumer)
+            VALUES ('library','library.note','corrected','fixture');
+            INSERT INTO public.fixture_record_projection VALUES ('study','shared-record','{}');
+        "#).await?;
+        let corrected_at = DateTime::<Utc>::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+        let change = json!({"domain_id":"library","record_type":"library.note","operation":"update_record",
+            "id":"shared-record","expected_revision":1,"occurred_at":corrected_at,"payload":{}});
+        assert!(crate::ingest::write_registered_record(&pool,"synthetic-mvp","fixture:caller",
+            &change,&AccountBindings::from([("other.owner".into(),"library-owner".into())])).await.is_err());
+        let changed = crate::ingest::write_registered_record(&pool,"synthetic-mvp","fixture:caller",
+            &change,&AccountBindings::from([("library.owner".into(),"library-owner".into())])).await?;
+        assert_eq!(changed["revision"],2);
+        let projected: Value = db.query_one(
+            "SELECT input FROM public.fixture_record_projection
+             WHERE (domain_id,record_id)=('library','shared-record')",&[],
+        ).await?.get(0);
+        assert_eq!(projected["actor_id"],"fixture:caller");
+        assert_eq!(projected["revision"],2);
+        assert!(db.query_one(
+            "SELECT EXISTS(
+                SELECT FROM watch_tower.record r JOIN watch_tower.timetable_record_item i
+                  ON (i.subject_id,i.domain_id,i.record_id)=(r.subject_id,r.domain_id,r.id)
+                WHERE (r.subject_id,r.domain_id,r.id)=('synthetic-mvp','library','shared-record')
+                  AND r.revision=2 AND r.started_at=$1 AND r.ended_at=$1 AND i.revision=3
+             ) AND EXISTS (
+                SELECT FROM watch_tower.record_revision e
+                WHERE (e.subject_id,e.domain_id,e.record_id,e.revision)=('synthetic-mvp','library','shared-record',2)
+                  AND e.actor_id='fixture:caller' AND e.operation='corrected'
+             ) AND EXISTS (SELECT FROM watch_tower.timetable_record_item WHERE id='study-item' AND revision=1)",
+            &[&corrected_at],
+        ).await?.get::<_,bool>(0));
+        let mut cleanup = pool.get().await?;
+        db.execute("INSERT INTO public.fixture_disposal_blocked VALUES (true)",&[]).await?;
+        let failing = cleanup.transaction().await?;
+        assert!(crate::record_disposal::finish(
+            &failing,"synthetic-mvp","library","shared-record",
+        ).await.is_err());
+        failing.rollback().await?;
+        assert!(db.query_one(
+            "SELECT EXISTS(SELECT FROM watch_tower.record WHERE domain_id='library' AND id='shared-record')
+                AND EXISTS(SELECT FROM watch_tower.record_journal_delivery WHERE domain_id='library' AND record_id='shared-record')
+                AND EXISTS(SELECT FROM public.fixture_record_projection WHERE domain_id='library')",&[],
+        ).await?.get::<_,bool>(0));
+        db.execute("DELETE FROM public.fixture_disposal_blocked",&[]).await?;
+        let tx = cleanup.transaction().await?;
+        let disposed = crate::record_disposal::finish(
+            &tx,"synthetic-mvp","library","shared-record",
+        )
+            .await?.context("expected the library record to be disposed")?;
+        assert_eq!(disposed,std::collections::BTreeSet::from(["fixture".to_owned()]));
+        tx.commit().await?;
+        assert!(db.query_one(
+            "SELECT NOT EXISTS(SELECT FROM watch_tower.record_journal_delivery WHERE domain_id='library' AND record_id='shared-record')
+                AND NOT EXISTS(SELECT FROM public.fixture_record_projection WHERE domain_id='library')
+                AND EXISTS(SELECT FROM public.fixture_record_projection WHERE domain_id='study' AND record_id='shared-record')",
+            &[],
+        ).await?.get::<_,bool>(0));
+        let item_events = db.query(
+            "SELECT domain_id,item_id FROM watch_tower.record_item_outbox WHERE record_id='shared-record'", &[],
+        ).await?;
+        assert_eq!(item_events.len(),1);
+        assert_eq!(item_events[0].get::<_,&str>(0),"study");
+        assert_eq!(item_events[0].get::<_,&str>(1),"study-item");
         Ok(())
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL database in WATCH_TOWER_TEST_DATABASE_URL"]
     async fn followup_replay_is_idempotent_and_new_record_revision_can_route_again() -> Result<()> {
-        let url = std::env::var("WATCH_TOWER_TEST_DATABASE_URL")?;
+        let fixture = crate::test_database::TestDatabase::new("WATCH_TOWER_TEST_DATABASE_URL").await?;
+        let url = fixture.url().to_owned();
         let pool = connect(&url).await?;
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let subject_id = format!("followup-test-{suffix}");
+        let client = pool.get().await?;
+        client.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')", &[&subject_id]).await?;
+        client.execute(
+            "INSERT INTO watch_tower.followup_role(domain_id,role) VALUES ('library','reviewer'),('archive','reviewer')", &[],
+        ).await?;
         let request = |revision: i64, key: String| watch_tower_core::followups::FollowupRequest {
             idempotency_key: key,
             subject_id: subject_id.clone(),
-            adapter_id: "fitness".into(),
-            record_id: "set-1".into(),
+            adapter_id: "scanner".into(),
+            record_id: "scan-1".into(),
             record_revision: revision,
-            reason_code: "pain_reported".into(),
-            role: "trainer".into(),
+            reason_code: "needs_review".into(),
+            role: "reviewer".into(),
             urgency: "soon".into(),
         };
         let assignees = ["openhuman-user-1".to_owned()];
         let first = create_followup(
             &pool,
             &request(1, format!("followup-{suffix}-r1")),
+            "library",
             &assignees,
         )
         .await?;
         let replay = create_followup(
             &pool,
             &request(1, format!("followup-{suffix}-r1")),
+            "library",
             &assignees,
         )
         .await?;
         let later_revision = create_followup(
             &pool,
             &request(2, format!("followup-{suffix}-r2")),
+            "library",
             &assignees,
         )
         .await?;
@@ -1025,6 +1056,25 @@ mod tests {
         assert_ne!(first["id"], later_revision["id"]);
         assert_eq!(replay["record_revision"], 1);
         assert_eq!(later_revision["record_revision"], 2);
+        let independent = create_followup(
+            &pool,
+            &request(1,format!("followup-{suffix}-sibling")),
+            "archive",
+            &assignees,
+        ).await?;
+        assert_ne!(first["id"], independent["id"]);
+        let conflicting = create_followup(
+            &pool,
+            &request(1,format!("followup-{suffix}-r1")),
+            "archive",
+            &assignees,
+        ).await;
+        assert!(conflicting.is_err());
+        let claimed = claim_followups(&pool,"scope-test-worker",10).await?;
+        assert!(claimed.iter().any(|item| item["id"]==first["id"]
+            && item["domain_id"]=="library" && item["adapter_id"]=="scanner"));
+        assert!(claimed.iter().any(|item| item["id"]==independent["id"]
+            && item["domain_id"]=="archive" && item["adapter_id"]=="scanner"));
         pool.get()
             .await?
             .execute(
@@ -1038,23 +1088,27 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL database in WATCH_TOWER_TEST_DATABASE_URL"]
     async fn revoked_write_consent_blocks_the_owner_write_before_persistence() -> Result<()> {
-        let url = std::env::var("WATCH_TOWER_TEST_DATABASE_URL")?;
+        let fixture = crate::test_database::TestDatabase::new("WATCH_TOWER_TEST_DATABASE_URL").await?;
+        let url = fixture.url().to_owned();
         let pool = connect(&url).await?;
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let subject_id = format!("consent-test-{suffix}");
         let client_id = format!("client-{suffix}");
+        let global_grant = format!("grant-{suffix}");
+        let domain_grant = format!("domain-grant-{suffix}");
         let client = pool.get().await?;
+        client.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')", &[&subject_id]).await?;
         client
             .execute(
                 "INSERT INTO watch_tower.consent_grant
                  (grant_id,subject_id,client_id,scope,version,granted_by_identity)
-                 VALUES ($1,$2,$3,'records.write',1,'owner:test')",
-                &[&format!("grant-{suffix}"), &subject_id, &client_id],
+                 VALUES ($1,$2,$3,'records.write',1,'owner:test'),($4,$2,$3,'library.write',1,'owner:test')",
+                &[&global_grant, &subject_id, &client_id, &domain_grant],
             )
             .await?;
-        let allowed = with_write_consent(&pool, &subject_id, &client_id, 1, || async {
+        let allowed = with_domain_write_consent(&pool, &subject_id, &client_id, "library", &domain_grant, || async {
             Ok(serde_json::json!({"saved":true}))
         })
         .await?;
@@ -1062,19 +1116,32 @@ mod tests {
         client
             .execute(
                 "UPDATE watch_tower.consent_grant SET revoked_at=now()
-                 WHERE subject_id=$1 AND client_id=$2 AND scope='records.write'",
+                 WHERE subject_id=$1 AND client_id=$2 AND scope='library.write'",
                 &[&subject_id, &client_id],
             )
             .await?;
         let owner_write_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let called = owner_write_called.clone();
-        let denied = with_write_consent(&pool, &subject_id, &client_id, 1, || async move {
+        let (selected, active) = current_domain_consent(&pool, &subject_id, &client_id, "library", "records.write")
+            .await?.context("missing revoked domain grant")?;
+        assert_eq!(selected.grant_id, domain_grant);
+        assert!(!active);
+        let persisted: bool = client.query_one(
+            "SELECT active FROM watch_tower.domain_grant($1,$2,'library','records.write')",
+            &[&subject_id,&client_id],
+        ).await?.get(0);
+        assert!(!persisted);
+        let denied = with_domain_write_consent(&pool, &subject_id, &client_id, "library", &global_grant, || async move {
             called.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(serde_json::json!({"saved":true}))
         })
         .await;
         assert!(denied.is_err());
         assert!(!owner_write_called.load(std::sync::atomic::Ordering::SeqCst));
+        let (sibling, active) = current_domain_consent(&pool, &subject_id, &client_id, "study", "records.write")
+            .await?.context("missing inherited grant")?;
+        assert_eq!(sibling.grant_id,global_grant);
+        assert!(active);
         client
             .execute(
                 "DELETE FROM watch_tower.consent_grant WHERE subject_id=$1 AND client_id=$2",
@@ -1087,20 +1154,23 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires an isolated PostgreSQL database in WATCH_TOWER_TEST_DATABASE_URL"]
     async fn consent_revocation_waits_for_an_inflight_owner_write() -> Result<()> {
-        let url = std::env::var("WATCH_TOWER_TEST_DATABASE_URL")?;
+        let fixture = crate::test_database::TestDatabase::new("WATCH_TOWER_TEST_DATABASE_URL").await?;
+        let url = fixture.url().to_owned();
         let pool = connect(&url).await?;
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let subject_id = format!("consent-race-test-{suffix}");
         let client_id = format!("client-{suffix}");
+        let grant = format!("grant-{suffix}");
         let client = pool.get().await?;
+        client.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')", &[&subject_id]).await?;
         client
             .execute(
                 "INSERT INTO watch_tower.consent_grant
                  (grant_id,subject_id,client_id,scope,version,granted_by_identity)
-                 VALUES ($1,$2,$3,'records.write',1,'owner:test')",
-                &[&format!("grant-{suffix}"), &subject_id, &client_id],
+                 VALUES ($1,$2,$3,'study.write',1,'owner:test')",
+                &[&grant, &subject_id, &client_id],
             )
             .await?;
 
@@ -1110,11 +1180,12 @@ mod tests {
         let write_subject = subject_id.clone();
         let write_client = client_id.clone();
         let write = tokio::spawn(async move {
-            with_write_consent(
+            with_domain_write_consent(
                 &write_pool,
                 &write_subject,
                 &write_client,
-                1,
+                "study",
+                &grant,
                 || async move {
                     let _ = write_started_tx.send(());
                     release_write_rx
@@ -1127,33 +1198,20 @@ mod tests {
         });
         write_started_rx.await?;
 
-        let (revoke_started_tx, revoke_started_rx) = tokio::sync::oneshot::channel();
-        let (revoke_done_tx, mut revoke_done_rx) = tokio::sync::oneshot::channel();
-        let revoke_pool = pool.clone();
-        let revoke_subject = subject_id.clone();
-        let revoke_client = client_id.clone();
-        let revoke = tokio::spawn(async move {
-            let _ = revoke_started_tx.send(());
-            let client = revoke_pool.get().await?;
-            client
-                .execute(
-                    "UPDATE watch_tower.consent_grant SET revoked_at=now()
-                     WHERE subject_id=$1 AND client_id=$2 AND scope='records.write'",
-                    &[&revoke_subject, &revoke_client],
-                )
-                .await?;
-            let _ = revoke_done_tx.send(());
-            Ok::<(), anyhow::Error>(())
-        });
-        revoke_started_rx.await?;
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(revoke_done_rx.try_recv().is_err());
+        let mut revoke_client = pool.get().await?;
+        let revocation = revoke_client.transaction().await?;
+        revocation.batch_execute("SET LOCAL lock_timeout='200ms'").await?;
+        let revoke = "UPDATE watch_tower.consent_grant SET revoked_at=now()
+                     WHERE subject_id=$1 AND client_id=$2 AND scope='study.write'";
+        let blocked = revocation.execute(revoke, &[&subject_id,&client_id]).await
+            .expect_err("the production write must lock the selected consent row");
+        assert_eq!(blocked.code(),Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE));
+        revocation.rollback().await?;
         release_write_tx
             .send(())
             .map_err(|_| anyhow::anyhow!("consent race test failed to release write"))?;
         assert_eq!(write.await??["saved"], true);
-        revoke.await??;
-        revoke_done_rx.await?;
+        assert_eq!(revoke_client.execute(revoke,&[&subject_id,&client_id]).await?,1);
         client
             .execute(
                 "DELETE FROM watch_tower.consent_grant WHERE subject_id=$1 AND client_id=$2",

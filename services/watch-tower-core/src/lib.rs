@@ -1,6 +1,58 @@
 //! Domain-neutral contracts shared by Watch Tower adapters and the MCP host.
 //! Domain payloads and validation rules remain in their owning adapters.
 
+#[cfg(feature = "postgres-bootstrap")]
+pub mod database;
+
+#[cfg(feature = "state-machine")]
+pub mod state_machine;
+
+#[cfg(all(feature = "postgres-bootstrap", feature = "state-machine"))]
+pub mod state_journal;
+
+pub mod series {
+    use chrono::{DateTime, Duration, Utc};
+
+    #[cfg(feature = "series-schema")]
+    pub fn validate_values<'a>(
+        schema: &serde_json::Value,
+        values: impl IntoIterator<Item = &'a serde_json::Value>,
+    ) -> Result<(), String> {
+        let validator = jsonschema::validator_for(schema).map_err(|error| error.to_string())?;
+        if values.into_iter().all(|value| validator.is_valid(value)) {
+            Ok(())
+        } else {
+            Err("sample value does not match the registered JSON Schema".into())
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct Window {
+        pub start: DateTime<Utc>,
+        pub end: DateTime<Utc>,
+        pub offset: i64,
+        pub limit: i64,
+    }
+
+    impl Window {
+        pub fn new(
+            start: DateTime<Utc>,
+            end: DateTime<Utc>,
+            offset: i64,
+            limit: Option<i64>,
+            maximum_span: Duration,
+        ) -> Option<Self> {
+            (start < end && end - start <= maximum_span && (0..=100_000).contains(&offset))
+                .then_some(Self {
+                    start,
+                    end,
+                    offset,
+                    limit: limit.unwrap_or(200).clamp(1, 1000),
+                })
+        }
+    }
+}
+
 pub mod followups {
     /// A cross-domain review intent. The referenced record stays in its
     /// adapter; review responses and deadlines stay in OpenHuman Workflow.
@@ -32,12 +84,13 @@ pub mod followups {
                 && !self.record_id.trim().is_empty()
                 && self.record_revision > 0
                 && valid_code(&self.reason_code)
-                && matches!(
-                    self.role.as_str(),
-                    "caregiver" | "clinician" | "trainer" | "nutritionist"
-                )
+                && valid_role(&self.role)
                 && matches!(self.urgency.as_str(), "routine" | "soon" | "urgent")
         }
+    }
+
+    pub fn valid_role(role: &str) -> bool {
+        valid_code(role)
     }
 
     fn valid_code(value: &str) -> bool {
@@ -70,77 +123,6 @@ pub mod followups {
     }
 }
 
-pub mod plans {
-    /// References an adapter-owned plan revision without copying its payload.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PlannedReference {
-        pub subject_id: String,
-        pub adapter_id: String,
-        pub plan_id: String,
-        pub revision: i64,
-        pub planned_at_unix: Option<i64>,
-    }
-
-    /// References an adapter-owned actual record without copying its payload.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ActualReference {
-        pub subject_id: String,
-        pub adapter_id: String,
-        pub record_id: String,
-        pub revision: i64,
-        pub occurred_at_unix: i64,
-    }
-
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PlanActualLink {
-        pub planned: PlannedReference,
-        pub actual: ActualReference,
-        pub target_key: Option<String>,
-    }
-
-    impl PlanActualLink {
-        pub fn is_valid(&self) -> bool {
-            !self.planned.subject_id.trim().is_empty()
-                && self.planned.subject_id == self.actual.subject_id
-                && !self.planned.adapter_id.trim().is_empty()
-                && !self.actual.adapter_id.trim().is_empty()
-                && !self.planned.plan_id.trim().is_empty()
-                && !self.actual.record_id.trim().is_empty()
-                && self.planned.revision > 0
-                && self.actual.revision > 0
-        }
-    }
-
-    /// Common projection for a planned target, whether it has an actual record
-    /// yet or remains pending. Adapters emit references and normalized state;
-    /// their plan and record payloads stay in their owner schemas.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PlanActualObservation {
-        pub planned: PlannedReference,
-        pub actual: Option<ActualReference>,
-        pub target_key: Option<String>,
-        pub state: String,
-    }
-
-    impl PlanActualObservation {
-        pub fn is_valid(&self) -> bool {
-            !self.planned.subject_id.trim().is_empty()
-                && !self.planned.adapter_id.trim().is_empty()
-                && !self.planned.plan_id.trim().is_empty()
-                && self.planned.revision > 0
-                && !self.state.trim().is_empty()
-                && self.state.len() <= 64
-                && self.actual.as_ref().is_none_or(|actual| {
-                    !actual.subject_id.trim().is_empty()
-                        && actual.subject_id == self.planned.subject_id
-                        && !actual.adapter_id.trim().is_empty()
-                        && !actual.record_id.trim().is_empty()
-                        && actual.revision > 0
-                })
-        }
-    }
-}
-
 pub mod policy {
     /// Stable identity asserted by a configured identity provider.
     #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -148,13 +130,6 @@ pub mod policy {
         pub issuer: String,
         pub subject: String,
         pub client_id: String,
-    }
-
-    /// Watch Tower-owned mapping to person and adapter-owned account handles.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct SubjectMapping {
-        pub subject_id: String,
-        pub fitness_owner_id: String,
     }
 
     /// A consent grant is evaluated at request time; revocation or expiry
@@ -190,45 +165,5 @@ pub mod policy {
         pub resource_id: String,
         pub allowed: bool,
         pub consent_version: Option<i64>,
-    }
-}
-
-pub mod records {
-    /// Provenance envelope for validation and replay. The adapter owns the
-    /// record schema and decides which state transition is valid.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct RecordEnvelope {
-        pub subject_id: String,
-        pub actor_id: String,
-        pub adapter_id: String,
-        pub source_id: String,
-        pub record_id: String,
-        pub revision: i64,
-        /// ETL execution that produced this payload-free provenance receipt.
-        pub run_id: Option<String>,
-        pub observed_at_unix: i64,
-        pub idempotency_key: String,
-    }
-
-    impl RecordEnvelope {
-        pub fn is_valid(&self) -> bool {
-            !self.subject_id.trim().is_empty()
-                && !self.actor_id.trim().is_empty()
-                && !self.adapter_id.trim().is_empty()
-                && !self.source_id.trim().is_empty()
-                && !self.record_id.trim().is_empty()
-                && self.revision > 0
-                && !self.idempotency_key.trim().is_empty()
-                && self.run_id.as_ref().is_none_or(|id| {
-                    id.len() == 36
-                        && id.bytes().enumerate().all(|(index, byte)| {
-                            if matches!(index, 8 | 13 | 18 | 23) {
-                                byte == b'-'
-                            } else {
-                                byte.is_ascii_hexdigit()
-                            }
-                        })
-                })
-        }
     }
 }

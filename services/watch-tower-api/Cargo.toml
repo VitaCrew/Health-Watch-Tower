@@ -11,22 +11,23 @@ anyhow = "1"
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
-avatar-hsm = { path = "../avatar-hsm" }
-avatar-fitness = { path = "../fitness" }
+chrono-tz = "0.10"
 deadpool-postgres = "0.14.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 subtle = "2"
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-watch-tower-core = { path = "../watch-tower-core" }
-fitparser = "=0.11.0"
-flate2 = "1"
-fhir = { version = "=4.2.4", default-features = false, features = ["r4"] }
-quick-xml = "=0.42.0"
-zip = { version = "=9.8.1", default-features = false, features = ["deflate"] }
-zen-engine = "=2.1.8"
+watch-tower-core = { path = "../watch-tower-core", features = ["postgres-bootstrap", "series-schema", "state-machine"] }
+async-nats = { version = "0.53", features = ["jetstream"] }
+futures-util = "0.3"
+jsonschema = "0.63.2"
+rumqttc = { version = "0.25.1", default-features = false }
 
 [dev-dependencies]
+watch-tower-apple-health-export = { path = "../../collectors/apple-health-export" }
+watch-tower-reference-catalog = { path = "../../collectors/reference-catalog" }
+watch-tower-workout-csv = { path = "../../collectors/workout-csv" }
+watch-tower-fit = { path = "../../collectors/fit", features = ["test-fixtures"] }

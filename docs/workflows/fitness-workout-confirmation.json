@@ -5,19 +5,19 @@
       "name": "watch_tower_mcp_server",
       "type": "string",
       "required": true,
-      "description": "The registered combined Health Watch Tower MCP server ID in OpenHuman."
+      "description": "The Watch Tower MCP server ID in OpenHuman. The client needs write access to the health domain."
     },
     {
-      "name": "fitness_plan_id",
+      "name": "plan_id",
       "type": "string",
       "required": true,
-      "description": "Current Fitness plan UUID to connect the confirmed sets to."
+      "description": "Exercise plan ID returned by write_data_plan or get_data_timetable."
     },
     {
-      "name": "fitness_plan_revision",
+      "name": "plan_revision",
       "type": "number",
       "required": true,
-      "description": "Plan revision displayed in the Fitness context."
+      "description": "Current plan revision returned by get_data_timetable."
     }
   ],
   "nodes": [
@@ -34,8 +34,8 @@
         },
         "inputs": {
           "watch_tower_mcp_server": "SET_TO_THE_REGISTERED_WATCH_TOWER_MCP_SERVER_ID",
-          "fitness_plan_id": "SET_TO_THE_CURRENT_FITNESS_PLAN_ID",
-          "fitness_plan_revision": 1
+          "plan_id": "SET_TO_THE_CURRENT_EXERCISE_PLAN_ID",
+          "plan_revision": 1
         }
       }
     },
@@ -46,15 +46,15 @@
       "config": {
         "request_id": "=run.id",
         "title": "Did you complete this workout?",
-        "prompt": "Review the planned three sets. Edit the set list to match what you actually completed, then confirm to record them in the Timetable and queue the personal health state update.",
+        "prompt": "Review the planned three sets. Edit the items to match what you actually completed, then confirm to record them and update plan progress.",
         "subject_kind": "json",
         "subject": {
           "exercise": "Bench press",
           "target_sets": 3,
-          "sets": [
-            { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "plan_id": "=inputs.fitness_plan_id", "plan_revision": "=inputs.fitness_plan_revision", "target_position": 1 },
-            { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "plan_id": "=inputs.fitness_plan_id", "plan_revision": "=inputs.fitness_plan_revision", "target_position": 2 },
-            { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "plan_id": "=inputs.fitness_plan_id", "plan_revision": "=inputs.fitness_plan_revision", "target_position": 3 }
+          "items": [
+            { "payload": { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "set_type": "work" }, "plan_target": { "plan_id": "=inputs.plan_id", "plan_revision": "=inputs.plan_revision", "position": 1 } },
+            { "payload": { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "set_type": "work" }, "plan_target": { "plan_id": "=inputs.plan_id", "plan_revision": "=inputs.plan_revision", "position": 2 } },
+            { "payload": { "exercise_id": "bench_press", "variant_id": "barbell", "reps": 10, "load_kg": 40, "load_mode": "barbell_total", "set_type": "work" }, "plan_target": { "plan_id": "=inputs.plan_id", "plan_revision": "=inputs.plan_revision", "position": 3 } }
           ],
           "reps_per_set": 10,
           "load_kg": 40,
@@ -64,7 +64,7 @@
         "on_reject": "route",
         "metadata": {
           "purpose": "fitness_workout_confirmation",
-          "no_response_policy": "expire_workflow_run_without_fitness_or_hsm_write"
+          "no_response_policy": "expire_workflow_run_without_fitness_or_connector_write"
         }
       }
     },
@@ -76,15 +76,15 @@
         "slug": "oh:mcp_call_tool",
         "args": {
           "server": "=inputs.watch_tower_mcp_server",
-          "tool": "timetable_write",
+          "tool": "write_data_record",
           "arguments": {
-            "operation": "record_confirmed_workout",
-            "arguments": {
-              "workflow_run_id": "=run.id",
-              "performed_at": "=nodes.confirm.item.json.subject.scheduled_at",
-              "timezone": "Asia/Seoul",
-              "sets": "=nodes.confirm.item.json.subject.sets"
-            }
+            "domain_id": "health",
+            "record_type": "exercise",
+            "operation": "create_record",
+            "request_key": "=run.id",
+            "occurred_at": "=nodes.confirm.item.json.subject.scheduled_at",
+            "payload": { "timezone": "Asia/Seoul" },
+            "items": "=nodes.confirm.item.json.subject.items"
           }
         }
       }

@@ -1,14 +1,11 @@
 # Watch Tower common contracts
 
-This small Rust crate defines the four cross-domain contracts used by the
-integrated Watch Tower runtime:
+This Rust crate contains the domain-neutral contracts and primitives used by the Watch Tower MCP server.
 
-- `plans`: references link a plan revision to an adapter-owned actual record;
-- `records`: source, actor, timestamp, revision, and idempotency provenance;
-- `followups`: a deduplicated task link to an OpenHuman Workflow execution;
-- `policy`: external identity, revocable consent, and payload-free audit data.
+- `database` initializes the shared PostgreSQL schema and applies series retention.
+- `records` describes source and actor provenance, revisions, and idempotency.
+- `series` validates sample values and bounds query windows.
+- `state_machine` evaluates registered CEL policies. `state_journal` provides transactional replay and redaction primitives.
+- `followups` and `policy` define follow-up requests, external identity, consent, and payload-free audit data.
 
-These contracts do not own food, medication, fitness, or wearable payloads.
-The owning adapters keep their schemas and validation rules. OpenHuman remains
-the owner of Workflow responses, deadlines, and no-response outcomes; HSM
-remains the owner of personal state transitions.
+Users register their schemas and rules on the server. External collectors validate upstream data and submit it through the common ingestion APIs.

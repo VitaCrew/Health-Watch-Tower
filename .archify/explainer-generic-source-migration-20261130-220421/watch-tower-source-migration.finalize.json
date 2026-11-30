@@ -1,0 +1,687 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "explainer",
+  "quality": "showcase",
+  "startedAt": "2026-11-30T13:05:53.631Z",
+  "specification": {
+    "path": "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\candidate.archify.md",
+    "sha256": "3b7c652e37788b06e8d4d09375e4ce511d5fafa0b7ca651e9188e49a1f1e9473",
+    "bytes": 5724
+  },
+  "artifact": {
+    "path": "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.html",
+    "sha256": "910ef70f6b40a2e506094d3e390f3763f9e9fe6b9c69abc6c9831c92e4c8b9e7",
+    "bytes": 1450225
+  },
+  "stages": {
+    "browser-check": {
+      "status": "not-run",
+      "execution": "not-requested"
+    },
+    "validate": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": null,
+      "execution": "embedded-in-deliver",
+      "command": [
+        "C:\\Program Files\\nodejs\\node.exe",
+        "C:\\Users\\for\\.agents\\skills\\archify\\bin\\archify.mjs",
+        "deliver",
+        "explainer",
+        "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\candidate.archify.md",
+        "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": true,
+        "command": "validate",
+        "specification": {
+          "sha256": "3b7c652e37788b06e8d4d09375e4ce511d5fafa0b7ca651e9188e49a1f1e9473",
+          "bytes": 5724
+        },
+        "validation": {
+          "checksPassed": 4,
+          "checkCount": 4,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        }
+      }
+    },
+    "deliver": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 3405,
+      "command": [
+        "C:\\Program Files\\nodejs\\node.exe",
+        "C:\\Users\\for\\.agents\\skills\\archify\\bin\\archify.mjs",
+        "deliver",
+        "explainer",
+        "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\candidate.archify.md",
+        "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "receiptId": "538e6449-c33a-4ace-a0a2-32a479fca76c",
+        "ok": true,
+        "command": "deliver",
+        "type": "explainer",
+        "input": "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\candidate.archify.md",
+        "output": "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.html",
+        "explainer": {
+          "preparedSha256": "fa5ef7e943c5a29cf58e323814bcade810b381bbb60697cbedf71278f81f85a8",
+          "dependencies": [
+            {
+              "kind": "diagram-spec",
+              "id": "before-path",
+              "inline": true,
+              "sha256": "503f23ea8e44468c887fa07109736358cc17268500518f170c3bb8383e5e83ba",
+              "bytes": 1255
+            },
+            {
+              "kind": "diagram-spec",
+              "id": "setup-flow",
+              "inline": true,
+              "sha256": "945f3d782100dd7eb71d10b9f10a6fb94b74c9d907063a869eff2a2c3b73e257",
+              "bytes": 911
+            },
+            {
+              "kind": "diagram-spec",
+              "id": "after-path",
+              "inline": true,
+              "sha256": "00d9a64c0551c158b40ea8af07bc32739b45933c57abac0b14015010e789dc37",
+              "bytes": 1365
+            }
+          ]
+        },
+        "specification": {
+          "sha256": "3b7c652e37788b06e8d4d09375e4ce511d5fafa0b7ca651e9188e49a1f1e9473",
+          "bytes": 5724
+        },
+        "artifact": {
+          "sha256": "910ef70f6b40a2e506094d3e390f3763f9e9fe6b9c69abc6c9831c92e4c8b9e7",
+          "bytes": 1450225
+        },
+        "validation": {
+          "checksPassed": 4,
+          "checkCount": 4,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        },
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      }
+    },
+    "check": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 2085,
+      "command": [
+        "C:\\Program Files\\nodejs\\node.exe",
+        "C:\\Users\\for\\.agents\\skills\\archify\\bin\\archify.mjs",
+        "check",
+        "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.html",
+        "--require-provenance"
+      ],
+      "receipt": {
+        "ok": true,
+        "file": "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.html",
+        "family": "explainer",
+        "artifact": {
+          "sha256": "910ef70f6b40a2e506094d3e390f3763f9e9fe6b9c69abc6c9831c92e4c8b9e7",
+          "bytes": 1450225
+        },
+        "checks": [
+          {
+            "name": "explainer_structure",
+            "ok": true,
+            "details": [
+              "66 unique DOM IDs"
+            ]
+          },
+          {
+            "name": "explainer_payload_identity",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "explainer_dependencies",
+            "ok": true,
+            "details": [
+              "3 frozen dependencies"
+            ]
+          },
+          {
+            "name": "explainer_native_diagrams",
+            "ok": true,
+            "details": [
+              "before-path: pass",
+              "setup-flow: pass",
+              "after-path: pass"
+            ]
+          }
+        ],
+        "composition": {
+          "schemaVersion": 1,
+          "profile": "showcase",
+          "status": "pass",
+          "summary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "issues": [],
+          "nativeDiagrams": [
+            {
+              "id": "before-path",
+              "receipt": {
+                "ok": true,
+                "file": "E:\\CodexTemp\\WindowsTemp\\archify-explainer-check-6mwrl3\\child.html",
+                "artifact": {
+                  "sha256": "d16fc24098d7e2d0b5c8f849cc4d42ee8cfd408bffb6fec4671648b488b685cb",
+                  "bytes": 933699
+                },
+                "checks": [
+                  {
+                    "name": "single_svg",
+                    "ok": true,
+                    "details": [
+                      "found 1 <svg> block(s)"
+                    ]
+                  },
+                  {
+                    "name": "finite_svg",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "orthogonal_arrows",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "label_route_clearance",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_crossings",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_corridors",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "container_border_runs",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "route_rhythm",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "legend_clearance",
+                    "ok": true,
+                    "details": []
+                  }
+                ],
+                "composition": {
+                  "schemaVersion": 1,
+                  "profile": "showcase",
+                  "status": "pass",
+                  "summary": {
+                    "errors": 0,
+                    "warnings": 0
+                  },
+                  "metrics": {
+                    "properCrossings": 0,
+                    "resolvedCrossovers": 0,
+                    "ambiguousCorridors": 0,
+                    "arrowheadCollisions": 0,
+                    "containerBorderRuns": 0,
+                    "labelRouteClearanceIssues": 0,
+                    "labelCanvasOverflowIssues": 0,
+                    "minLabelRouteClearance": 28.1,
+                    "desktopReadabilityIssues": 0,
+                    "viewportHeightIssues": 0,
+                    "minProjectedNodeTextPx": 8.41342412451362,
+                    "maxBends": 1,
+                    "routesOverSuggestedBends": 0,
+                    "maxStretch": 1,
+                    "routesOverSuggestedStretch": 0,
+                    "minSegmentPx": 128,
+                    "minInteriorSegmentPx": null,
+                    "shortSegmentCount": 0,
+                    "shortEndpointSegmentCount": 0,
+                    "shortInteriorSegmentCount": 0,
+                    "microSegmentCount": 0
+                  },
+                  "suggestedLimits": {
+                    "bendsPerRelationship": 2,
+                    "stretch": 1.35,
+                    "segmentPx": 16,
+                    "microSegmentPx": 8
+                  },
+                  "routeReview": {
+                    "crossings": [],
+                    "detours": []
+                  },
+                  "leadingSpace": {
+                    "measured": true,
+                    "emptyTopPx": 80,
+                    "emptyTopRatio": 0.203,
+                    "occupiedTop": 80,
+                    "viewBoxTop": 0,
+                    "canvasHeight": 394,
+                    "typicalNodeHeight": 60,
+                    "reviewSuggested": false
+                  },
+                  "desktopReadability": {
+                    "budgetBasis": "recognized-declared-wide",
+                    "readerContract": "declared-wide-v1",
+                    "availableDiagramWidth": 930,
+                    "actualBudgetPx": 930,
+                    "actualReaderWidth": 960,
+                    "desiredReaderWidth": 960,
+                    "viewportCap": 1376,
+                    "limit": "source-size",
+                    "requestedTargetPx": 7.5,
+                    "requestedTargetMet": true,
+                    "hardFloorPx": 6,
+                    "hardFloorMet": true,
+                    "minimumOwner": {
+                      "kind": "edge",
+                      "id": "direct-to-bridge-1",
+                      "from": "direct",
+                      "to": "bridge"
+                    },
+                    "minimumSourceTextPx": 9.3,
+                    "minimumProjectedTextPx": 8.41342412451362,
+                    "semanticTextCount": 11
+                  },
+                  "issues": []
+                }
+              }
+            },
+            {
+              "id": "setup-flow",
+              "receipt": {
+                "ok": true,
+                "file": "E:\\CodexTemp\\WindowsTemp\\archify-explainer-check-UgBDDS\\child.html",
+                "artifact": {
+                  "sha256": "dd665390e857b1dbf8c77b7ddfe6e2955095064a7a6d7d3af456e92834802735",
+                  "bytes": 924213
+                },
+                "checks": [
+                  {
+                    "name": "single_svg",
+                    "ok": true,
+                    "details": [
+                      "found 1 <svg> block(s)"
+                    ]
+                  },
+                  {
+                    "name": "finite_svg",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "orthogonal_arrows",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "label_route_clearance",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_crossings",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_corridors",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "container_border_runs",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "route_rhythm",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "legend_clearance",
+                    "ok": true,
+                    "details": []
+                  }
+                ],
+                "composition": {
+                  "schemaVersion": 1,
+                  "profile": "showcase",
+                  "status": "pass",
+                  "summary": {
+                    "errors": 0,
+                    "warnings": 0
+                  },
+                  "metrics": {
+                    "properCrossings": 0,
+                    "resolvedCrossovers": 0,
+                    "ambiguousCorridors": 0,
+                    "arrowheadCollisions": 0,
+                    "containerBorderRuns": 0,
+                    "labelRouteClearanceIssues": 0,
+                    "labelCanvasOverflowIssues": 0,
+                    "minLabelRouteClearance": 28,
+                    "desktopReadabilityIssues": 0,
+                    "viewportHeightIssues": 0,
+                    "minProjectedNodeTextPx": 11,
+                    "maxBends": 0,
+                    "routesOverSuggestedBends": 0,
+                    "maxStretch": 1,
+                    "routesOverSuggestedStretch": 0,
+                    "minSegmentPx": 181,
+                    "minInteriorSegmentPx": null,
+                    "shortSegmentCount": 0,
+                    "shortEndpointSegmentCount": 0,
+                    "shortInteriorSegmentCount": 0,
+                    "microSegmentCount": 0
+                  },
+                  "suggestedLimits": {
+                    "bendsPerRelationship": 2,
+                    "stretch": 1.35,
+                    "segmentPx": 16,
+                    "microSegmentPx": 8
+                  },
+                  "routeReview": {
+                    "crossings": [],
+                    "detours": []
+                  },
+                  "leadingSpace": {
+                    "measured": false,
+                    "reviewSuggested": false
+                  },
+                  "sequenceColumnSpace": {
+                    "measured": true,
+                    "columnFit": "spread",
+                    "participantCount": 3,
+                    "occupiedRight": 615.4,
+                    "viewBoxLeft": 0,
+                    "canvasWidth": 640,
+                    "emptyRightPx": 24.6,
+                    "emptyRightRatio": 0.038,
+                    "typicalParticipantWidth": 148,
+                    "reviewSuggested": false
+                  },
+                  "desktopReadability": {
+                    "budgetBasis": "legacy-930",
+                    "readerContract": "declared-wide-v1",
+                    "availableDiagramWidth": 930,
+                    "actualBudgetPx": 930,
+                    "limit": "legacy",
+                    "requestedTargetPx": null,
+                    "requestedTargetMet": null,
+                    "hardFloorPx": 6,
+                    "hardFloorMet": true,
+                    "minimumOwner": {
+                      "kind": "edge",
+                      "id": "agent-to-mcp-1",
+                      "from": "agent",
+                      "to": "mcp"
+                    },
+                    "minimumSourceTextPx": 11,
+                    "minimumProjectedTextPx": 11,
+                    "semanticTextCount": 7
+                  },
+                  "issues": []
+                }
+              }
+            },
+            {
+              "id": "after-path",
+              "receipt": {
+                "ok": true,
+                "file": "E:\\CodexTemp\\WindowsTemp\\archify-explainer-check-AAIPBR\\child.html",
+                "artifact": {
+                  "sha256": "491a15a018841895c5c47ba13c2a3f2418ea75f43cb944f82abfc37db7d98f91",
+                  "bytes": 935078
+                },
+                "checks": [
+                  {
+                    "name": "single_svg",
+                    "ok": true,
+                    "details": [
+                      "found 1 <svg> block(s)"
+                    ]
+                  },
+                  {
+                    "name": "finite_svg",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "orthogonal_arrows",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "label_route_clearance",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_crossings",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_corridors",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "container_border_runs",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "route_rhythm",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "legend_clearance",
+                    "ok": true,
+                    "details": []
+                  }
+                ],
+                "composition": {
+                  "schemaVersion": 1,
+                  "profile": "showcase",
+                  "status": "pass",
+                  "summary": {
+                    "errors": 0,
+                    "warnings": 0
+                  },
+                  "metrics": {
+                    "properCrossings": 0,
+                    "resolvedCrossovers": 1,
+                    "ambiguousCorridors": 0,
+                    "arrowheadCollisions": 0,
+                    "containerBorderRuns": 0,
+                    "labelRouteClearanceIssues": 0,
+                    "labelCanvasOverflowIssues": 0,
+                    "minLabelRouteClearance": 21,
+                    "desktopReadabilityIssues": 0,
+                    "viewportHeightIssues": 0,
+                    "minProjectedNodeTextPx": 7.499999999999999,
+                    "maxBends": 4,
+                    "routesOverSuggestedBends": 1,
+                    "maxStretch": 1.12,
+                    "routesOverSuggestedStretch": 0,
+                    "minSegmentPx": 24,
+                    "minInteriorSegmentPx": 26,
+                    "shortSegmentCount": 0,
+                    "shortEndpointSegmentCount": 0,
+                    "shortInteriorSegmentCount": 0,
+                    "microSegmentCount": 0
+                  },
+                  "suggestedLimits": {
+                    "bendsPerRelationship": 2,
+                    "stretch": 1.35,
+                    "segmentPx": 16,
+                    "microSegmentPx": 8
+                  },
+                  "routeReview": {
+                    "crossings": [
+                      {
+                        "left": {
+                          "id": "device-to-broker-1",
+                          "from": "device",
+                          "to": "broker",
+                          "label": "이벤트·시계열",
+                          "collectionIndex": 2,
+                          "artifactIndex": 3
+                        },
+                        "right": {
+                          "id": "worker-to-intake-1",
+                          "from": "worker",
+                          "to": "intake",
+                          "label": "MCP 기록",
+                          "collectionIndex": 4,
+                          "artifactIndex": 5
+                        },
+                        "point": [
+                          653,
+                          143
+                        ]
+                      }
+                    ],
+                    "detours": [
+                      {
+                        "relationship": {
+                          "id": "worker-to-intake-1",
+                          "from": "worker",
+                          "to": "intake",
+                          "label": "MCP 기록",
+                          "collectionIndex": 4,
+                          "artifactIndex": 5
+                        },
+                        "bends": 4,
+                        "stretch": 1.12,
+                        "directCorridorBlockers": [
+                          {
+                            "id": "broker",
+                            "label": "공용 MQTT 브리지",
+                            "box": [
+                              592,
+                              80,
+                              122,
+                              60
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "leadingSpace": {
+                    "measured": true,
+                    "emptyTopPx": 80,
+                    "emptyTopRatio": 0.203,
+                    "occupiedTop": 80,
+                    "viewBoxTop": 0,
+                    "canvasHeight": 394,
+                    "typicalNodeHeight": 60,
+                    "reviewSuggested": false
+                  },
+                  "desktopReadability": {
+                    "budgetBasis": "recognized-declared-wide",
+                    "readerContract": "declared-wide-v1",
+                    "availableDiagramWidth": 1029.4736842105262,
+                    "actualBudgetPx": 1029.4736842105262,
+                    "actualReaderWidth": 1059.4736842105262,
+                    "desiredReaderWidth": 1059.4736842105262,
+                    "viewportCap": 1376,
+                    "limit": "source-size",
+                    "requestedTargetPx": 7.5,
+                    "requestedTargetMet": false,
+                    "hardFloorPx": 6,
+                    "hardFloorMet": true,
+                    "minimumOwner": {
+                      "kind": "edge",
+                      "id": "worker-to-broker-1",
+                      "from": "worker",
+                      "to": "broker"
+                    },
+                    "minimumSourceTextPx": 9.5,
+                    "minimumProjectedTextPx": 7.499999999999999,
+                    "semanticTextCount": 12
+                  },
+                  "issues": []
+                }
+              }
+            }
+          ]
+        },
+        "diagnostics": [],
+        "provenance": "current",
+        "deliveryReceiptId": "538e6449-c33a-4ace-a0a2-32a479fca76c"
+      }
+    }
+  },
+  "browserCheck": {
+    "requested": false,
+    "ran": false
+  },
+  "diagnostics": [],
+  "evidence": {
+    "receipt": "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.finalize.json",
+    "summaryReceipt": "E:\\avatar-agent\\health-watch-tower\\.archify\\explainer-generic-source-migration-20261130-220421\\watch-tower-source-migration.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "finishedAt": "2026-11-30T13:06:00.896Z",
+  "durationMs": 7265,
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.1",
+    "availableVersion": "3.3.2",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.2",
+    "severity": "normal",
+    "summary": "Includes archify-pr in default installs, adds offline in-page update notices with Agent prompts, speeds slow update checks, and polishes PR diagrams.",
+    "checkedAt": "2026-11-30T10:08:48.712Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.1 → 3.3.2. A previous check at 2026-11-30T10:08:48.712Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.2. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:932d915f83fdbf44796cc6b20b085455a763491306e1b8dee92047e11dddc0ea"
+  }
+}

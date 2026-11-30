@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use deadpool_postgres::Pool;
 use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
@@ -52,7 +53,6 @@ pub struct Authenticator {
     control_token: String,
     allow_dev_bearers: bool,
     allow_private_service_bearers: bool,
-    require_openhuman_identity: bool,
     oidc: Option<OidcConfig>,
     openfga: Option<OpenFgaConfig>,
     http: reqwest::Client,
@@ -60,6 +60,17 @@ pub struct Authenticator {
 }
 
 impl Authenticator {
+    #[cfg(test)]
+    pub(crate) fn with_test_openfga(mut self, api_url: String) -> Self {
+        self.openfga = Some(OpenFgaConfig {
+            api_url,
+            store_id: "fixture".into(),
+            model_id: "fixture".into(),
+            token: None,
+        });
+        self
+    }
+
     pub fn from_env(read_token: String, control_token: String, loopback: bool) -> Result<Self> {
         let issuer = optional_env("WATCH_TOWER_OIDC_ISSUER");
         let audience = optional_env("WATCH_TOWER_OIDC_AUDIENCE");
@@ -110,9 +121,6 @@ impl Authenticator {
         let allow_private_service_bearers = env::var("WATCH_TOWER_ALLOW_PRIVATE_SERVICE_BEARERS")
             .map(|value| value == "1")
             .unwrap_or(false);
-        let require_openhuman_identity = env::var("WATCH_TOWER_REQUIRE_OPENHUMAN_IDENTITY")
-            .map(|value| value == "1")
-            .unwrap_or(false);
         ensure!(
             allow_dev_bearers || oidc.is_some() || allow_private_service_bearers,
             "configure OIDC or explicitly enable a restricted service bearer mode"
@@ -149,7 +157,6 @@ impl Authenticator {
             control_token,
             allow_dev_bearers,
             allow_private_service_bearers,
-            require_openhuman_identity,
             oidc,
             openfga,
             http: reqwest::Client::builder()
@@ -157,28 +164,6 @@ impl Authenticator {
                 .build()?,
             jwks: Arc::new(RwLock::new(None)),
         })
-    }
-
-    pub fn is_external(&self, principal: &Principal) -> bool {
-        principal.identity.is_some()
-    }
-
-    pub fn permits_openhuman_user_assertion(&self, principal: &Principal, peer_ip: IpAddr) -> bool {
-        let private_peer = match peer_ip {
-            IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-        };
-        principal.identity.is_none()
-            && matches!(
-                principal.actor_id.as_str(),
-                "service:read" | "service:control"
-            )
-            && private_peer
-            && (self.allow_dev_bearers || self.allow_private_service_bearers)
-    }
-
-    pub fn requires_openhuman_identity(&self) -> bool {
-        self.require_openhuman_identity
     }
 
     pub fn protected_resource_metadata(&self) -> Option<Value> {
@@ -199,14 +184,20 @@ impl Authenticator {
         ))
     }
 
-    pub async fn has_relationship(
+    pub async fn has_resource_relationship(
         &self,
         principal: &Principal,
         subject_id: &str,
+        domain: &str,
         action: &str,
     ) -> Result<bool> {
+        self.check_resource(principal, &domain_resource_object(domain, subject_id), action)
+            .await
+    }
+
+    async fn check_resource(&self, principal: &Principal, object: &str, action: &str) -> Result<bool> {
         let Some(identity) = &principal.identity else {
-            return Ok(true);
+            return Ok(false);
         };
         let Some(config) = &self.openfga else {
             return Ok(false);
@@ -216,7 +207,6 @@ impl Authenticator {
             "unsupported authorization action"
         );
         let user = crate::store::fga_user_key(&identity.issuer, &identity.subject);
-        let object = format!("person:{subject_id}");
         let url = format!(
             "{}/stores/{}/check",
             config.api_url.trim_end_matches('/'),
@@ -238,20 +228,44 @@ impl Authenticator {
         Ok(result["allowed"].as_bool().unwrap_or(false))
     }
 
-    pub async fn users_for_role(
+    pub async fn users_for_domain_role(
         &self,
+        pool: &Pool,
+        domain: &str,
         role: &str,
         subject_id: &str,
-        identity_users: &std::collections::HashMap<String, String>,
     ) -> Result<Vec<String>> {
         ensure!(
-            matches!(role, "caregiver" | "clinician" | "trainer" | "nutritionist"),
+            watch_tower_core::followups::valid_role(role),
             "unsupported follow-up role"
         );
-        let Some(config) = &self.openfga else {
+        ensure!(
+            !domain.is_empty() && domain.len() <= 64 && domain.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte,b'_'|b'-')),
+            "invalid follow-up domain"
+        );
+        if self.openfga.is_none() { return Ok(Vec::new()); }
+        let db = pool.get().await?;
+        let role_policy = db.query_opt(
+            "SELECT recipient_binding_types FROM watch_tower.followup_role WHERE (domain_id,role)=($1,$2)",
+            &[&domain, &role],
+        ).await?;
+        let Some(role_policy) = role_policy else { return Ok(Vec::new()); };
+        let binding_types: Vec<String> = role_policy.get(0);
+        let identity_users = crate::store::subject_linked_accounts(&**db, subject_id, &binding_types).await?;
+        drop(db);
+        if identity_users.is_empty() {
             return Ok(Vec::new());
-        };
-        let object = format!("person:{subject_id}");
+        }
+        self.users_for_object_role(
+            &review_role_object(domain, subject_id, role), "assignee", &identity_users,
+        ).await
+    }
+
+    async fn users_for_object_role(
+        &self, object: &str, role: &str,
+        identity_users: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<String>> {
+        let Some(config) = &self.openfga else { return Ok(Vec::new()); };
         let url = format!(
             "{}/stores/{}/read",
             config.api_url.trim_end_matches('/'),
@@ -280,12 +294,15 @@ impl Authenticator {
                 .await?;
             for tuple in response["tuples"].as_array().into_iter().flatten() {
                 if let Some(user) = tuple.pointer("/key/user").and_then(Value::as_str) {
-                    if let Some(openhuman_user_id) = identity_users.get(user) {
-                        users.insert(openhuman_user_id.clone());
+                    if let Some(external_id) = identity_users.get(user) {
+                        users.insert(external_id.clone());
                     }
                 }
             }
-            continuation = response["continuation_token"].as_str().map(str::to_owned);
+            continuation = response["continuation_token"]
+                .as_str()
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned);
             if continuation.is_none() {
                 break;
             }
@@ -302,7 +319,7 @@ impl Authenticator {
             if bool::from(self.read_token.as_bytes().ct_eq(bearer.as_bytes())) {
                 return Ok(Some(Principal {
                     actor_id: "service:read".into(),
-                    client_id: "openhuman-local".into(),
+                    client_id: "watch-tower-service".into(),
                     can_write: false,
                     identity: None,
                     scopes: Vec::new(),
@@ -312,7 +329,7 @@ impl Authenticator {
             if bool::from(self.control_token.as_bytes().ct_eq(bearer.as_bytes())) {
                 return Ok(Some(Principal {
                     actor_id: "service:control".into(),
-                    client_id: "openhuman-local".into(),
+                    client_id: "watch-tower-service".into(),
                     can_write: true,
                     identity: None,
                     scopes: Vec::new(),
@@ -462,9 +479,24 @@ fn token_scopes(claims: &Value) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn domain_resource_object(domain: &str, subject_id: &str) -> String {
+    format!("domain_resource:{domain}.{}", URL_SAFE_NO_PAD.encode(subject_id))
+}
+
+pub(crate) fn review_role_object(domain: &str, subject: &str, role: &str) -> String {
+    format!("review_role:{domain}.{role}.{}", URL_SAFE_NO_PAD.encode(subject))
+}
+
+pub(crate) fn object_belongs_to_subject(object: &str, subject: &str) -> bool {
+    object.strip_prefix("domain_resource:")
+        .or_else(|| object.strip_prefix("review_role:"))
+        .and_then(|key| key.rsplit_once('.'))
+        .is_some_and(|(_,encoded)| encoded==URL_SAFE_NO_PAD.encode(subject))
+}
+
 #[cfg(test)]
 #[path = "auth_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 fn optional_env(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.trim().is_empty())

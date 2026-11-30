@@ -11,7 +11,7 @@ These fictional scenarios show how an AI agent can answer questions and what it 
 | [Log water intake](water-intake.md) | Record how much water you drank and total today's entries. |
 | [Confirm medication intake](medication-confirmation.md) | View scheduled medication and record your response. |
 | [Review wearable activity](wearable-activity.md) | Review step counts and workout sessions from connected devices. |
-| [Update personal health state and follow up](health-state-follow-up.md) | See how a new record updates HSM and leads to a check-in or review. |
+| [Update personal health state and follow up](health-state-follow-up.md) | See how a new record updates connector and leads to a check-in or review. |
 | [Check in after a fall event](fall-event-follow-up.md) | Target scenario for checking on a user after a connected device reports a suspected fall. |
 | [Check in using multiple signals](combined-signal-check-in.md) | Target scenario for using sleep and workout records together to prompt a check-in about the next plan. |
 | [AI access and consent revocation](ai-access-and-consent.md) | See how read and write permissions affect the outcome of requests. |

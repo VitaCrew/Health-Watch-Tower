@@ -1,0 +1,32 @@
+{
+  "notice": [
+    {
+      "at": ["streams", "$stream_key"],
+      "when_cel": "true",
+      "to_state_cel": "data.notice"
+    }
+  ],
+  "record": [
+    {
+      "at": ["records", "$record_ref"],
+      "when_cel": "data.revision > (state == null ? 0 : state.revision)",
+      "to_state_cel": "{'revision': data.revision, 'deleted': data.deleted, 'kind': data.kind, 'fact': data.fact, 'occurred_at': data.occurred_at, 'source_ref': data.record_ref, 'event_id': data.event_id, 'sequence': data.sequence}"
+    }
+  ],
+  "source_supersession": [
+    {
+      "at": ["source_facts", "$collection", "$supersedes", "value"],
+      "merge": true,
+      "reads": {"current": ["source_facts", "$collection", "$key"]},
+      "when_cel": "state != null && (data.revision == null || data.revision > (input.current == null || input.current.revision == null ? 0 : input.current.revision))",
+      "to_state_cel": "{'superseded_by': data.key, 'superseded_at_sequence': data.sequence}"
+    }
+  ],
+  "source": [
+    {
+      "at": ["source_facts", "$collection", "$key"],
+      "when_cel": "data.revision == null || data.revision > (state == null || state.revision == null ? 0 : state.revision)",
+      "to_state_cel": "{'revision': data.revision, 'value': data.value}"
+    }
+  ]
+}
