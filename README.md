@@ -16,7 +16,6 @@
   <a href="#quick-start"><strong>Quick Start</strong></a> ·
   <a href="#connect-an-ai-agent"><strong>Connect an AI Agent</strong></a> ·
   <a href="gitbook/data-catalog.md"><strong>Data Catalog</strong></a> ·
-  <a href="#examples"><strong>Examples</strong></a> ·
   <a href="https://vitacrew.github.io/Super-Tower/#overview"><strong>Super Tower Docs</strong></a>
 </p>
 
