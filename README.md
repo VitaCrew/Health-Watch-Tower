@@ -2,12 +2,12 @@
   <img src="docs/assets/health-watch-tower-logo.png" width="120" height="120" alt="">
 </p>
 
-<h1 align="center">Health Watch Tower</h1>
+<h1 align="center">Watch Tower</h1>
 
 <p align="center"><strong>An All-in-One Platform for Personal Healthcare</strong></p>
 
 <p align="center">
-  Run your own Health Watch Tower MCP server and connect the AI assistant you already use. View health records, check your plans, and log your progress in that same conversation.
+  Run your own Watch Tower MCP server and connect the AI assistant you already use. View health records, check your plans, and log your progress in that same conversation.
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 
 ## Overview
 
-Health Watch Tower brings together personal health data, clinical records, and external data so AI can use them to help with everyday health management.
+Watch Tower brings together personal health data, clinical records, and external data so AI can use them to help with everyday health management.
 
 **Example** · Check your sleep and today's plan, then log your water intake in the same conversation.
 
@@ -28,7 +28,7 @@ Health Watch Tower brings together personal health data, clinical records, and e
 >
 > **AI**　Your tracker recorded 7 hours of sleep last night, and you have a workout planned today. I logged 500 mL of water, bringing your total to 1 L of your 2 L goal.
 
-![How Health Watch Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
+![How Watch Tower uses health data, from reading a workout plan and logging completed sets to comparing results and following up or requesting a review](docs/assets/health-watch-tower-overview-en.png)
 
 ## Quick Start
 
@@ -41,7 +41,7 @@ docker compose --env-file target/avatar-docker.env -f docker-compose.avatar-mvp.
 curl.exe -f http://127.0.0.1:17842/healthz
 ```
 
-The Health Watch Tower API is ready when `/healthz` returns HTTP 200.
+The Watch Tower API is ready when `/healthz` returns HTTP 200.
 
 ### Connect an AI Agent
 
