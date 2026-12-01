@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage_failure::MAX_RULE_ATTEMPTS;
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
@@ -204,7 +205,7 @@ async fn record_rule_queue_retries_transient_failures_and_safely_skips_terminal_
     }
     let queue_sql = "SELECT revision,attempts FROM watch_tower.record_rule_queue
                      WHERE (subject_id,domain_id,record_id)=($1,$2,$3) ORDER BY revision";
-    for attempt in 1..=MAX_RECORD_RULE_ATTEMPTS {
+    for attempt in 1..=MAX_RULE_ATTEMPTS {
         db.execute(
             "UPDATE watch_tower.record_rule_queue SET next_attempt_at=now()
              WHERE (subject_id,domain_id,record_id,revision)=($1,$2,$3,2)",
@@ -213,7 +214,7 @@ async fn record_rule_queue_retries_transient_failures_and_safely_skips_terminal_
         process_record_queue(&pool).await?;
         let pending: Vec<(i64,i32)> = db.query(queue_sql,&[&subject,&domain,&other]).await?
             .iter().map(|row| (row.get(0),row.get(1))).collect();
-        if attempt < MAX_RECORD_RULE_ATTEMPTS {
+        if attempt < MAX_RULE_ATTEMPTS {
             assert_eq!(pending,[(2,attempt),(3,0)]);
         } else {
             assert!(pending.is_empty());
@@ -224,9 +225,10 @@ async fn record_rule_queue_retries_transient_failures_and_safely_skips_terminal_
         .find(|row| row["record_id"]==other && row["record_revision"]==2)
         .context("retry exhaustion alert")?;
     assert_eq!(exhausted["stage"],"state_application");
-    assert_eq!(exhausted["last_error_code"],"rule_retry_exhausted");
+    assert_eq!(exhausted["failure_reason"],"rule_retry_exhausted");
+    assert_eq!(exhausted["last_error_code"],"40001");
     assert_eq!(exhausted["sqlstate"],"40001");
-    assert_eq!(exhausted["attempts"],MAX_RECORD_RULE_ATTEMPTS);
+    assert_eq!(exhausted["attempts"],MAX_RULE_ATTEMPTS);
     for machine in ["a-safe","z-limited"] {
         assert_eq!(get_state(&pool,subject,&read(machine,"other")).await?["state"]["pages"],6);
     }

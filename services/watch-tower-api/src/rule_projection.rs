@@ -3,7 +3,7 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tokio_postgres::Transaction;
 
-use crate::storage_failure::{postgres_error, retryable};
+use crate::storage_failure::{postgres_error, retryable, rule_failure_reason};
 
 /// Deliver committed decisions after their registered consumer becomes ready.
 pub async fn project_pending(pool: &Pool) -> Result<()> {
@@ -19,7 +19,7 @@ pub async fn project_pending(pool: &Pool) -> Result<()> {
             return Ok(());
         }
         let Some(candidate) = tx.query_opt(
-            "SELECT d.decision_id,d.subject_id,d.domain_id,d.record_id,c.id
+            "SELECT d.decision_id,d.subject_id,d.domain_id,d.record_id,c.id,coalesce(work.attempts,0)
              FROM watch_tower.rule_decision_result d
              JOIN watch_tower.rule_release r ON (r.domain_id,r.rule_id,r.version)=
                     (d.domain_id,d.rule_id,d.rule_version)
@@ -62,7 +62,7 @@ pub async fn project_pending(pool: &Pool) -> Result<()> {
                        (decision_id,consumer_id,consumer_reference)
                      VALUES ($1,$2,$3) ON CONFLICT(decision_id,consumer_id) DO UPDATE
                        SET status='delivered',consumer_reference=excluded.consumer_reference,
-                           attempts=work.attempts+1,last_error_code=NULL,failed_at=NULL",
+                           attempts=work.attempts+1,last_error_code=NULL,failure_reason=NULL,failed_at=NULL",
                     &[&id, &consumer, &reference],
                 )
                 .await?;
@@ -75,7 +75,7 @@ pub async fn project_pending(pool: &Pool) -> Result<()> {
                      SELECT decision_id,$2,'waiting',0 FROM watch_tower.rule_decision_result
                      WHERE decision_id=$1 AND status<>'redacted'
                      ON CONFLICT(decision_id,consumer_id) DO UPDATE SET
-                       status='waiting',available_at=now(),last_error_code=NULL,failed_at=NULL",
+                       status='waiting',available_at=now(),last_error_code=NULL,failure_reason=NULL,failed_at=NULL",
                     &[&id, &consumer],
                 )
                 .await?;
@@ -83,6 +83,8 @@ pub async fn project_pending(pool: &Pool) -> Result<()> {
             Err(error) => {
                 savepoint.rollback().await?;
                 let retry = retryable(&error);
+                let attempts = candidate.get::<_, i32>(5) + 1;
+                let reason = rule_failure_reason(attempts, retry, "delivery_failed");
                 let code = postgres_error(&error)
                     .and_then(|error| error.code())
                     .map(|state| state.code())
@@ -93,17 +95,16 @@ pub async fn project_pending(pool: &Pool) -> Result<()> {
                     });
                 tx.execute(
                     "INSERT INTO watch_tower.rule_result_delivery AS work
-                       (decision_id,consumer_id,status,attempts,available_at,last_error_code,failed_at)
-                     SELECT decision_id,$2,CASE WHEN $4 THEN 'retry' ELSE 'failed' END,
-                       1,now()+interval '4 seconds',$3,CASE WHEN NOT $4 THEN clock_timestamp() END FROM watch_tower.rule_decision_result
+                       (decision_id,consumer_id,status,attempts,available_at,last_error_code,failure_reason,failed_at)
+                     SELECT decision_id,$2,CASE WHEN $4::text IS NULL THEN 'retry' ELSE 'failed' END,
+                       $5,now()+interval '2 seconds'*power(2,$5::integer),$3,$4,
+                       CASE WHEN $4 IS NOT NULL THEN clock_timestamp() END FROM watch_tower.rule_decision_result
                      WHERE decision_id=$1 AND status<>'redacted'
                      ON CONFLICT(decision_id,consumer_id) DO UPDATE SET
-                       status=CASE WHEN $4 AND work.attempts<7 THEN 'retry' ELSE 'failed' END,
-                       attempts=work.attempts+1,
-                       available_at=now()+interval '2 seconds'*power(2,least(work.attempts+1,8)),
-                       last_error_code=excluded.last_error_code,
-                       failed_at=CASE WHEN $4 AND work.attempts<7 THEN NULL ELSE clock_timestamp() END",
-                    &[&id, &consumer, &code, &retry],
+                       status=excluded.status,attempts=excluded.attempts,available_at=excluded.available_at,
+                       last_error_code=excluded.last_error_code,failure_reason=excluded.failure_reason,
+                       failed_at=excluded.failed_at",
+                    &[&id, &consumer, &code, &reason, &attempts],
                 )
                 .await?;
             }

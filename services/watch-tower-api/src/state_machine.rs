@@ -614,8 +614,6 @@ async fn enqueue_followup(
     Ok(())
 }
 
-const MAX_RECORD_RULE_ATTEMPTS: i32 = 8;
-
 pub async fn process_record_queue(pool: &Pool) -> Result<()> {
     for _ in 0..32 {
         let mut db = pool.get().await?;
@@ -670,7 +668,16 @@ pub async fn process_record_queue(pool: &Pool) -> Result<()> {
                     .and_then(tokio_postgres::Error::code)
                     .map(|code| code.code());
                 let retryable = crate::storage_failure::retryable(&error);
-                if retryable && attempts < MAX_RECORD_RULE_ATTEMPTS - 1 {
+                let failure = if watch_tower_core::state_machine::is_evaluation_limit(&error) {
+                    "rule_evaluation_limit"
+                } else if error.downcast_ref::<serde_json::Error>().is_some() {
+                    "invalid_rule_definition"
+                } else if crate::storage_failure::postgres_error(&error).is_some() {
+                    "database_rejected"
+                } else {
+                    "rule_processing_failed"
+                };
+                let Some(reason) = crate::storage_failure::rule_failure_reason(attempts + 1, retryable, failure) else {
                     eprintln!("record rule evaluation deferred: sqlstate={database_code:?}");
                     tx.execute(
                         "UPDATE watch_tower.record_rule_queue SET attempts=attempts+1,
@@ -681,25 +688,15 @@ pub async fn process_record_queue(pool: &Pool) -> Result<()> {
                     .await?;
                     tx.commit().await?;
                     continue;
-                }
-                let reason = if retryable {
-                    "rule_retry_exhausted"
-                } else if watch_tower_core::state_machine::is_evaluation_limit(&error) {
-                    "rule_evaluation_limit"
-                } else if error.downcast_ref::<serde_json::Error>().is_some() {
-                    "invalid_rule_definition"
-                } else if crate::storage_failure::postgres_error(&error).is_some() {
-                    "database_rejected"
-                } else {
-                    "rule_processing_failed"
                 };
                 eprintln!(
                     "record rule evaluation terminated: reason={reason} sqlstate={database_code:?}"
                 );
+                let last_error = database_code.unwrap_or(if retryable { "storage_unavailable" } else { failure });
                 tx.execute(
                     "INSERT INTO watch_tower.record_rule_failure
-                        (subject_id,domain_id,record_id,revision,reason_code,sqlstate,attempts)
-                     SELECT subject_id,domain_id,record_id,revision,$5,$6,attempts::bigint+1
+                        (subject_id,domain_id,record_id,revision,reason_code,sqlstate,last_error_code,attempts)
+                     SELECT subject_id,domain_id,record_id,revision,$5,$6,$7,attempts::bigint+1
                      FROM watch_tower.record_rule_queue
                      WHERE (subject_id,domain_id,record_id,revision)=($1,$2,$3,$4)
                      ON CONFLICT DO NOTHING",
@@ -710,6 +707,7 @@ pub async fn process_record_queue(pool: &Pool) -> Result<()> {
                         &revision,
                         &reason,
                         &database_code,
+                        &last_error,
                     ],
                 )
                 .await?;

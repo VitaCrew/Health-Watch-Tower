@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 use watch_tower_core::state_machine::{expression_context, state_json, Expression};
 
+use crate::storage_failure::{rule_failure_reason, MAX_RULE_ATTEMPTS, RULE_RETRY_EXHAUSTED};
+
 const MAX_RULE_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RULE_RESULT_BYTES: usize = 64 * 1024;
 const ENGINE_VERSION: &str = "cel-0.16.1";
@@ -387,8 +389,6 @@ pub fn start_worker(policy_pool: Pool) {
     }
 }
 
-const MAX_EVALUATION_ATTEMPTS: i32 = 8;
-
 async fn claim(pool: &Pool) -> Result<Option<Work>> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
@@ -399,9 +399,10 @@ async fn claim(pool: &Pool) -> Result<Option<Work>> {
             ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED
          )
          UPDATE watch_tower.rule_evaluation_queue q
-         SET status='failed',lease_until=NULL,completed_at=clock_timestamp(),last_error_code='rule_retry_exhausted'
+         SET status='failed',lease_until=NULL,completed_at=clock_timestamp(),failure_reason=$2,
+             last_error_code=coalesce(q.last_error_code,'lease_expired')
          FROM exhausted e WHERE q.id=e.id",
-        &[&MAX_EVALUATION_ATTEMPTS],
+        &[&MAX_RULE_ATTEMPTS,&RULE_RETRY_EXHAUSTED],
     ).await?;
     let row=tx.query_opt(
         "WITH candidate AS (
@@ -413,7 +414,7 @@ async fn claim(pool: &Pool) -> Result<Option<Work>> {
          UPDATE watch_tower.rule_evaluation_queue q SET status='claimed',lease_until=now()+interval '1 minute',
             attempts=attempts+1 FROM candidate c WHERE q.id=c.id
          RETURNING q.id,q.subject_id,q.record_id,q.record_revision,q.rule_id,q.rule_version,q.domain_id,q.attempts",
-        &[&MAX_EVALUATION_ATTEMPTS],
+        &[&MAX_RULE_ATTEMPTS],
     ).await?;
     tx.commit().await?;
     Ok(row.map(|r| Work {
@@ -436,7 +437,9 @@ async fn process(policy_pool: &Pool, work: Work) -> Result<()> {
         } else {
             "worker_failed"
         };
-        fail_attempt(policy_pool, &work, code, retry).await?;
+        let last_error = crate::storage_failure::postgres_error(&error)
+            .and_then(tokio_postgres::Error::code).map_or(code, |state| state.code());
+        finish_failed_attempt(policy_pool, &work, last_error, rule_failure_reason(work.attempt,retry,code)).await?;
     }
     Ok(())
 }
@@ -599,7 +602,7 @@ async fn evaluate_work(policy_pool: &Pool, work: &Work) -> Result<()> {
           &model_sha256,&ENGINE_VERSION,&input_sha256,&result,&work.domain_id],
     ).await?;
     ensure!(recorded==1,"decision identity conflicts with its stored result");
-    tx.execute("UPDATE watch_tower.rule_evaluation_queue SET status='completed',lease_until=NULL,completed_at=now(),last_error_code=NULL WHERE id=$1",&[&work.id]).await?;
+    tx.execute("UPDATE watch_tower.rule_evaluation_queue SET status='completed',lease_until=NULL,completed_at=now(),last_error_code=NULL,failure_reason=NULL WHERE id=$1",&[&work.id]).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -628,19 +631,23 @@ async fn supersede_rule_followups(
     Ok(())
 }
 
-async fn fail_attempt(pool: &Pool, work: &Work, code: &str, retry: bool) -> Result<()> {
+async fn fail_attempt(pool: &Pool, work: &Work, code: &'static str, retry: bool) -> Result<()> {
+    finish_failed_attempt(pool,work,code,rule_failure_reason(work.attempt,retry,code)).await
+}
+
+async fn finish_failed_attempt(pool: &Pool, work: &Work, code: &str, reason: Option<&str>) -> Result<()> {
     pool.get()
         .await?
         .execute(
             "UPDATE watch_tower.rule_evaluation_queue
-                SET status=CASE WHEN $4 AND attempts<$5 THEN 'pending' ELSE 'failed' END,
+                SET status=CASE WHEN $4::text IS NULL THEN 'pending' ELSE 'failed' END,
                     lease_until=NULL,
-                    available_at=CASE WHEN $4 AND attempts<$5
+                    available_at=CASE WHEN $4 IS NULL
                       THEN now()+interval '2 seconds'*power(2,attempts) ELSE available_at END,
-                    completed_at=CASE WHEN $4 AND attempts<$5 THEN NULL ELSE clock_timestamp() END,
-                    last_error_code=$3
+                    completed_at=CASE WHEN $4 IS NULL THEN NULL ELSE clock_timestamp() END,
+                    last_error_code=$3,failure_reason=$4
               WHERE id=$1 AND attempts=$2 AND status='claimed'",
-            &[&work.id, &work.attempt, &code, &retry, &MAX_EVALUATION_ATTEMPTS],
+            &[&work.id, &work.attempt, &code, &reason],
         )
         .await?;
     Ok(())
@@ -716,7 +723,7 @@ mod tests {
         assert_eq!(states, vec![
             ("bad-followup".into(),"failed".into(),1,"invalid_followup".into(),true),
             ("bad-result".into(),"failed".into(),1,"evaluation_failed".into(),true),
-            ("good-result".into(),"pending".into(),1,"storage_failed".into(),false),
+            ("good-result".into(),"pending".into(),1,"40001".into(),false),
         ]);
         assert!(claim(&pool).await?.is_none());
 
@@ -734,17 +741,31 @@ mod tests {
         assert!(claim(&pool).await?.is_none());
         db.execute("UPDATE watch_tower.rule_evaluation_queue SET status='claimed',
             attempts=$1,lease_until=now()-interval '1 second',completed_at=NULL
-            WHERE rule_id='good-result'", &[&MAX_EVALUATION_ATTEMPTS]).await?;
+            WHERE rule_id='good-result'", &[&MAX_RULE_ATTEMPTS]).await?;
         assert!(claim(&pool).await?.is_none());
-        let terminal = db.query_one("SELECT status,attempts,last_error_code,completed_at IS NOT NULL
+        let terminal = db.query_one("SELECT status,attempts,last_error_code,completed_at IS NOT NULL,failure_reason
             FROM watch_tower.rule_evaluation_queue WHERE rule_id='good-result'", &[]).await?;
         assert_eq!(terminal.get::<_,&str>(0),"failed");
-        assert_eq!(terminal.get::<_,i32>(1),MAX_EVALUATION_ATTEMPTS);
-        assert_eq!(terminal.get::<_,&str>(2),"rule_retry_exhausted");
+        assert_eq!(terminal.get::<_,i32>(1),MAX_RULE_ATTEMPTS);
+        assert_eq!(terminal.get::<_,&str>(2),"lease_expired");
         assert!(terminal.get::<_,bool>(3));
+        assert_eq!(terminal.get::<_,&str>(4),"rule_retry_exhausted");
+
+        db.batch_execute("CREATE OR REPLACE FUNCTION public.fail_first_decision() RETURNS trigger
+            LANGUAGE plpgsql AS $$ BEGIN RAISE serialization_failure; END $$;
+            UPDATE watch_tower.rule_evaluation_queue SET status='pending',attempts=0,
+                completed_at=NULL,last_error_code=NULL,failure_reason=NULL WHERE rule_id='good-result';").await?;
+        for attempt in 1..=MAX_RULE_ATTEMPTS {
+            db.execute("UPDATE watch_tower.rule_evaluation_queue SET available_at=now() WHERE status='pending'", &[]).await?;
+            let work = claim(&pool).await?.context("retryable evaluation")?;
+            assert_eq!(work.attempt,attempt);
+            process(&pool,work).await?;
+        }
+        assert!(claim(&pool).await?.is_none());
         let alerts=crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
         assert!(alerts["processing_alerts"].as_array().context("processing alerts")?.iter().any(|row|
-            row["rule_id"]=="good-result" && row["last_error_code"]=="rule_retry_exhausted"));
+            row["rule_id"]=="good-result" && row["attempts"]==MAX_RULE_ATTEMPTS
+                && row["failure_reason"]=="rule_retry_exhausted" && row["last_error_code"]=="40001"));
         Ok(())
     }
 
@@ -999,18 +1020,34 @@ mod tests {
             let db = &db;
             async move {
                 let record_id = format!("feed:{id}");
+                let record_type = if id == "reset" { "source-reset-note" } else { "source-note" };
                 db.query_one(
-                    "SELECT id FROM watch_tower.create_record($1,'health','source-note',$2,$2,now(),
+                    "SELECT id FROM watch_tower.create_record($1,'health',$4,$2,$2,now(),
                         $3,NULL,NULL,'manual','fixture')",
-                    &[&subject,&record_id,&json!({"source":source,"id":id})],
+                    &[&subject,&record_id,&json!({"source":source,"id":id}),&record_type],
                 ).await?;
                 Ok::<_, anyhow::Error>(())
             }
         };
-        for (source,id) in [("feed-a","prefix"),("feed-b","existing"),("feed-a","derived")] {
+        crate::ingest::register_record_type(&pool,&json!({
+            "domain_id":"health","kind":"source-reset-note","unit":"entry","retention_seconds":86400,
+            "schema":{"type":"object"}
+        })).await?;
+        crate::state_machine::register(&pool,&principal,subject,None,&json!({
+            "domain_id":"health","machine_id":"source-reset","initial_state":{"seen":[]},"transitions":[
+                {"kind":"source-reset-note","input_kind":"record","when_cel":"true",
+                 "to_state":{"seen":["reset"]}},
+                {"kind":"source-note","input_kind":"record","when_cel":"true",
+                 "to_state_cel":"{'seen': state.seen + [data.id]}"}
+            ]
+        })).await?;
+        for (source,id) in [("feed-a","prefix"),("feed-b","existing"),("feed-a","derived"),
+                            ("feed-a","reset"),("feed-a","after-reset")] {
             insert_note(source,id).await?;
-            let eligible = claim(&pool).await?.context("missing permitted source evaluation")?;
-            process(&pool,eligible).await?;
+            if id != "reset" {
+                let eligible = claim(&pool).await?.context("missing permitted source evaluation")?;
+                process(&pool,eligible).await?;
+            }
             crate::state_machine::process_record_queue(&pool).await?;
         }
         let machine_state = |machine: &'static str| {
@@ -1021,7 +1058,8 @@ mod tests {
                 ).await?["state"]["seen"].clone())
             }
         };
-        assert_eq!(machine_state("source-consent").await?,json!(["prefix","existing","derived"]));
+        assert_eq!(machine_state("source-consent").await?,json!(["prefix","existing","derived","after-reset"]));
+        assert_eq!(machine_state("source-reset").await?,json!(["reset","after-reset"]));
         let (existing,pending,permitted) = ("feed:existing","feed:pending","feed:permitted");
         let direct_followup = |record_id| json!({
             "domain_id":"health","idempotency_key":"source-direct","record_id":record_id,
@@ -1041,7 +1079,8 @@ mod tests {
             &[&subject],
         ).await?;
         assert_eq!(machine_state("source-consent").await?,json!(["prefix"]));
-        assert_eq!(machine_state("source-independent").await?,json!(["prefix","derived"]));
+        assert_eq!(machine_state("source-independent").await?,json!(["prefix","derived","after-reset"]));
+        assert_eq!(machine_state("source-reset").await?,json!(["reset","after-reset"]));
         assert!(crate::store::submit_record_followup(
             &pool,subject,"source-client","source-rule-write",&direct_followup(pending),
         ).await.is_err());
@@ -1050,7 +1089,8 @@ mod tests {
         }
         crate::state_machine::process_record_queue(&pool).await?;
         assert_eq!(machine_state("source-consent").await?,json!(["prefix","permitted"]));
-        assert_eq!(machine_state("source-independent").await?,json!(["prefix","derived","permitted"]));
+        assert_eq!(machine_state("source-independent").await?,json!(["prefix","derived","after-reset","permitted"]));
+        assert_eq!(machine_state("source-reset").await?,json!(["reset","after-reset","permitted"]));
         let state = db.query_one(
             "SELECT
                 (SELECT status FROM watch_tower.rule_evaluation_queue WHERE record_id=$1),
@@ -1085,7 +1125,7 @@ mod tests {
              WHERE (subject_id,domain_id,machine_id)=($1,'health','source-consent')
                AND source_invalidated_at IS NOT NULL",
             &[&subject],
-        ).await?.get::<_, i64>(0),2);
+        ).await?.get::<_, i64>(0),3);
         assert!(replay(&url,&serde_json::to_vec(&json!({
             "domain_id":"health","subject_id":subject,"rule_id":"source-check",
             "record_id":existing,"revision":1,"version":"1"

@@ -528,6 +528,26 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         &[&i64::try_from(sequence)?,&subject],
     ).await?.get::<_,bool>(0));
 
+    assert!(db.query_one("SELECT count(*)=2 AND bool_and(NOT persisted AND storage_failed_at IS NOT NULL)
+        FROM watch_tower.ingest_event_key WHERE subject_id=$1 AND event_key IN ('exhausted','permanent')",
+        &[&subject]).await?.get::<_,bool>(0));
+    db.batch_execute("DROP TRIGGER reject_test_event ON watch_tower.ingest_event").await?;
+    assert_eq!(http_event("exhausted",json!(41)).send().await?.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(http_event("exhausted",json!(42)).send().await?.status(),StatusCode::ACCEPTED);
+    write_mcp_event(&pool,&subject,&mcp_event("permanent",json!(11))).await?;
+    let retried_sequence = stream.info().await?.state.last_sequence;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while consumer.info().await?.ack_floor.stream_sequence < retried_sequence {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok::<(),anyhow::Error>(())
+    }).await??;
+    assert!(db.query_one("SELECT count(*)=2 AND bool_and(k.persisted AND k.storage_failed_at IS NULL)
+        FROM watch_tower.ingest_event_key k JOIN watch_tower.ingest_event e
+          USING(subject_id,domain_id,kind,source_id,event_key,occurred_at)
+        WHERE k.subject_id=$1 AND k.event_key IN ('exhausted','permanent')",
+        &[&subject]).await?.get::<_,bool>(0));
+
     let mut gate = pool.get().await?;
     let hold = gate.transaction().await?;
     crate::timetable::goal_followups::lock_domain(&hold,&subject,&subject).await?;

@@ -25,6 +25,8 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
             .context("installing shared series access and retention policy")?;
         tx.batch_execute(include_str!("../migrations/plan-actual-policy.sql"))
             .await.context("installing shared plan actual validation")?;
+        tx.batch_execute(include_str!("../migrations/record-rule-failure.sql"))
+            .await.context("installing record rule failure tracking")?;
     } else {
         ensure!(layout.get::<_, bool>(1), "Watch Tower requires a current schema or an empty database");
         let current: bool = tx
@@ -37,8 +39,9 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
                     AND to_regclass('watch_tower.ingest_event_failure') IS NOT NULL
                     AND EXISTS (SELECT FROM pg_attribute
                         WHERE attrelid=to_regclass('watch_tower.ingest_event_key')
-                          AND attname='persisted' AND NOT attisdropped)
+                          AND attname='storage_failed_at' AND NOT attisdropped)
                     AND to_regprocedure('watch_tower.state_input_invalidations(text,text,text,text,text,boolean)') IS NOT NULL
+                    AND to_regprocedure('watch_tower.state_record_input_invalid_reason(text,text,text,text)') IS NOT NULL
                     AND EXISTS (SELECT FROM pg_attribute
                         WHERE attrelid=to_regclass('watch_tower.state_machine_transition')
                           AND attname='depends_on_previous_state' AND NOT attisdropped)
@@ -46,20 +49,19 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
                     AND to_regprocedure('watch_tower.lock_retained_series_parent(text,text,text)') IS NOT NULL
                     AND EXISTS (SELECT FROM pg_attribute
                         WHERE attrelid=to_regclass('watch_tower.rule_result_delivery')
-                          AND attname='status' AND NOT attisdropped)
+                          AND attname='failure_reason' AND NOT attisdropped)
+                    AND EXISTS (SELECT FROM pg_attribute
+                        WHERE attrelid=to_regclass('watch_tower.rule_evaluation_queue')
+                          AND attname='failure_reason' AND NOT attisdropped)
+                    AND EXISTS (SELECT FROM pg_attribute
+                        WHERE attrelid=to_regclass('watch_tower.record_rule_failure')
+                          AND attname='last_error_code' AND NOT attisdropped)
                     AND to_regprocedure('watch_tower.cancel_followup(bigint,text,bigint,boolean)') IS NOT NULL) IS TRUE",
                 &[],
             )
             .await?
             .get(0);
         ensure!(current, "Watch Tower requires a current schema or an empty database");
-    }
-    let has_record_rule_failure: bool = tx.query_one(
-        "SELECT to_regclass('watch_tower.record_rule_failure') IS NOT NULL", &[],
-    ).await?.get(0);
-    if !has_record_rule_failure {
-        tx.batch_execute(include_str!("../migrations/record-rule-failure.sql"))
-            .await.context("installing record rule failure tracking")?;
     }
     let has_connections: bool = tx
         .query_one("SELECT to_regclass('watch_tower.data_connection') IS NOT NULL", &[])

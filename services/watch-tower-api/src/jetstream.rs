@@ -312,12 +312,17 @@ async fn record_event_failure(
             return Ok(());
         }
     }
-    tx.execute(
+    let reported = tx.execute(
         "INSERT INTO watch_tower.ingest_event_failure
           (stream_sequence,published_at,subject_id,domain_id,kind,reason_code,sqlstate,attempts,advisory_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
         &[&sequence,&published,&subject,&domain,&kind,&reason,&sqlstate,&attempts,&advisory_id],
     ).await?;
+    if reported != 0 {
+        if let Some(event) = event {
+            admission::record_storage_failure(&*tx, event).await?;
+        }
+    }
     tx.commit().await?;
     eprintln!("Watch Tower event write terminated: stream_sequence={sequence} reason={reason} sqlstate={sqlstate:?}");
     Ok(())
@@ -345,11 +350,7 @@ pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
     }
     let linked_record_type = admission::validate_plan(&*tx, event).await.map_err(rejection)?;
     admission::reserve_receipt(&*tx,event,hash.as_ref()).await.map_err(rejection)?;
-    tx.execute(
-        "UPDATE watch_tower.ingest_event_key SET persisted=true
-         WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
-        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key],
-    ).await?;
+    admission::confirm_storage(&*tx, event).await?;
     let inserted=tx.execute(
         "INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,schema_version,source_id,event_key,occurred_at,payload)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
@@ -423,30 +424,7 @@ pub async fn purge_expired(pool: &Pool) -> Result<()> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
     tx.query_one("SELECT watch_tower.discard_state_inputs(NULL,NULL,NULL)", &[]).await?;
-    tx.execute(
-        "WITH expired AS (
-           SELECT e.tableoid,e.ctid FROM watch_tower.ingest_event e
-           JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
-           WHERE e.occurred_at<watch_tower.retention_cutoff(t.retention)
-           ORDER BY e.occurred_at LIMIT 5000 FOR UPDATE OF e SKIP LOCKED
-         ), removed AS (
-           DELETE FROM watch_tower.ingest_event e USING expired x
-           WHERE (e.tableoid,e.ctid)=(x.tableoid,x.ctid)
-           RETURNING e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at
-         )
-         DELETE FROM watch_tower.ingest_event_key k USING removed e
-         WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key,k.occurred_at)=
-               (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at)", &[],
-    ).await?;
-    tx.execute(
-        "WITH expired AS (
-             SELECT k.ctid FROM watch_tower.ingest_event_key k
-             JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
-             WHERE NOT k.persisted AND k.occurred_at<watch_tower.retention_cutoff(t.retention)
-             LIMIT 5000 FOR UPDATE OF k SKIP LOCKED
-         ) DELETE FROM watch_tower.ingest_event_key k USING expired e WHERE k.ctid=e.ctid",
-        &[],
-    ).await?;
+    admission::purge_expired_events(&tx).await?;
     tx.commit().await?;
     Ok(())
 }

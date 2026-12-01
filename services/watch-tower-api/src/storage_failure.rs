@@ -2,6 +2,23 @@ use std::io;
 
 use deadpool_postgres::PoolError;
 
+pub(crate) const MAX_RULE_ATTEMPTS: i32 = 8;
+pub(crate) const RULE_RETRY_EXHAUSTED: &str = "rule_retry_exhausted";
+
+pub(crate) fn rule_failure_reason(
+    completed_attempts: i32,
+    retryable: bool,
+    terminal_reason: &'static str,
+) -> Option<&'static str> {
+    if !retryable {
+        Some(terminal_reason)
+    } else if completed_attempts >= MAX_RULE_ATTEMPTS {
+        Some(RULE_RETRY_EXHAUSTED)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn postgres_error(error: &anyhow::Error) -> Option<&tokio_postgres::Error> {
     error
         .chain()

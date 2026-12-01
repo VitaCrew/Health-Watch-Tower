@@ -3,6 +3,8 @@ use chrono::Utc;
 use deadpool_postgres::Pool;
 use serde_json::json;
 
+use crate::storage_failure::MAX_RULE_ATTEMPTS;
+
 async fn subject(pool: &Pool, id: &str) -> Result<()> {
     pool.get()
         .await?
@@ -29,6 +31,9 @@ async fn failed_delivery_does_not_block_other_domains_and_only_transient_errors_
         CREATE FUNCTION public.review_bad_result(jsonb) RETURNS bigint LANGUAGE plpgsql AS $$
         BEGIN RAISE check_violation USING MESSAGE='permanent review fixture'; END; $$;
         CREATE SEQUENCE public.review_attempts;
+        CREATE SEQUENCE public.review_exhausted_attempts;
+        CREATE FUNCTION public.review_exhausted_result(jsonb) RETURNS bigint LANGUAGE plpgsql AS $$
+        BEGIN PERFORM nextval('public.review_exhausted_attempts'); RAISE serialization_failure; END; $$;
         CREATE FUNCTION public.review_retry_result(jsonb) RETURNS bigint LANGUAGE plpgsql AS $$
         DECLARE delivery_id bigint;
         BEGIN
@@ -44,7 +49,8 @@ async fn failed_delivery_does_not_block_other_domains_and_only_transient_errors_
         $$;
         INSERT INTO watch_tower.rule_result_consumer(id,handler)
         VALUES ('review-bad','public.review_bad_result(jsonb)'), ('review-good','public.review_good_result(jsonb)'),
-               ('review-retry','public.review_retry_result(jsonb)');
+               ('review-retry','public.review_retry_result(jsonb)'),
+               ('review-exhausted','public.review_exhausted_result(jsonb)');
         INSERT INTO watch_tower.rule_result_consumer(id,handler,ready_check)
         VALUES ('review-unready','public.review_good_result(jsonb)','public.review_bad_readiness(text,text,text,jsonb)');
     "#).await?;
@@ -52,6 +58,7 @@ async fn failed_delivery_does_not_block_other_domains_and_only_transient_errors_
         ("review-first", "review-bad"),
         ("review-unready", "review-unready"),
         ("review-retry", "review-retry"),
+        ("review-exhausted", "review-exhausted"),
         ("review-second", "review-good"),
     ] {
         crate::ingest::register_record_type(
@@ -89,6 +96,7 @@ async fn failed_delivery_does_not_block_other_domains_and_only_transient_errors_
         outcomes,
         [
             ("review-bad", "failed", 1, Some("23514")),
+            ("review-exhausted", "retry", 1, Some("40001")),
             ("review-good", "delivered", 1, None),
             ("review-retry", "retry", 1, Some("40001")),
             ("review-unready", "failed", 1, Some("23514")),
@@ -118,6 +126,18 @@ async fn failed_delivery_does_not_block_other_domains_and_only_transient_errors_
         "SELECT attempts FROM watch_tower.rule_result_delivery WHERE consumer_id='review-retry' AND status='delivered'",
         &[],
     ).await?.get::<_,i32>(0), 2);
+    for _ in 3..=MAX_RULE_ATTEMPTS {
+        db.execute("UPDATE watch_tower.rule_result_delivery SET available_at=now() WHERE status='retry'", &[]).await?;
+        crate::rule_projection::project_pending(&pool).await?;
+    }
+    crate::rule_projection::project_pending(&pool).await?;
+    assert_eq!(db.query_one("SELECT last_value FROM public.review_exhausted_attempts", &[]).await?
+        .get::<_,i64>(0),i64::from(MAX_RULE_ATTEMPTS));
+    let alerts = crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
+    assert!(alerts["processing_alerts"].as_array().context("processing alerts")?.iter().any(|row|
+        row["stage"]=="result_delivery" && row["consumer_id"]=="review-exhausted" && row["status"]=="failed"
+            && row["attempts"]==MAX_RULE_ATTEMPTS && row["failure_reason"]=="rule_retry_exhausted"
+            && row["last_error_code"]=="40001"));
     Ok(())
 }
 
@@ -262,8 +282,9 @@ async fn operator_alerts_include_each_rule_processing_stage() -> Result<()> {
     let work=super::claim(&pool).await?.context("claim")?;
     super::process(&pool,work).await?;
     crate::rule_projection::project_pending(&pool).await?;
-    db.execute("INSERT INTO watch_tower.record_rule_failure(subject_id,domain_id,record_id,revision,reason_code,attempts)
-        VALUES($1,$2,$3,1,'invalid_rule_definition',1)",&[&subject,&domain,&id]).await?;
+    db.execute("INSERT INTO watch_tower.record_rule_failure(subject_id,domain_id,record_id,revision,
+                reason_code,last_error_code,attempts)
+        VALUES($1,$2,$3,1,'invalid_rule_definition','invalid_rule_definition',1)",&[&subject,&domain,&id]).await?;
     assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.rule_result_delivery WHERE status='failed' AND last_error_code='23514'",&[]).await?.get::<_,i64>(0),1);
     assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.record_rule_failure",&[]).await?.get::<_,i64>(0),1);
     db.execute("UPDATE watch_tower.rule_evaluation_queue SET status='failed',last_error_code='fixture-evaluation'

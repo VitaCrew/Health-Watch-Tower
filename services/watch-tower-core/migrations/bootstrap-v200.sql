@@ -813,33 +813,35 @@ CREATE FUNCTION watch_tower.state_input_invalidations(
 ) RETURNS TABLE(input_kind text,kind text,source_id text,event_key text,reason text)
 LANGUAGE sql STABLE AS $$
     WITH transitions AS MATERIALIZED (
-        SELECT t.*,coalesce(t.origin_record_id=p_record,false)
-                    OR watch_tower.state_transition_expired(t,p_online) AS discarded
+        SELECT t.*,CASE
+            WHEN t.origin_record_id=p_record OR watch_tower.state_transition_expired(t,p_online)
+                THEN 'state_input_invalidated'
+            WHEN p_online AND t.applied THEN watch_tower.state_record_input_invalid_reason(
+                t.subject_id,t.domain_id,t.origin_record_id,t.event_key)
+            END AS input_invalid_reason,
+            row_number() OVER (ORDER BY t.processed_at,t.input_kind,t.kind,t.source_id,t.event_key) AS position
         FROM watch_tower.state_machine_transition t
         WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=(p_subject,p_domain,p_machine,p_entity)
           AND t.source_invalidated_at IS NULL
     ), segments AS (
-        SELECT t.*,count(*) FILTER (WHERE t.applied AND NOT t.discarded AND NOT t.depends_on_previous_state)
-          OVER (ORDER BY t.processed_at,t.input_kind,t.kind,t.source_id,t.event_key) AS segment
+        SELECT t.*,count(*) FILTER (WHERE t.applied AND t.input_invalid_reason IS NULL AND NOT t.depends_on_previous_state)
+          OVER (ORDER BY t.position) AS segment
         FROM transitions t
-    ), expiries AS (
-        SELECT segment,min(processed_at) FILTER (WHERE discarded) AS expiry
-        FROM segments GROUP BY segment
+    ), cutoffs AS (
+        SELECT DISTINCT ON (segment) segment,position,input_invalid_reason
+        FROM segments WHERE input_invalid_reason IS NOT NULL ORDER BY segment,position
     ), dependency AS (
         SELECT e.*,EXISTS (
             SELECT FROM segments t WHERE t.segment=e.segment
-              AND t.processed_at>=e.expiry AND t.applied AND t.depends_on_previous_state
+              AND t.position>=e.position AND t.applied AND t.depends_on_previous_state
         ) AS dependent
-        FROM expiries e
-    ), access AS (
-        SELECT CASE WHEN p_online THEN watch_tower.state_source_cutoff(p_subject,p_domain,p_machine,p_entity) END AS cutoff
+        FROM cutoffs e
     )
     SELECT t.input_kind,t.kind,t.source_id,t.event_key,
-           CASE WHEN t.discarded OR (t.processed_at>=d.expiry AND (d.dependent OR NOT t.applied))
-                THEN 'state_input_invalidated' ELSE 'consent_revoked' END
-    FROM segments t JOIN dependency d USING(segment) CROSS JOIN access a
-    WHERE t.discarded OR t.processed_at>=a.cutoff
-       OR (t.processed_at>=d.expiry AND (d.dependent OR NOT t.applied));
+           coalesce(t.input_invalid_reason,d.input_invalid_reason)
+    FROM segments t LEFT JOIN dependency d USING(segment)
+    WHERE t.input_invalid_reason IS NOT NULL
+       OR (t.position>=d.position AND (d.dependent OR NOT t.applied));
 $$;
 
 CREATE FUNCTION watch_tower.cancel_state_transition_followups(
@@ -2190,24 +2192,31 @@ $$;
 
 
 --
--- Name: state_source_cutoff(text, text, text, text); Type: FUNCTION; Schema: watch_tower; Owner: -
+-- Name: state_record_input_invalid_reason(text, text, text, text); Type: FUNCTION; Schema: watch_tower; Owner: -
 --
 
-CREATE FUNCTION watch_tower.state_source_cutoff(p_subject text, p_domain text, p_machine text, p_entity text) RETURNS timestamp with time zone
-    LANGUAGE sql STABLE
-    AS $$
-    SELECT min(t.processed_at)
-    FROM watch_tower.state_machine_transition t
-    LEFT JOIN watch_tower.record r ON (r.subject_id,r.domain_id,r.id)=
-        (t.subject_id,t.domain_id,t.origin_record_id)
-    WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=(p_subject,p_domain,p_machine,p_entity)
-      AND t.applied AND t.source_invalidated_at IS NULL AND t.origin_record_id IS NOT NULL
-      AND EXISTS (
-          SELECT FROM watch_tower.record_source_access_policy p
-          WHERE p.domain_filter IN ('',t.domain_id) AND starts_with(t.origin_record_id,p.record_id_prefix)
-      )
-      AND (r.id IS NULL OR r.deleted_at IS NOT NULL OR r.erasure_requested_at IS NOT NULL
-           OR NOT watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,r.payload));
+CREATE FUNCTION watch_tower.state_record_input_invalid_reason(
+    p_subject text,p_domain text,p_record text,p_event_key text
+) RETURNS text LANGUAGE sql STABLE STRICT AS $$
+    SELECT CASE
+        WHEN EXISTS (
+            SELECT FROM watch_tower.record_rule_failure f
+            JOIN watch_tower.record_revision h
+              ON (h.subject_id,h.domain_id,h.record_id)=(f.subject_id,f.domain_id,f.record_id)
+             AND h.revision<f.revision
+            WHERE (f.subject_id,f.domain_id,f.record_id)=(p_subject,p_domain,p_record)
+              AND p_event_key=h.record_id||':'||h.revision::text
+        ) THEN 'state_input_invalidated'
+        WHEN EXISTS (
+            SELECT FROM watch_tower.record_source_access_policy p
+            WHERE p.domain_filter IN ('',p_domain) AND starts_with(p_record,p.record_id_prefix)
+        ) AND NOT EXISTS (
+            SELECT FROM watch_tower.record r
+            WHERE (r.subject_id,r.domain_id,r.id)=(p_subject,p_domain,p_record)
+              AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
+              AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,r.payload)
+        ) THEN 'consent_revoked'
+    END;
 $$;
 
 
@@ -3081,7 +3090,9 @@ CREATE TABLE watch_tower.ingest_event_key (
     occurred_at timestamp with time zone NOT NULL,
     payload_hash bytea NOT NULL,
     requested_plan_id text,
-    persisted boolean NOT NULL DEFAULT true
+    persisted boolean NOT NULL DEFAULT true,
+    storage_failed_at timestamp with time zone,
+    CHECK (NOT persisted OR storage_failed_at IS NULL)
 );
 
 CREATE TABLE watch_tower.ingest_event_failure (
@@ -3624,6 +3635,7 @@ CREATE TABLE watch_tower.rule_evaluation_queue (
     available_at timestamp with time zone DEFAULT now() NOT NULL,
     lease_until timestamp with time zone,
     last_error_code text,
+    failure_reason text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     completed_at timestamp with time zone,
     domain_id text NOT NULL,
@@ -3732,6 +3744,7 @@ CREATE TABLE watch_tower.rule_result_delivery (
     attempts integer NOT NULL DEFAULT 1 CHECK (attempts>=0),
     available_at timestamp with time zone NOT NULL DEFAULT now(),
     last_error_code text,
+    failure_reason text,
     failed_at timestamptz,
     CHECK ((status='delivered')=(consumer_reference IS NOT NULL)),
     CHECK ((status IN ('waiting','delivered'))=(last_error_code IS NULL))

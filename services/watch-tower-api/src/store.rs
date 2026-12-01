@@ -636,7 +636,7 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
     let row = client.query_one(
         "WITH evaluation AS MATERIALIZED (
             SELECT id AS queue_id,subject_id,record_id,record_revision,rule_id,rule_version,
-                   status,attempts,last_error_code,created_at,domain_id,
+                   status,attempts,last_error_code,failure_reason,created_at,domain_id,
                    CASE status WHEN 'failed' THEN coalesce(completed_at,created_at)
                                WHEN 'claimed' THEN lease_until
                                ELSE created_at+interval '5 minutes' END AS alert_at
@@ -652,14 +652,16 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
             SELECT f.failed_at,'state_application',jsonb_build_array(f.subject_id,f.domain_id,f.record_id,f.revision)::text,
                    jsonb_build_object('subject_id',f.subject_id,'domain_id',f.domain_id,'record_id',f.record_id,
                        'record_revision',f.revision,'status','failed','attempts',f.attempts,
-                       'last_error_code',f.reason_code,'sqlstate',f.sqlstate,'created_at',f.failed_at,'alert_at',f.failed_at)
+                       'failure_reason',f.reason_code,'last_error_code',f.last_error_code,
+                       'sqlstate',f.sqlstate,'created_at',f.failed_at,'alert_at',f.failed_at)
               FROM watch_tower.record_rule_failure f
             UNION ALL
             SELECT timing.alert_at,'result_delivery',jsonb_build_array(w.decision_id,w.consumer_id)::text,
                    jsonb_build_object('subject_id',d.subject_id,'domain_id',d.domain_id,'record_id',d.record_id,
                        'record_revision',d.record_revision,'rule_id',d.rule_id,'rule_version',d.rule_version,
                        'decision_id',w.decision_id,'consumer_id',w.consumer_id,'status',w.status,
-                       'attempts',w.attempts,'last_error_code',w.last_error_code,'created_at',d.evaluated_at,
+                       'attempts',w.attempts,'last_error_code',w.last_error_code,'failure_reason',w.failure_reason,
+                       'created_at',d.evaluated_at,
                        'available_at',w.available_at,'alert_at',timing.alert_at)
               FROM watch_tower.rule_result_delivery w
               JOIN watch_tower.rule_decision_result d USING(decision_id)

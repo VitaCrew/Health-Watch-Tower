@@ -90,6 +90,66 @@ pub(crate) async fn receipt_matches(
     Ok(receipt_state(client,event,payload_hash).await?.map(|(same,_)| same))
 }
 
+pub(crate) async fn record_storage_failure(
+    client: &impl tokio_postgres::GenericClient,
+    event: &Event,
+) -> anyhow::Result<()> {
+    let hash = payload_hash(event)?;
+    client.execute(
+        "UPDATE watch_tower.ingest_event_key SET storage_failed_at=clock_timestamp()
+         WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)
+           AND NOT persisted AND storage_failed_at IS NULL
+           AND (schema_version,occurred_at,payload_hash)=($6,$7,$8)
+           AND requested_plan_id IS NOT DISTINCT FROM $9",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
+          &event.schema_version,&event.occurred_at,&hash.as_ref(),&event.plan_id],
+    ).await?;
+    Ok(())
+}
+
+pub(crate) async fn confirm_storage(
+    client: &impl tokio_postgres::GenericClient,
+    event: &Event,
+) -> Result<(), tokio_postgres::Error> {
+    client.execute(
+        "UPDATE watch_tower.ingest_event_key SET persisted=true,storage_failed_at=NULL
+         WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key],
+    ).await?;
+    Ok(())
+}
+
+pub(crate) async fn purge_expired_events(
+    tx: &tokio_postgres::Transaction<'_>,
+) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "WITH expired AS (
+           SELECT e.tableoid,e.ctid FROM watch_tower.ingest_event e
+           JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
+           WHERE e.occurred_at<watch_tower.retention_cutoff(t.retention)
+           ORDER BY e.occurred_at LIMIT 5000 FOR UPDATE OF e SKIP LOCKED
+         ), removed AS (
+           DELETE FROM watch_tower.ingest_event e USING expired x
+           WHERE (e.tableoid,e.ctid)=(x.tableoid,x.ctid)
+           RETURNING e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at
+         )
+         DELETE FROM watch_tower.ingest_event_key k USING removed e
+         WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key,k.occurred_at)=
+               (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at)",
+        &[],
+    ).await?;
+    tx.execute(
+        "WITH expired AS (
+             SELECT k.ctid FROM watch_tower.ingest_event_key k
+             JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
+             WHERE NOT k.persisted AND k.occurred_at<watch_tower.retention_cutoff(t.retention)
+             LIMIT 5000 FOR UPDATE OF k SKIP LOCKED
+         ) DELETE FROM watch_tower.ingest_event_key k USING expired e WHERE k.ctid=e.ctid",
+        &[],
+    ).await?;
+    Ok(())
+}
+
 pub(crate) async fn receipt_state(
     client: &impl tokio_postgres::GenericClient,
     event: &Event,
