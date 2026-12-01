@@ -383,7 +383,7 @@
           'MCP verifies the OIDC token and checks scopes, consent, and domain relationships for the linked subject before running record, plan, goal, event, or series tools.',
           'A registered source uploads allowed events or samples using its source token. The Compose gateway routes uploads through Bento, which returns the API response. The API queues events in JetStream and commits samples to PostgreSQL.',
           'For each device or data stream, configure a compatible Bento input or use an upstream adapter to send HTTP uploads. Map each item to a registered event or sample. Forward it with credentials for the identified source so the API can enforce its allowed kinds.',
-          'MQTT is one example. The bundled Compose profiles use Mosquitto. The single-source profile uses a source token, and the scoped profile signs a credential for the topic binding and channel. Both forward to the shared ingest endpoints.',
+          'The MQTT streams connect to external brokers. The single-source stream uses a source token, and the scoped stream signs a credential for the topic binding and channel. Both forward to the shared ingest endpoints.',
           'External collectors own polling, webhook handling, and normalization. They use a managed source token to reconcile and write their own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
           'File imports use separate converters and submission tools. They can submit records over user MCP or managed records HTTP, and samples over the source-authenticated series API.'
         ],
@@ -394,7 +394,7 @@
           ['../services/bento/mqtt.yaml', 'Single-source MQTT configuration'],
           ['../services/bento/mqtt-scoped.yaml', 'Scoped MQTT configuration'],
           ['../services/bento/start.sh', 'Bento stream startup'],
-          ['../compose.yaml', 'Bundled Compose profiles'],
+          ['../compose.yaml', 'Compose service configuration'],
           ['generic-event-ingestion.md#submit-agent-normalized-source-records', 'Normalized record imports'],
           ingestion
         ],
@@ -708,7 +708,7 @@
         title: 'Standalone Docker Compose deployment', short: 'Deployment', type: 'deployment',
         intro: 'The gateway, Bento, API, JetStream, and database run on one host in a Compose network.',
         caption: 'The gateway exposes MCP and HTTP on host loopback. Bento handles uploads and configured streams. OIDC and OpenFGA are configured externally.',
-        notes: ['The default address is `127.0.0.1:17842`. The gateway sends event and sample uploads through Bento and other routes to the API.', 'A configured Bento stream can receive data directly or through a broker. The optional Compose MQTT profiles use Mosquitto. External collectors can forward normalized records through the gateway.'],
+        notes: ['The default address is `127.0.0.1:17842`. The gateway sends event and sample uploads through Bento and other routes to the API.', 'A configured Bento stream can receive data directly or through a broker. Enable an MQTT stream by configuring its external broker address. External collectors can forward normalized records through the gateway.'],
         sources: [['../compose.yaml', 'Compose service definitions'], runtime, ingestion],
         draw: () => graph('deployment', {
           height: 364,

@@ -98,7 +98,7 @@ Specify `record_operation` on a record rule to receive `created`, `corrected`, o
 ```text
 MCP write_data_event ─────────────────┐
                                       ├─> JetStream ─> one DB transaction
-MQTT -> Mosquitto -> Bento -> HTTP ┘                    ├─ store event and idempotency key
+MQTT -> broker -> Bento -> HTTP    ┘                    ├─ store event and idempotency key
                                                         ├─ evaluate active state machines
                                                         └─ update state and transition history
 ```

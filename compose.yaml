@@ -26,48 +26,16 @@ services:
       timeout: 3s
       retries: 20
 
-  watch-tower-mosquitto:
-    image: eclipse-mosquitto:2.0.23
-    profiles: ["mqtt"]
-    environment:
-      MQTT_USERNAME: ${WATCH_TOWER_MQTT_USERNAME:-watchtower}
-      MQTT_PASSWORD: ${WATCH_TOWER_MQTT_PASSWORD:-change-this-local-password}
-    command: ["sh", "-c", "mosquitto_passwd -b -c /mosquitto/data/passwd \"$$MQTT_USERNAME\" \"$$MQTT_PASSWORD\" && chown 1883:1883 /mosquitto/data/passwd && exec mosquitto -c /mosquitto/config/mosquitto.conf"]
-    volumes:
-      - ./services/watch-tower-api/mosquitto:/mosquitto/config:ro
-      - watch-tower-mqtt:/mosquitto/data
-    ports:
-      - "127.0.0.1:${WATCH_TOWER_MQTT_HOST_PORT:-1883}:1883"
-
-  watch-tower-mosquitto-scoped:
-    image: eclipse-mosquitto:2.0.23
-    profiles: ["mqtt-scoped"]
-    environment:
-      WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD:-}
-    command:
-      - sh
-      - -ec
-      - |
-        if [ ! -s /mosquitto/data/dynamic-security.json ]; then
-          test -n "$$WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD"
-          mosquitto_ctrl dynsec init /mosquitto/data/dynamic-security.json watchtower-admin "$$WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD"
-          chown 1883:1883 /mosquitto/data/dynamic-security.json
-        fi
-        exec mosquitto -c /mosquitto/config/scoped.conf
-    volumes:
-      - ./services/watch-tower-api/mosquitto:/mosquitto/config:ro
-      - watch-tower-mqtt-scoped:/mosquitto/data
-    ports:
-      - "127.0.0.1:${WATCH_TOWER_SCOPED_MQTT_HOST_PORT:-1884}:1883"
-
   watch-tower-bento:
     build:
       context: .
       dockerfile: services/bento/Dockerfile
     restart: unless-stopped
     environment:
+      WATCH_TOWER_BENTO_MQTT_BROKER: ${WATCH_TOWER_BENTO_MQTT_BROKER:-}
+      WATCH_TOWER_BENTO_SCOPED_BROKER: ${WATCH_TOWER_BENTO_SCOPED_BROKER:-}
       WATCH_TOWER_MQTT_USERNAME: ${WATCH_TOWER_MQTT_USERNAME:-watchtower}
-      WATCH_TOWER_MQTT_PASSWORD: ${WATCH_TOWER_MQTT_PASSWORD:-change-this-local-password}
+      WATCH_TOWER_MQTT_PASSWORD: ${WATCH_TOWER_MQTT_PASSWORD:-}
       WATCH_TOWER_MQTT_SOURCE_TOKEN: ${WATCH_TOWER_MQTT_SOURCE_TOKEN:-}
       WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:-watchtower-bridge}
       WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}
@@ -92,11 +60,12 @@ services:
       WATCH_TOWER_BIND_ADDRESS: 0.0.0.0:17842
       WATCH_TOWER_NATS_URL: nats://watch-tower-nats:4222
       WATCH_TOWER_MQTT_BRIDGE_TOKEN: ${WATCH_TOWER_MQTT_BRIDGE_TOKEN:-}
-      WATCH_TOWER_SCOPED_MQTT_HOST: ${WATCH_TOWER_SCOPED_MQTT_HOST:-watch-tower-mosquitto-scoped}
+      WATCH_TOWER_SCOPED_MQTT_HOST: ${WATCH_TOWER_SCOPED_MQTT_HOST:-}
+      WATCH_TOWER_SCOPED_MQTT_PORT: ${WATCH_TOWER_SCOPED_MQTT_PORT:-1883}
       WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD:-}
       WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:-watchtower-bridge}
       WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}
-      WATCH_TOWER_SCOPED_MQTT_ENDPOINT: ${WATCH_TOWER_SCOPED_MQTT_ENDPOINT:-mqtt://127.0.0.1:1884}
+      WATCH_TOWER_SCOPED_MQTT_ENDPOINT: ${WATCH_TOWER_SCOPED_MQTT_ENDPOINT:-}
       WATCH_TOWER_TIMESCALE_REQUIRED: "1"
       WATCH_TOWER_ALLOW_DEV_BEARERS: "0"
       WATCH_TOWER_ALLOW_PRIVATE_SERVICE_BEARERS: "1"
@@ -141,6 +110,4 @@ services:
 volumes:
   watch-tower-postgres:
   watch-tower-nats:
-  watch-tower-mqtt:
-  watch-tower-mqtt-scoped:
   watch-tower-bento:

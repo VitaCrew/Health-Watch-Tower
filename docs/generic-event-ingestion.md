@@ -123,23 +123,19 @@ Collectors that use both source-token HTTP and OAuth MCP credentials can verify 
 
 `begin_data_connection` uses the same authorized domain and registered type allowlists as `register_data_source`. It returns a claim code instead of a source token. The runtime posts to `/ingest/v1/connections/claim` with the code as its bearer and the selected `mode` in the JSON body. The code expires after ten minutes and a successful claim consumes it. Claim rechecks the issuing identity and its exact write consent. Keep the code and returned source token private.
 
-External runtimes send events or samples through the existing HTTP endpoints and use their authorized MCP bearer for records. Bento uses the managed connection routes for record reconciliation and writes. Those routes are scoped to permitted record types and to records created by that source. Use `get_data_connection` to inspect the connection and `revoke_data_connection` to stop subsequent source requests. On reconnect after a revoke, use the same identity and source ID to preserve record lineage.
+External runtimes send events or samples through the existing HTTP endpoints and use their authorized MCP bearer for records. External clients can use the managed connection routes for record reconciliation and writes. Those routes are scoped to permitted record types and to records created by that source. Use `get_data_connection` to inspect the connection and `revoke_data_connection` to stop subsequent source requests. On reconnect after a revoke, use the same identity and source ID to preserve record lineage.
 
 ## Configure Bento inputs
 
 Configure a Bento stream with an input that supports the source protocol. The input can receive directly from the source or through a broker. An upstream adapter can also convert the payload and use the gateway's HTTP upload path.
 
-Map messages to registered events or samples, preserve their stable keys for retries, and forward them to `/ingest/v1/events` or `/ingest/v1/series` with credentials for the identified source. Watch Tower applies the source's permitted kinds and schema checks. The bundled MQTT profiles below show one way to configure this flow.
+Map messages to registered events or samples, preserve their stable keys for retries, and forward them to `/ingest/v1/events` or `/ingest/v1/series` with credentials for the identified source. Watch Tower applies the source's permitted kinds and schema checks. The included MQTT stream definitions below connect to a separately operated broker.
 
-### MQTT devices through Mosquitto and Bento
+### MQTT devices through an external broker
 
-The optional `mqtt-scoped` profile uses a Mosquitto instance and a
-Bento bridge that preserve the published topic and the original JSON
-body. Set `WATCH_TOWER_MQTT_BRIDGE_TOKEN` to a dedicated random secret of
-at least 32 characters, and set the scoped broker admin and bridge passwords
-with `WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD` and
-`WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD`. The scoped broker binds to
-loopback port 1884 by default.
+For per-source MQTT credentials, configure an external Mosquitto broker with Dynamic Security enabled and provision the `watchtower-admin` user on that broker. In the Compose environment, set `WATCH_TOWER_BENTO_SCOPED_BROKER` to the broker URL reachable by Bento, and set `WATCH_TOWER_SCOPED_MQTT_HOST` and `WATCH_TOWER_SCOPED_MQTT_PORT` for the API's broker controller. Set `WATCH_TOWER_SCOPED_MQTT_ENDPOINT` to the publisher-facing address. Keep the controller listener on the private network and use a TLS listener for remote publishers.
+
+Set `WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD` to the broker's admin password, choose a distinct `WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD`, and set `WATCH_TOWER_MQTT_BRIDGE_TOKEN` to a dedicated random secret of at least 32 characters. Start the stack with `docker compose up -d`.
 
 Set `"mqtt": true` when registering a source with `POST /ingest/v1/sources`
 or the `register_data_source` MCP tool. For delegated connections, set the
@@ -171,14 +167,7 @@ cargo build --locked --manifest-path services/watch-tower-api/Cargo.toml
 python services/watch-tower-api/tests/scoped_mqtt_smoke.py
 ```
 
-Use `WATCH_TOWER_SCOPED_MQTT_ENDPOINT` to set the broker address returned to
-publishers. The default is the loopback endpoint. For publishers off the host,
-configure a TLS listener and advertise its address. Keep the controller
-credentials on the API and broker hosts.
-
-The optional `mqtt` Compose profile adds a password-protected Mosquitto broker and a Bento MQTT stream. Register a Watch Tower source for the gateway and set its token as `WATCH_TOWER_MQTT_SOURCE_TOKEN` in the Compose environment. Set `WATCH_TOWER_MQTT_USERNAME` and `WATCH_TOWER_MQTT_PASSWORD` there as well. Keep broker port 1883 on loopback unless a TLS and network boundary is configured for remote devices.
-
-Start the deployment with `docker compose --profile mqtt up -d`. Devices publish QoS 1 JSON to `watchtower/<kind>`. The message body uses the same format as the HTTP event endpoint, with event metadata at the top level and schema-validated data under `payload`. Include `plan_id` only when the event completes a matching scheduled occurrence.
+For event-only MQTT under one Watch Tower source, set `WATCH_TOWER_BENTO_MQTT_BROKER` to the external broker URL reachable by Bento. Set `WATCH_TOWER_MQTT_USERNAME` and `WATCH_TOWER_MQTT_PASSWORD` to the external subscriber credentials, and set `WATCH_TOWER_MQTT_SOURCE_TOKEN` to the token for the registered Watch Tower source. Start the stack with `docker compose up -d`. Devices publish QoS 1 JSON to `watchtower/<kind>`. The message body uses the same format as the HTTP event endpoint, with event metadata at the top level and schema-validated data under `payload`. Include `plan_id` only when the event completes a matching scheduled occurrence.
 
 ```json
 {

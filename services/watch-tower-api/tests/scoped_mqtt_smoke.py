@@ -75,7 +75,7 @@ class Fixture:
         self.db = self.start("db", "-e", f"POSTGRES_PASSWORD={db_password}", "-p", "127.0.0.1::5432",
                              "timescale/timescaledb:2.31.2-pg17-oss")
         self.nats = self.start("nats", "-p", "127.0.0.1::4222", "nats:2.12.15-alpine", "-js")
-        conf = API_DIR / "mosquitto" / "scoped.conf"
+        conf = API_DIR / "tests" / "fixtures" / "mosquitto" / "scoped.conf"
         self.broker = self.start(
             "broker", "--network-alias", "watch-tower-mosquitto-scoped", "-p", "127.0.0.1::1883",
             "-e", f"FIXTURE_ADMIN={self.admin}", "-v", f"{conf}:/mosquitto/config/scoped.conf:ro",
@@ -84,7 +84,7 @@ class Fixture:
             " && chown 1883:1883 /mosquitto/data/dynamic-security.json"
             " && exec mosquitto -c /mosquitto/config/scoped.conf",
         )
-        mqtt_conf = API_DIR / "mosquitto" / "mosquitto.conf"
+        mqtt_conf = API_DIR / "tests" / "fixtures" / "mosquitto" / "mosquitto.conf"
         self.single_broker = self.start(
             "single-broker", "--network-alias", "watch-tower-mosquitto", "-p", "127.0.0.1::1883",
             "-e", f"FIXTURE_MQTT_PASSWORD={self.mqtt_password}", "-v", f"{mqtt_conf}:/mosquitto/config/mqtt.conf:ro",
@@ -112,6 +112,7 @@ class Fixture:
             WATCH_TOWER_MQTT_BRIDGE_TOKEN=self.bridge_token,
             WATCH_TOWER_SCOPED_MQTT_HOST="127.0.0.1",
             WATCH_TOWER_SCOPED_MQTT_PORT=str(self.broker_port),
+            WATCH_TOWER_SCOPED_MQTT_ENDPOINT=f"mqtt://127.0.0.1:{self.broker_port}",
             WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD=self.admin,
             WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD=self.bridge_password,
             WATCH_TOWER_ALLOW_PRIVATE_SERVICE_BEARERS="1",
@@ -246,6 +247,9 @@ class Fixture:
             docker("unpause", self.broker)
         second = self.request(claim_path, code, claim_request)
         self.expect_status(claim_path, code, claim_request, 401)
+        expected_endpoint = self.env["WATCH_TOWER_SCOPED_MQTT_ENDPOINT"]
+        check(first["mqtt"]["endpoint"] == second["mqtt"]["endpoint"] == expected_endpoint,
+              "source registration did not advertise the external broker")
         check(first["mqtt"]["event_topic"] != second["mqtt"]["event_topic"],
               "registration and claim returned the same publisher topic")
         print("Registration and claim provisioned separate brokers; a failed claim stayed retryable.", flush=True)

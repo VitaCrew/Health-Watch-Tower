@@ -1,6 +1,6 @@
 input:
   mqtt:
-    urls: ["${WATCH_TOWER_BENTO_SCOPED_BROKER:tcp://watch-tower-mosquitto-scoped:1883}"]
+    urls: ["${WATCH_TOWER_BENTO_SCOPED_BROKER}"]
     topics: ["watchtower-source/+/event", "watchtower-source/+/series"]
     client_id: watch-tower-scoped-bento
     clean_session: false

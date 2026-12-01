@@ -35,6 +35,9 @@ impl Broker {
         {
             return None;
         }
+        let endpoint = std::env::var("WATCH_TOWER_SCOPED_MQTT_ENDPOINT")
+            .ok()
+            .filter(|s| !s.is_empty())?;
         Some(Self {
             host,
             admin_password,
@@ -44,8 +47,7 @@ impl Broker {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(1883),
-            endpoint: std::env::var("WATCH_TOWER_SCOPED_MQTT_ENDPOINT")
-                .unwrap_or_else(|_| "mqtt://127.0.0.1:1884".into()),
+            endpoint,
         })
     }
 
