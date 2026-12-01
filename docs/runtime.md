@@ -56,10 +56,6 @@ Source agents and collectors manage provider credentials and send normalized dat
 
 ```sh
 cargo test --locked --manifest-path services/watch-tower-api/Cargo.toml
-cargo test --locked --manifest-path collectors/workout-csv/Cargo.toml
-cargo test --locked --manifest-path collectors/reference-catalog/Cargo.toml
-cargo test --locked --manifest-path collectors/apple-health-export/Cargo.toml
-cargo test --locked --manifest-path collectors/fit/Cargo.toml
 cargo test --locked --manifest-path services/watch-tower-core/Cargo.toml --features postgres-bootstrap,state-machine
 ```
 
@@ -70,9 +66,7 @@ Start a disposable TimescaleDB instance and a fresh NATS JetStream instance. Set
 URLs for a maintenance database such as `postgres`, using a test role with
 `CREATEDB` and permission to install the TimescaleDB extension. Both URLs may
 point to the same maintenance database. Each test creates and drops its own
-database. Set `WATCH_TOWER_NATS_URL` to the disposable broker and
-`WATCH_TOWER_TEST_PROVIDER_WORKER_PYTHON` to a Python 3 executable to include the
-provider-worker fixture.
+database. Set `WATCH_TOWER_NATS_URL` to the disposable broker.
 
 ```sh
 cargo test --locked --manifest-path services/watch-tower-api/Cargo.toml -- --include-ignored

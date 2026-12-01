@@ -1,6 +1,6 @@
 # Track study time with shared data tools
 
-Study uses the same generic record, plan, habit, timeline, and CEL follow-up tools as any other domain. The existing `study.focus_session` record type is registered with a JSON Schema that accepts `seconds` from 1 through 86,400. Use the common `records.read` or `records.write` consent and a reader or writer relationship for the `study` domain.
+Study uses the same generic record, plan, habit, timeline, and CEL follow-up tools as any other domain. Before running this example, register a `study.focus_session` record type in the `study` domain with a JSON Schema that accepts `seconds` from 1 through 86,400. Use the common `records.read` or `records.write` consent and a reader or writer relationship for the `study` domain.
 
 ## Record a focus session
 

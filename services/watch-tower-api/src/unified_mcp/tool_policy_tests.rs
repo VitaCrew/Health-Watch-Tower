@@ -1,5 +1,4 @@
 use super::*;
-use chrono::Timelike;
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
@@ -285,10 +284,6 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     let intake_server = tokio::spawn(async move {
         axum::serve(intake_listener, intake.into_make_service_with_connect_info::<std::net::SocketAddr>()).await
     });
-    if let Ok(python) = std::env::var("WATCH_TOWER_TEST_PROVIDER_WORKER_PYTHON") {
-        let config = json!({"origin":public_origin,"bearer":write_jwt,"subject":subject,"domain":domain});
-        tokio::task::spawn_blocking(move || run_provider_worker_fixture(&python, &config)).await??;
-    }
     let http = reqwest::Client::new();
     let catalog: Value = http.post(format!("{public_origin}/mcp"))
         .bearer_auth(&write_jwt)
@@ -550,16 +545,14 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     })).await?;
     assert_eq!(workout_type["result"]["structuredContent"]["record_type"],"workout.session","{workout_type}");
     let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs,true);
-    let strong = format!(
-        "Date,Workout Name,Exercise Name,Set Order,Weight,Reps\n{timestamp},Fixture,Squat (Barbell),1,40,8\n"
-    );
-    let hevy = format!(
-        "title,start_time,exercise_title,set_index,set_type,reps,weight_kg\nFixture,{timestamp},Barbell Squat,0,normal,8,40\n"
-    );
-    for (source, csv, unit) in [("strong",strong,Some("kg")),("hevy",hevy,None)] {
-        let normalized = watch_tower_workout_csv::parse(&csv,"UTC",unit,true)?
-            .record_writes(domain,"workout.session")?;
-        let args = normalized["writes"][0].clone();
+    for source in ["external-a", "external-b"] {
+        let args = json!({
+            "domain_id":domain,"record_type":"workout.session","operation":"create_record",
+            "request_key":format!("{source}-workout"),"occurred_at":timestamp,
+            "source_identity":{"source_id":source,"source_record_id":"workout-1"},
+            "payload":{"timezone":"UTC","provenance":{"source_id":source}},
+            "items":[{"payload":{"exercise_id":"squat","load_kg":40.0,"reps":8}}]
+        });
         let saved = call("write_data_record",args.clone()).await?;
         let id = saved["result"]["structuredContent"]["id"].as_str()
             .with_context(|| format!("missing normalized workout: {saved}"))?;
@@ -582,22 +575,23 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
         "schema":{"type":"object","required":["entry","provenance"]}
     })).await?;
     assert_eq!(reference_type["result"]["structuredContent"]["record_type"],"reference.entry");
-    let catalog_time = chrono::Utc::now()
-        .with_nanosecond(0).context("invalid catalog fixture time")?;
-    let normalize_reference = |quantity| -> anyhow::Result<Value> {
-        use watch_tower_reference_catalog::{normalize, record_writes, Provider};
-        let response = json!({"foods":[{"fdcId":12345,"description":"Fixture",
-            "foodNutrients":[{"nutrientId":1003,"value":quantity,"unitName":"G"}]}]});
-        let entries = normalize(Provider::Usda,"fixture",&response,catalog_time)?;
-        Ok(record_writes(domain,"reference.entry",entries)?["writes"][0].clone())
-    };
-    let initial = normalize_reference(12)?;
+    let reference_input = |quantity| json!({
+        "domain_id":domain,"record_type":"reference.entry","operation":"create_record",
+        "request_key":format!("reference-12345-{quantity}"),"occurred_at":timestamp,
+        "source_identity":{"source_id":"catalog-source","source_record_id":"12345"},
+        "payload":{
+            "entry":{"license_id":"CC0-1.0","food_nutrients":[{"value":quantity}]},
+            "provenance":{"source_id":"catalog-source","source_record_id":"12345",
+                "source_version":format!("version-{quantity}")}
+        }
+    });
+    let initial = reference_input(12);
     let created = call("write_data_record",initial.clone()).await?;
     let reference_id = created["result"]["structuredContent"]["id"].as_str()
         .with_context(|| format!("missing normalized reference entry: {created}"))?;
     let replay = call("write_data_record",initial.clone()).await?;
     assert_eq!(replay["result"]["structuredContent"]["status"],"replayed");
-    let changed = normalize_reference(13)?;
+    let changed = reference_input(13);
     assert_eq!(initial["source_identity"],changed["source_identity"]);
     assert_ne!(initial["payload"]["provenance"]["source_version"],changed["payload"]["provenance"]["source_version"]);
     let corrected = call("write_data_record",json!({
@@ -606,7 +600,7 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     })).await?;
     assert_eq!(corrected["result"]["structuredContent"]["revision"],2,"{corrected}");
     let lookup_reference = || call("get_data_records",json!({
-        "domain_id":domain,"record_type":"reference.entry","payload_contains":{"provenance":{"source_id":"usda","source_record_id":"12345"}}
+        "domain_id":domain,"record_type":"reference.entry","payload_contains":{"provenance":{"source_id":"catalog-source","source_record_id":"12345"}}
     }));
     let found = lookup_reference().await?;
     let reference = &found["result"]["structuredContent"]["records"][0];
@@ -630,26 +624,12 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     assert_eq!(registered["result"]["structuredContent"]["kind"],"watch.heart_rate","{registered}");
     let observed = chrono::Utc::now()-chrono::Duration::seconds(5);
     let at = observed.to_rfc3339_opts(chrono::SecondsFormat::Secs,true);
-    let export = format!(r#"<HealthData><Record
-        type="HKQuantityTypeIdentifierHeartRate" sourceName="Fixture Watch" unit="count/min" value="70"
-        startDate="{at}" endDate="{at}"/></HealthData>"#);
-    let temp = std::env::temp_dir().join(format!("watch-tower-mcp-apple-{}-{}.xml",
-        std::process::id(),observed.timestamp_micros()));
-    {
-        use std::io::Write;
-        std::fs::File::create_new(&temp)?.write_all(export.as_bytes())?;
-    }
-    let mut calls = Vec::new();
-    let converted = watch_tower_apple_health_export::convert(
-        &temp,
-        &watch_tower_apple_health_export::ExportMapping {
-            domain,source:"watch-01",prefix:"watch",include_routes:false,
-        },
-        |output| { calls.push(output); Ok(()) },
-    );
-    std::fs::remove_file(&temp)?;
-    assert_eq!(converted?.observations,1);
-    let sample = &calls[0]["arguments"];
+    let sample = json!({
+        "domain_id":domain,"kind":"watch.heart_rate","source_id":"watch-01",
+        "request_key":"watch-heart-rate-fixture",
+        "samples":[{"occurred_at":at,"sample_key":"heart-rate-1",
+            "value":{"value":70.0,"unit":"bpm","provenance":{"upstream_app":"Fixture Watch"}}}]
+    });
     let saved = call("write_data_series",sample.clone()).await?;
     assert_eq!(saved["result"]["structuredContent"]["status"],"accepted","{saved}");
     let replay = call("write_data_series",sample.clone()).await?;
@@ -733,52 +713,48 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     let reimport = call("write_data_record",parent_input("walk-01")).await?;
     assert_eq!(reimport["result"]["content"][0]["text"],"erased record source identity cannot be reused","{reimport}");
 
-    let mut fit_calls = Vec::new();
-    watch_tower_fit::convert(
-        watch_tower_fit::test_fixtures::activity_file(true),
-        &watch_tower_fit::Mapping {
-            domain, source:"watch-01", upstream_id:"fit-test-42", prefix:"fit", activity_time:None,
-        },
-        |output| { fit_calls.push(output); Ok(()) },
-    )?;
+    let external_activity = json!({
+        "domain_id":domain,"record_type":"external.activity","operation":"create_record",
+        "request_key":"external-activity","occurred_at":at,"payload":{},
+        "source_identity":{"source_id":"watch-01","source_record_id":"external-activity"},
+        "items":[{"payload":{"reps":8}},{"payload":{"reps":10}}]
+    });
+    let telemetry = json!({
+        "domain_id":domain,"kind":"external.telemetry","source_id":"watch-01",
+        "request_key":"external-telemetry",
+        "samples":[{"occurred_at":at,"sample_key":"telemetry-1","value":{"speed":2}}],
+        "parent_source_identity":{"source_id":"watch-01","source_record_id":"external-activity"}
+    });
     let contract = call("register_record_type",json!({
-        "domain_id":domain,"kind":"fit.activity","unit":"activity","retention_seconds":315360000,
+        "domain_id":domain,"kind":"external.activity","unit":"activity","retention_seconds":315360000,
         "schema":{"type":"object"},"item_schema":{"type":"object"}
     })).await?;
-    assert_eq!(contract["result"]["structuredContent"]["record_type"],"fit.activity");
-    let kinds: std::collections::BTreeSet<&str> = fit_calls[1..].iter()
-        .filter_map(|call|call["arguments"]["kind"].as_str()).collect();
-    for kind in kinds {
-        let registered = call("register_data_series",json!({
-            "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":315360000,
-            "schema":{"type":"object"},"requires_record":true
-        })).await?;
-        assert_eq!(registered["result"]["structuredContent"]["kind"],kind);
-    }
-    let saved = call("write_data_record",fit_calls[0]["arguments"].clone()).await?;
-    let fit_parent = saved["result"]["structuredContent"]["id"].as_str()
-        .with_context(||format!("missing FIT activity record: {saved}"))?;
-    for batch in &fit_calls[1..] {
-        let accepted = call("write_data_series",batch["arguments"].clone()).await?;
-        assert_eq!(accepted["result"]["structuredContent"]["status"],"accepted","{accepted}");
-    }
-    let telemetry = fit_calls[1..].iter().find(|entry|entry["arguments"]["kind"]=="fit.telemetry")
-        .context("missing FIT telemetry")?;
-    let retried = call("write_data_series",telemetry["arguments"].clone()).await?;
+    assert_eq!(contract["result"]["structuredContent"]["record_type"],"external.activity");
+    let registered = call("register_data_series",json!({
+        "domain_id":domain,"kind":"external.telemetry","unit":"entry","retention_seconds":315360000,
+        "schema":{"type":"object"},"requires_record":true
+    })).await?;
+    assert_eq!(registered["result"]["structuredContent"]["kind"],"external.telemetry");
+    let saved = call("write_data_record",external_activity).await?;
+    let activity_id = saved["result"]["structuredContent"]["id"].as_str()
+        .with_context(||format!("missing external activity record: {saved}"))?;
+    let accepted = call("write_data_series",telemetry.clone()).await?;
+    assert_eq!(accepted["result"]["structuredContent"]["status"],"accepted","{accepted}");
+    let retried = call("write_data_series",telemetry.clone()).await?;
     assert_eq!(retried["result"]["structuredContent"]["status"],"replayed","{retried}");
     let imported = client.query_one(
         "SELECT (SELECT count(*) FROM watch_tower.timetable_record_item WHERE (subject_id,domain_id,record_id)=($1,$2,$3)),
                 (SELECT count(*) FROM watch_tower.series_read WHERE (subject_id,domain_id,parent_record_id)=($1,$2,$3))",
-        &[&subject,&domain,&fit_parent],
+        &[&subject,&domain,&activity_id],
     ).await?;
     assert_eq!(imported.get::<_,i64>(0),2);
     assert!(imported.get::<_,i64>(1)>0);
     let erased = crate::provision::erase_record(&url,serde_json::from_value(json!({
-        "subject_id":subject,"domain_id":domain,"record_id":fit_parent,"actor_identity":"fixture",
-        "confirmation":format!("ERASE {subject}/{domain}/{fit_parent}")
+        "subject_id":subject,"domain_id":domain,"record_id":activity_id,"actor_identity":"fixture",
+        "confirmation":format!("ERASE {subject}/{domain}/{activity_id}")
     }))?).await?;
     assert_eq!(erased["erased"],true);
-    let replay = call("write_data_series",telemetry["arguments"].clone()).await?;
+    let replay = call("write_data_series",telemetry).await?;
     assert_eq!(replay["result"]["content"][0]["text"],"parent record is unavailable","{replay}");
 
     let followup = call("submit_data_followup", json!({
@@ -854,11 +830,14 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     })).await?;
     let workout_token = connected["result"]["structuredContent"]["token"].as_str()
         .with_context(||format!("missing exercise source token: {connected}"))?;
-    let csv = format!("Date,Workout Name,Exercise Name,Set Order,Weight,Reps\n{now},Fixture,Bench Press (Barbell),1,40,10\n{now},Fixture,Bench Press (Barbell),2,40,10\n");
-    let export = watch_tower_workout_csv::parse(&csv,"UTC",Some("kg"),true)?
-        .record_writes("policy-plan","exercise")?;
-    let mut actual = export["writes"][0].clone();
-    let set = actual["items"][0]["payload"].clone();
+    let set = json!({"exercise_id":"bench_press","variant_id":"barbell",
+        "set_type":"work","load_kg":40.0,"reps":10});
+    let mut actual = json!({
+        "domain_id":"policy-plan","record_type":"exercise","operation":"create_record",
+        "request_key":"exercise-import","occurred_at":now,"payload":{"timezone":"UTC"},
+        "source_identity":{"source_id":"strong","source_record_id":"exercise-import"},
+        "items":[{"payload":set},{"payload":set}]
+    });
     actual["payload"]["items"] = json!([{"label":"annotation"}]);
     actual["items"][0]["plan_target"] = json!({"plan_id":plan_id,"plan_revision":1,"position":1});
     actual["items"][1]["plan_target"] = json!({"plan_id":plan_id,"plan_revision":2,"position":2});
@@ -950,20 +929,5 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     let cleared = progress().await?;
     assert_eq!(cleared["result"]["structuredContent"]["total"]["matched_count"],0,"{cleared}");
     fga.abort();
-    Ok(())
-}
-
-fn run_provider_worker_fixture(python: &str, config: &Value) -> anyhow::Result<()> {
-    use std::{io::Write, process::{Command, Stdio}};
-
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../collectors/http-intake/worker_integration_fixture.py");
-    let mut child = Command::new(python)
-        .arg(script)
-        .stdin(Stdio::piped())
-        .spawn()?;
-    child.stdin.take().context("fixture stdin missing")?
-        .write_all(&serde_json::to_vec(config)?)?;
-    anyhow::ensure!(child.wait()?.success(), "provider worker integration fixture failed");
     Ok(())
 }

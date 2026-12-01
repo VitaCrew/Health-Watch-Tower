@@ -76,7 +76,7 @@ Use Super Tower to record a workout set, compare your sleep across weeks, or tra
 
 - A shared `/mcp` endpoint for AI agents and Bento-backed HTTP uploads at `/ingest/v1/events` and `/ingest/v1/series` using scoped source tokens.
 - Configurable Bento inputs for data streams and device protocols, directly or through a broker. Each stream maps messages to registered events or samples and forwards them to the shared HTTP endpoints with source credentials. [Input configuration and bundled MQTT example](docs/generic-event-ingestion.md#configure-bento-inputs)
-- Optional Bento pipelines for scheduled external API polling and signed webhooks, with normalized records written through the managed source API. [Source connections](docs/generic-event-ingestion.md#connect-a-background-runtime)
+- External collectors normalize provider data and submit it through the shared API. A managed source can write and reconcile its own records. [Source connections](docs/generic-event-ingestion.md#connect-a-background-runtime)
 
 ### 📦 Records & Data Types
 
@@ -97,7 +97,7 @@ Use Super Tower to record a workout set, compare your sleep across weeks, or tra
 
 ### 🚀 Deployment & Operations
 
-- Docker Compose for self-hosting, with optional MQTT profiles and configurable provider sync.
+- Docker Compose for self-hosting, with optional MQTT profiles.
 - Durable event intake through NATS JetStream and time-series storage in PostgreSQL with TimescaleDB.
 
 ---

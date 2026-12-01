@@ -25,9 +25,3 @@ async-nats = { version = "0.53", features = ["jetstream"] }
 futures-util = "0.3"
 jsonschema = "0.63.2"
 rumqttc = { version = "0.25.1", default-features = false }
-
-[dev-dependencies]
-watch-tower-apple-health-export = { path = "../../collectors/apple-health-export" }
-watch-tower-reference-catalog = { path = "../../collectors/reference-catalog" }
-watch-tower-workout-csv = { path = "../../collectors/workout-csv" }
-watch-tower-fit = { path = "../../collectors/fit", features = ["test-fixtures"] }

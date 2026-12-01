@@ -117,8 +117,6 @@ Register a series with `requires_record: true` when each batch belongs to a revi
 
 For a source that publishes a complete set of samples for a record, pass `snapshot_revision` to the same series endpoint. It must match the current parent record revision. One snapshot per revision replaces that parent's earlier samples for the same kind, source, and write provenance in one transaction. An empty snapshot clears them. Retry with the same request key and content. To replace a snapshot again, first revise the parent record. Snapshot batches accept up to 10,000 samples within the HTTP size limit. Append batches still accept 1 to 1,000 samples.
 
-The [external HTTP intake client](../collectors/http-intake/README.md) sends event and series batches with a source token. The same directory contains an optional Oura heart-rate and webhook collector.
-
 Collectors that use both source-token HTTP and OAuth MCP credentials can verify the subject on MCP requests. Read the registered source scope from `GET /ingest/v1/source`, then send the UTF-8 subject ID encoded as base64url without padding in `X-Watch-Tower-Expected-Subject`. The gateway checks it against the subject resolved from the MCP bearer.
 
 ## Connect a background runtime
@@ -164,7 +162,7 @@ state so pending deliveries and existing publisher bindings survive the upgrade.
 The smoke test covers delivery across API downtime and a Bento restart,
 replay deduplication, and source revocation.
 
-Run the HTTP uploads, MQTT, Hevy, and Liftosaur integration test from the repository root with local Docker and a
+Run the HTTP upload and MQTT integration test from the repository root with local Docker and a
 native Watch Tower build. The harness creates disposable containers and uses
 fixture identities and generated credentials.
 
@@ -193,19 +191,6 @@ Start the deployment with `docker compose --profile mqtt up -d`. Devices publish
 ```
 
 Bento posts each event to the source-authenticated HTTP intake with the nested JSON intact. MQTT uses a persistent broker session and Bento keeps pending deliveries in SQLite. The source credential maps the gateway to a single Watch Tower subject and its registered type allowlist.
-
-## Sync Hevy with Bento
-
-1. Register a record type with an object payload and an item schema. The workout payload has `resource_type`, `title`, and `provenance`. Set items include `exercise`, `exercise_index`, `set_index`, and `set_type`, with measurements such as `reps` and `weight_kg` when Hevy provides them.
-2. Use `begin_data_connection` in `managed` mode with that record type. Claim the connection, then set the returned token, domain, source ID, and record type in the `WATCH_TOWER_HEVY_*` variables in [the environment template](../.env.example).
-3. Set `WATCH_TOWER_HEVY_SYNC=1`, the authorized Hevy personal API key, and the matching Hevy account ID. The default polling interval is five minutes. Run `docker compose up -d --build`, or include `--profile mqtt-scoped` in the same command to enable MQTT too.
-4. To receive webhooks, configure the Hevy app and authorize the same account. Set `WATCH_TOWER_HEVY_WEBHOOK_SECRET` to the app signing secret and proxy only HTTPS POSTs for `/webhooks/hevy` to Bento's loopback port 4195. [Hevy authentication and webhooks](https://developers.hevy.com/authentication)
-
-Hevy sends a webhook when it creates a workout. Bento verifies the signature and account, enqueues the workout ID on its persistent volume, and fetches the details through the Hevy API. Scheduled runs read the last seven days of changes and apply new, edited, and deleted workouts using stable source identities. Keep the Bento volume across redeployments so pending deliveries and upstream deletions survive restarts. The current pipeline uses one configured Hevy account. Additional providers can use separate Bento stream configurations with the same Watch Tower HTTP endpoints. The integration test uses a fixture implementing the Hevy API contract.
-
-## Sync Liftosaur with Bento
-
-Register a record type with an item schema, claim a managed source for that type, and set the `WATCH_TOWER_LIFTOSAUR_*` values in [the environment template](../.env.example). Use a distinct source ID for each Liftosaur account. Enable the same `sync` profile. Bento polls the last seven days of history, follows the history cursor, and reconciles changes by history ID. The record contains reported targets and the number of unparsed set groups. Confirmed and warm-up sets are record items. An absent history entry leaves the stored record unchanged. [Liftosaur REST API](https://www.liftosaur.com/doc/api)
 
 ## Connect an AI agent
 
@@ -249,11 +234,7 @@ An AI agent can read authorized external data such as FHIR and map it to a regis
 
 For a FHIR R4 `Observation`, give each authorized upstream feed a stable Watch Tower source ID. Within that feed, use `Observation/{id}` as `source_identity.source_record_id` and keep `meta.versionId`, when present, in the registered provenance fields. Reconcile with `get_data_records` and use the returned Watch Tower revision as `expected_revision` on updates. This preserves the upstream version separately from the Watch Tower revision. Send the normalized fields for the registered schema and retain the original resource at the source. [FHIR R4 resource identity and versioning](https://hl7.org/fhir/R4/resource.html) · [FHIR R4 Observation](https://hl7.org/fhir/R4/observation.html)
 
-The [external CSV collector](../collectors/workout-csv/README.md) turns Strong and Hevy exports into records with source identities, revisions in the provenance payload, and one item per set. The [external reference catalog collector](../collectors/reference-catalog/README.md) uses the same tools for provider entries and preserves their source IDs, units, and licenses.
-
-The [Apple Health export collector](../collectors/apple-health-export/README.md) converts ZIP and XML snapshots into records and series. An authorized live collector can send samples through the shared HTTP intake as it receives them.
-
-The [FIT collector](../collectors/fit/README.md) validates and normalizes activity files into a parent record, strength-set items, and linked series batches.
+For file imports and provider catalogs, normalize the input in the external client. Use revisioned records for activities or catalog entries, record items for repeating details such as workout sets, and parent-linked series for telemetry. Preserve the upstream identity and version in the normalized data.
 
 For example, register `normalized.observation` with an integer `value` and a `provenance` object containing `source_id` and `source_version`. Submit a normalized item with `write_data_record`:
 

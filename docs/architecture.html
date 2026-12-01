@@ -378,13 +378,13 @@
       clients: {
         title: 'External client connections', short: 'Client connections', type: 'architecture',
         intro: 'Bento receives HTTP uploads and configured data streams. Apps and agents use MCP through the gateway.',
-        caption: 'HTTP uploads and configured protocol inputs feed the same event and sample endpoints. Provider sync uses the managed records API.',
+        caption: 'HTTP uploads and configured protocol inputs feed the same event and sample endpoints. External collectors can write normalized records through managed source endpoints.',
         notes: [
           'MCP verifies the OIDC token and checks scopes, consent, and domain relationships for the linked subject before running record, plan, goal, event, or series tools.',
           'A registered source uploads allowed events or samples using its source token. The Compose gateway routes uploads through Bento, which returns the API response. The API queues events in JetStream and commits samples to PostgreSQL.',
           'For each device or data stream, configure a compatible Bento input or use an upstream adapter to send HTTP uploads. Map each item to a registered event or sample. Forward it with credentials for the identified source so the API can enforce its allowed kinds.',
           'MQTT is one example. The bundled Compose profiles use Mosquitto. The single-source profile uses a source token, and the scoped profile signs a credential for the topic binding and channel. Both forward to the shared ingest endpoints.',
-          'When provider sync is enabled, Bento polls external APIs. Webhook integrations verify the notification and fetch details from the API. Bento normalizes the response and uses its managed source token to reconcile and write its own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
+          'External collectors own polling, webhook handling, and normalization. They use a managed source token to reconcile and write their own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
           'File imports use separate converters and submission tools. They can submit records over user MCP or managed records HTTP, and samples over the source-authenticated series API.'
         ],
         sources: [
@@ -395,8 +395,7 @@
           ['../services/bento/mqtt-scoped.yaml', 'Scoped MQTT configuration'],
           ['../services/bento/start.sh', 'Bento stream startup'],
           ['../compose.yaml', 'Bundled Compose profiles'],
-          ['../services/bento/resources.yaml', 'Bento record reconciliation and writes'],
-          ['../collectors/http-intake/README.md#send-normalized-exports', 'File import workflow'],
+          ['generic-event-ingestion.md#submit-agent-normalized-source-records', 'Normalized record imports'],
           ingestion
         ],
         related: ['connection', 'identity', 'ingestion'],
@@ -404,20 +403,20 @@
           height: 460,
           zones: [
             [22, 26, 228, 408, 'External inputs'],
-            [270, 26, 178, 218, 'NGINX gateway'],
-            [480, 138, 204, 296, 'Bento'],
+            [270, 26, 178, 408, 'NGINX gateway'],
+            [480, 138, 204, 206, 'Bento'],
             [712, 26, 226, 408, 'Super Tower API']
           ],
           nodes: [
             [40, 74, 192, 56, 'User MCP clients', 'Apps · agents · collectors', 'external'],
             [40, 178, 192, 56, 'HTTP sources', 'Devices · collectors · adapters', 'external'],
             [40, 270, 192, 56, 'Device & data streams', 'Publishers · telemetry feeds', 'external'],
-            [40, 362, 192, 56, 'External services', 'APIs · webhooks', 'external'],
+            [40, 362, 192, 56, 'External collectors', 'Normalized records', 'external'],
             [284, 74, 150, 56, 'MCP routing', 'OIDC user token'],
             [284, 178, 150, 56, 'Upload routing', 'Source token'],
             [494, 178, 176, 56, 'HTTP upload', 'Preserves source token', 'focal'],
             [494, 270, 176, 56, 'Protocol input', 'Normalize · identify source', 'focal'],
-            [494, 362, 176, 56, 'Provider sync', 'Optional · managed token', 'focal'],
+            [284, 362, 150, 56, 'Record routing', 'Managed source token'],
             [728, 74, 194, 56, 'User MCP · /mcp', 'Records · plans · goals'],
             [728, 178, 194, 82, 'Shared HTTP intake', '/ingest/v1/events · /series'],
             [728, 362, 194, 56, 'Managed records', '/connections/records/…']
@@ -430,8 +429,8 @@
             [[[670, 206], [728, 206]], 'emphasis'],
             [[[232, 298], [494, 298]]],
             [[[670, 298], [699, 298], [699, 240], [728, 240]]],
-            [[[232, 390], [494, 390]]],
-            [[[670, 390], [728, 390]]]
+            [[[232, 390], [284, 390]]],
+            [[[434, 390], [728, 390]]]
           ],
           labels: [[363, 284, 'Direct or via a broker']]
         })
@@ -709,7 +708,7 @@
         title: 'Standalone Docker Compose deployment', short: 'Deployment', type: 'deployment',
         intro: 'The gateway, Bento, API, JetStream, and database run on one host in a Compose network.',
         caption: 'The gateway exposes MCP and HTTP on host loopback. Bento handles uploads and configured streams. OIDC and OpenFGA are configured externally.',
-        notes: ['The default address is `127.0.0.1:17842`. The gateway sends event and sample uploads through Bento and other routes to the API.', 'A configured Bento stream can receive data directly or through a broker. The optional Compose MQTT profiles use Mosquitto. Provider sync uses configured polling or webhook streams.'],
+        notes: ['The default address is `127.0.0.1:17842`. The gateway sends event and sample uploads through Bento and other routes to the API.', 'A configured Bento stream can receive data directly or through a broker. The optional Compose MQTT profiles use Mosquitto. External collectors can forward normalized records through the gateway.'],
         sources: [['../compose.yaml', 'Compose service definitions'], runtime, ingestion],
         draw: () => graph('deployment', {
           height: 364,
@@ -788,7 +787,7 @@
         intro: 'An external collector normalizes wearable measurements and activities to shared time series and records.',
         caption: 'An AI agent starts a source connection. The collector fetches authorized data on a schedule that depends on the provider and device.',
         notes: ['The user grants the required provider permissions. The collector preserves upstream IDs and versions.', 'In Compose, HTTP sample uploads go through Bento to the series endpoint. Record operations use authorized MCP or the managed records API for a managed source. See the README for verification coverage from device connection through background sync.'],
-        sources: [['../example/wearable-activity.md', 'Wearable activity example'], ['../collectors/http-intake/README.md', 'External collector'], ingestion],
+        sources: [['../example/wearable-activity.md', 'Wearable activity example'], ingestion],
         related: ['clients', 'series', 'access'],
         draw: () => sequence('wearable', [['AI agent', 'User request'], ['Super Tower', 'Shared intake · queries'], ['External collector', 'Auth · normalization'], ['External provider', 'Wearable data']], [
           [0, 1, 'Begin connection over MCP'], [1, 0, 'Single-use claim code', 'return'], [0, 2, 'Share code with collector'],

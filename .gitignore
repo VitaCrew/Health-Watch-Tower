@@ -3,3 +3,5 @@
 !.env.example
 **/target/
 /.archify/
+__pycache__/
+*.py[cod]
