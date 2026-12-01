@@ -1,5 +1,6 @@
 mod tool_policy;
 mod data_management;
+mod correction_approval;
 
 use std::sync::Arc;
 
@@ -163,6 +164,7 @@ pub async fn handle(
                 .into_iter()
                 .chain(crate::state_machine::tools())
                 .chain(data_management::tools())
+                .chain(correction_approval::tools())
                 .chain(std::iter::once(overlap_review_tool()))
                 .filter_map(Tool::domain),
         )
@@ -271,6 +273,14 @@ pub async fn handle(
                     data_management::describe_type(&policy_pool, &domain_arguments).await
                 } else if name == "get_data_source_overview" {
                     data_management::source_overview(&policy_pool, &subject_id, &domain_arguments).await
+                } else if name == "propose_record_correction" {
+                    correction_approval::propose(
+                        &access, &domain_arguments, consent.context("correction requires write consent")?,
+                    ).await
+                } else if name == "get_record_correction_proposal" {
+                    correction_approval::get(&access, &domain_arguments).await
+                } else if name == "decide_record_correction" {
+                    correction_approval::decide(&access, &domain_arguments).await
                 } else if name == "list_data_types" {
                     let requested = domain_arguments["domain_id"].as_str().filter(|domain| !domain.is_empty());
                     if let Some(domain) = requested {

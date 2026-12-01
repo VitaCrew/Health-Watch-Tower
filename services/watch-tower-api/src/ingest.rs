@@ -21,6 +21,7 @@ use subtle::ConstantTimeEq;
 use crate::jetstream::Event;
 
 pub(crate) mod admission;
+mod source_failure;
 pub(crate) mod connections;
 mod mqtt_http;
 mod mqtt_broker;
@@ -70,18 +71,12 @@ fn mqtt_bridge_secret() -> Option<String> {
         .filter(|secret| secret.len() >= 32)
 }
 
-pub fn mcp_tools() -> Vec<Value> {
-    let mut tools = vec![
-        json!({"name":"list_data_types","description":"List Watch Tower's registered data types, schema versions, units and retention rules.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"}},"additionalProperties":false},
-            "annotations":{"readOnlyHint":true}}),
-        json!({"name":"write_data_event","description":"Validate and queue one event against its registered immutable JSON Schema. The authenticated person's subject is attached by Watch Tower. Optionally link it to a matching occurrence plan.",
+pub(crate) fn write_tool(storage: &str) -> Option<Value> {
+    Some(match storage {
+        "event" => json!({"name":"write_data_event","description":"Validate and queue one event against its registered immutable JSON Schema. The authenticated person's subject is attached by Watch Tower. Optionally link it to a matching occurrence plan.",
             "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"schema_version":{"type":"integer","minimum":1},"source_id":{"type":"string"},"event_key":{"type":"string"},"occurred_at":{"type":"string","format":"date-time"},"payload":{},"plan_id":{"type":"string"}},
             "required":["domain_id","kind","schema_version","source_id","event_key","occurred_at","payload"],"additionalProperties":false}}),
-        json!({"name":"get_data_events","description":"Read a bounded time range of events for a registered data type.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":1000},"offset":{"type":"integer","minimum":0}},
-            "required":["domain_id","kind","start","end"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
-        json!({
+        "series" => json!({
             "name":"write_data_series",
             "description":"Store a replay-safe batch of samples validated against a registered series schema.",
             "inputSchema":{
@@ -105,6 +100,34 @@ pub fn mcp_tools() -> Vec<Value> {
                 "additionalProperties":false
             }
         }),
+        "record" => json!({"name":"write_data_record","description":"Create, correct, or delete a versioned record of a registered type in any authorized domain. The domain's registered record contract validates payloads; records share revision history, plan links, retention controls, and domain-scoped consent.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},"operation":{"enum":["create_record","update_record","delete_record"]},"request_key":{"type":"string"},"id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"occurred_at":{"type":"string","format":"date-time"},"plan_id":{"type":"string"},"payload":{"type":"object"},
+                "source_identity":{"type":"object","description":"Stable upstream identity supplied on record creation. Reuse it on retries. A permanent erasure blocks new imports of this identity.","properties":{
+                    "source_id":{"type":"string","minLength":1,"maxLength":160},
+                    "source_record_id":{"type":"string","minLength":1,"maxLength":160}},
+                    "required":["source_id","source_record_id"],"additionalProperties":false},
+                "started_at":{"type":"string","format":"date-time"},"ended_at":{"type":"string","format":"date-time"},
+                "items":{"type":"array","maxItems":crate::timetable::record_formats::MAX_RECORD_ITEMS,"description":"Record details. On update omit to keep the current items, or supply their full list.",
+                    "items":{"type":"object","properties":{"payload":{"type":"object"},"plan_target":{"type":"object","properties":{
+                        "plan_id":{"type":"string","minLength":1},"plan_revision":{"type":"integer","minimum":1},
+                        "position":{"type":"integer","minimum":1,"maximum":30}
+                    },"required":["plan_id","plan_revision","position"],"additionalProperties":false}},
+                    "required":["payload"],"additionalProperties":false}}},
+            "required":["domain_id","record_type","operation"],"additionalProperties":false}}),
+        _ => return None,
+    })
+}
+
+pub fn mcp_tools() -> Vec<Value> {
+    let mut tools = vec![
+        json!({"name":"list_data_types","description":"List Watch Tower's registered data types, schema versions, units and retention rules.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"}},"additionalProperties":false},
+            "annotations":{"readOnlyHint":true}}),
+        write_tool("event").expect("registered write tool"),
+        json!({"name":"get_data_events","description":"Read a bounded time range of events for a registered data type.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":1000},"offset":{"type":"integer","minimum":0}},
+            "required":["domain_id","kind","start","end"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        write_tool("series").expect("registered write tool"),
         json!({
             "name":"get_data_series",
             "description":"Read a bounded time range of samples for a registered data series.",
@@ -182,6 +205,7 @@ pub fn mcp_tools() -> Vec<Value> {
                 "schema":{"type":"object"},"quantity_field":{"type":"string"},
                 "plan_schema":{"type":"object"},"item_schema":{"type":"object","description":"Optional JSON Schema for each record item payload."},"requires_plan":{"type":"boolean"},
                 "deduplicate_interval":{"type":"boolean"},
+                "correction_requires_approval":{"type":"boolean","description":"Require approval for record corrections. Once enabled, subsequent type registration cannot disable it."},
                 "confirm_once_per_plan":{"type":"boolean","description":"Keep one confirmed response per plan and replay matching confirmations. Requires allowed_responses and a response window on each plan."},
                 "plan_item_policy":{"type":"object","properties":{
                     "match_fields":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":64}},
@@ -190,20 +214,7 @@ pub fn mcp_tools() -> Vec<Value> {
                 "allowed_responses":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,
                     "items":{"type":"string","minLength":1,"maxLength":64}}
             },"required":["domain_id","kind","unit","retention_seconds","schema"],"additionalProperties":false}}),
-        json!({"name":"write_data_record","description":"Create, correct, or delete a versioned record of a registered type in any authorized domain. The domain's registered record contract validates payloads; records share revision history, plan links, retention controls, and domain-scoped consent.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},"operation":{"enum":["create_record","update_record","delete_record"]},"request_key":{"type":"string"},"id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"occurred_at":{"type":"string","format":"date-time"},"plan_id":{"type":"string"},"payload":{"type":"object"},
-                "source_identity":{"type":"object","description":"Stable upstream identity supplied on record creation. Reuse it on retries. A permanent erasure blocks new imports of this identity.","properties":{
-                    "source_id":{"type":"string","minLength":1,"maxLength":160},
-                    "source_record_id":{"type":"string","minLength":1,"maxLength":160}},
-                    "required":["source_id","source_record_id"],"additionalProperties":false},
-                "started_at":{"type":"string","format":"date-time"},"ended_at":{"type":"string","format":"date-time"},
-                "items":{"type":"array","maxItems":crate::timetable::record_formats::MAX_RECORD_ITEMS,"description":"Record details. On update omit to keep the current items, or supply their full list.",
-                    "items":{"type":"object","properties":{"payload":{"type":"object"},"plan_target":{"type":"object","properties":{
-                        "plan_id":{"type":"string","minLength":1},"plan_revision":{"type":"integer","minimum":1},
-                        "position":{"type":"integer","minimum":1,"maximum":30}
-                    },"required":["plan_id","plan_revision","position"],"additionalProperties":false}},
-                    "required":["payload"],"additionalProperties":false}}},
-            "required":["domain_id","record_type","operation"],"additionalProperties":false}}),
+        write_tool("record").expect("registered write tool"),
         json!({"name":"write_data_plan","description":"Create, revise, or delete a plan for a registered record type or event-count habit in any authorized domain. Link a matching record or event with its plan_id.",
             "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},"operation":{"enum":["create_plan","update_plan","delete_plan"]},"request_key":{"type":"string"},"id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"planned_at":{"type":"string","format":"date-time"},"payload":{"type":"object"}},
             "required":["domain_id","record_type","operation"],"additionalProperties":false}}),
@@ -295,6 +306,8 @@ fn validate_type(request: &TypeRequest) -> std::result::Result<(), (StatusCode, 
 
 pub async fn register_record_type(pool: &Pool, args: &Value) -> Result<Value> {
     let mut fields = args.as_object().context("invalid record type")?.clone();
+    let correction_requires_approval: Option<bool> = fields.remove("correction_requires_approval")
+        .map(serde_json::from_value).transpose()?;
     let plan_schema = fields.remove("plan_schema");
     let item_schema = fields.remove("item_schema");
     let requires_plan: Option<bool> = fields.remove("requires_plan").map(serde_json::from_value).transpose()?;
@@ -340,15 +353,16 @@ pub async fn register_record_type(pool: &Pool, args: &Value) -> Result<Value> {
     let retention = i64::try_from(request.retention_seconds)?;
     let client = pool.get().await?;
     let record_unit = quantity_field.map(|_| unit);
-    let record_type: String = client.query_opt(
+    let registered = client.query_opt(
         "INSERT INTO watch_tower.timetable_record_type AS record_type
             (id,quantity_field,unit,domain_id,record_schema,retention,plan_schema,requires_plan,
-             allowed_responses,deduplicate_interval,confirm_once_per_plan,plan_item_policy,plan_change_policy,item_schema)
+             allowed_responses,deduplicate_interval,confirm_once_per_plan,plan_item_policy,plan_change_policy,item_schema,correction_requires_approval)
          VALUES ($2,$3,$4,$1,$5,$6::bigint*interval '1 second',$7,coalesce($8,false),$9,
                  coalesce($10,false),coalesce($11,false),$12::jsonb,
-                 CASE WHEN $12::jsonb IS NULL THEN 'require_unlinked' ELSE 'preserve_linked_window' END,$13)
+                 CASE WHEN $12::jsonb IS NULL THEN 'require_unlinked' ELSE 'preserve_linked_window' END,$13,coalesce($14,false))
          ON CONFLICT (domain_id,id) DO UPDATE SET record_schema=excluded.record_schema, retention=excluded.retention,
-             plan_schema=coalesce(excluded.plan_schema,record_type.plan_schema)
+             plan_schema=coalesce(excluded.plan_schema,record_type.plan_schema),
+             correction_requires_approval=record_type.correction_requires_approval OR excluded.correction_requires_approval
          WHERE record_type.write_adapter IS NULL AND record_type.record_schema IS NOT NULL
            AND record_type.quantity_field IS NOT DISTINCT FROM excluded.quantity_field
            AND record_type.unit IS NOT DISTINCT FROM excluded.unit
@@ -358,10 +372,11 @@ pub async fn register_record_type(pool: &Pool, args: &Value) -> Result<Value> {
            AND ($11 IS NULL OR record_type.confirm_once_per_plan=excluded.confirm_once_per_plan)
            AND ($12 IS NULL OR record_type.plan_item_policy=excluded.plan_item_policy)
            AND ($13 IS NULL OR record_type.item_schema=excluded.item_schema)
-         RETURNING id",
-        &[&domain,&kind,&quantity_field,&record_unit,&request.schema,&retention,&plan_schema,&requires_plan,&allowed_responses,&deduplicate_interval,&confirm_once_per_plan,&plan_item_policy,&item_schema],
-    ).await?.context("record type is already registered with different semantics in this domain")?.get(0);
-    Ok(json!({"domain_id":domain,"kind":kind,"record_type":record_type,"schema":request.schema}))
+         RETURNING id,correction_requires_approval",
+        &[&domain,&kind,&quantity_field,&record_unit,&request.schema,&retention,&plan_schema,&requires_plan,&allowed_responses,&deduplicate_interval,&confirm_once_per_plan,&plan_item_policy,&item_schema,&correction_requires_approval],
+    ).await?.context("record type is already registered with different semantics in this domain")?;
+    Ok(json!({"domain_id":domain,"kind":kind,"record_type":registered.get::<_,String>(0),
+        "schema":request.schema,"correction_requires_approval":registered.get::<_,bool>(1)}))
 }
 
 async fn register_type_shared(
@@ -607,25 +622,49 @@ pub async fn domains(pool: &Pool) -> Result<Vec<String>> {
 }
 
 pub async fn list_types(pool: &Pool, domain: Option<&str>) -> Result<Value> {
+    Ok(Value::Array(type_entries(pool, domain, None).await?))
+}
+
+pub(crate) async fn describe_type(
+    pool: &Pool, domain: &str, storage: &str, id: &str, version: Option<i32>,
+) -> Result<Value> {
+    type_entries(pool, Some(domain), Some((storage, id, version))).await?
+        .pop().context("registered data type not found")
+}
+
+async fn type_entries(
+    pool: &Pool, domain: Option<&str>, selection: Option<(&str, &str, Option<i32>)>,
+) -> Result<Vec<Value>> {
     let db = pool.get().await?;
-    let rows = db.query(
+    let id = selection.map(|(_, id, _)| id);
+    let includes = |storage| selection.is_none_or(|(selected, _, _)| selected == storage);
+    let mut types = Vec::new();
+    if includes("event") {
+        let version = selection.and_then(|(_, _, version)| version);
+        let rows = db.query(
             "SELECT t.domain_id,t.kind,t.schema_version,t.schema,t.unit,extract(epoch from t.retention)::bigint,t.quantity_field
          FROM watch_tower.ingest_type t WHERE t.enabled AND ($1::text IS NULL OR t.domain_id=$1)
-         ORDER BY t.domain_id,t.kind,t.schema_version",
-            &[&domain],
+           AND ($2::text IS NULL OR t.kind=$2) AND ($3::integer IS NULL OR t.schema_version=$3)
+         ORDER BY t.domain_id,t.kind,CASE WHEN $2 IS NULL THEN t.schema_version ELSE -t.schema_version END
+         LIMIT CASE WHEN $2 IS NOT NULL THEN 1 END",
+            &[&domain,&id,&version],
         )
         .await?;
-    let mut types: Vec<Value> = rows.iter().map(|row|json!({"storage":"event","domain_id":row.get::<_,String>(0),"kind":row.get::<_,String>(1),
+        types.extend(rows.iter().map(|row|json!({"storage":"event","domain_id":row.get::<_,String>(0),"kind":row.get::<_,String>(1),
         "schema_version":row.get::<_,i32>(2),"schema":row.get::<_,Value>(3),"unit":row.get::<_,String>(4),
-        "retention_seconds":row.get::<_,i64>(5),"quantity_field":row.get::<_,Option<String>>(6)})).collect();
-    let record_rows = db.query(
+        "retention_seconds":row.get::<_,i64>(5),"quantity_field":row.get::<_,Option<String>>(6)})));
+    }
+    if includes("record") {
+        let record_rows = db.query(
         "SELECT id,domain_id,record_schema,unit,quantity_field,extract(epoch from retention)::bigint,
-                plan_schema,requires_plan,allowed_responses,deduplicate_interval,confirm_once_per_plan,plan_item_policy,item_schema
+                plan_schema,requires_plan,allowed_responses,deduplicate_interval,confirm_once_per_plan,plan_item_policy,item_schema,
+                correction_requires_approval
            FROM watch_tower.timetable_record_type
           WHERE ($1::text IS NULL OR domain_id=$1)
+            AND ($2::text IS NULL OR id=$2)
             AND id NOT LIKE 'generic_event_plan:%'
           ORDER BY domain_id,id",
-        &[&domain],
+        &[&domain,&id],
     ).await?;
     types.extend(record_rows.iter().map(|row|json!({
         "storage":"record","domain_id":row.get::<_,String>(1),"record_type":row.get::<_,String>(0),
@@ -634,20 +673,24 @@ pub async fn list_types(pool: &Pool, domain: Option<&str>) -> Result<Value> {
         "plan_schema":row.get::<_,Option<Value>>(6),"requires_plan":row.get::<_,bool>(7),
         "allowed_responses":row.get::<_,Option<Vec<String>>>(8),"deduplicate_interval":row.get::<_,bool>(9),
         "confirm_once_per_plan":row.get::<_,bool>(10),"plan_item_policy":row.get::<_,Option<Value>>(11),
-        "item_schema":row.get::<_,Option<Value>>(12)
+        "item_schema":row.get::<_,Option<Value>>(12),"correction_requires_approval":row.get::<_,bool>(13)
     })));
-    let profiles = db.query(
+    }
+    if includes("series") {
+        let profiles = db.query(
         "SELECT domain_id,kind,unit,extract(epoch from retention)::bigint,sample_schema,requires_record
            FROM watch_tower.series_profile WHERE ($1::text IS NULL OR domain_id=$1)
+             AND ($2::text IS NULL OR kind=$2)
           ORDER BY domain_id,kind",
-        &[&domain],
+        &[&domain,&id],
     ).await?;
     types.extend(profiles.iter().map(|row|json!({
         "storage":"series","domain_id":row.get::<_,String>(0),"kind":row.get::<_,String>(1),
         "unit":row.get::<_,String>(2),"retention_seconds":row.get::<_,i64>(3),"schema":row.get::<_,Value>(4),
         "requires_record":row.get::<_,bool>(5)
     })));
-    Ok(Value::Array(types))
+    }
+    Ok(types)
 }
 
 pub async fn write_mcp_event(pool: &Pool, subject: &str, args: &Value) -> Result<Value> {
@@ -695,7 +738,7 @@ pub async fn write_mcp_event(pool: &Pool, subject: &str, args: &Value) -> Result
     admission::admit(&tx, std::slice::from_ref(&event)).await.map_err(rejection)?;
     tx.commit().await?;
     drop(db);
-    let stream = crate::jetstream::enqueue(&event).await?;
+    let stream = crate::jetstream::enqueue(pool, &event).await?;
     Ok(json!({"status":"queued","stream":stream,"event_key":event.event_key}))
 }
 
@@ -1049,7 +1092,22 @@ async fn ingest_event(
             return Err((StatusCode::BAD_REQUEST, "event batches must contain 1 to 500 events".into()));
         }
     };
-    let mut client = state.pool.get().await.map_err(internal)?;
+    let kinds: Vec<_> = requests.iter().map(|request| request.kind.clone()).collect();
+    let response = ingest_authorized_events(&state.pool, &hash, requests, batch).await;
+    if let Err((status, _)) = &response {
+        let kinds: Vec<_> = kinds.iter().map(String::as_str).collect();
+        source_failure::record(&state.pool, &hash, "event", &kinds, *status).await;
+    }
+    response
+}
+
+async fn ingest_authorized_events(
+    pool: &Pool,
+    hash: &[u8],
+    requests: Vec<EventRequest>,
+    batch: bool,
+) -> std::result::Result<(StatusCode, Json<Value>), (StatusCode, String)> {
+    let mut client = pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
     let row = tx
         .query_opt(
@@ -1089,11 +1147,11 @@ async fn ingest_event(
     tx.commit().await.map_err(internal)?;
     drop(client);
     let receipt = if batch {
-        crate::jetstream::enqueue_many(&events).await.map_err(internal)?;
+        crate::jetstream::enqueue_many(pool, &events).await.map_err(internal)?;
         json!({"status":"queued","accepted":events.len()})
     } else {
         let event = &events[0];
-        let stream = crate::jetstream::enqueue(event).await.map_err(internal)?;
+        let stream = crate::jetstream::enqueue(pool, event).await.map_err(internal)?;
         json!({"status":"queued","stream":stream,"event_key":event.event_key})
     };
     Ok((StatusCode::ACCEPTED, Json(receipt)))

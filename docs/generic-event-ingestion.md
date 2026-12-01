@@ -148,6 +148,18 @@ Every event type supports an event-count goal. When it has a quantity field, it 
 
 Use `get_data_records` for current records of one registered type in a domain. Pass a `record_id` or a `payload_contains` object to match stored fields, including nested provenance fields. This also works for reference data registered by a source agent. The result omits expired or erased records and indicates whether it was truncated.
 
+Call `describe_data_type` with `domain_id`, `storage` (`record`, `event`, or `series`), and `type_id` to inspect one type's schema, retention, unit, and write contract. For events, omit `schema_version` for the highest active version or specify the version explicitly.
+
+Call `get_data_source_overview` with `domain_id` to see registered and pending collector connections for the authorized subject. Use `next_after_source_id` as the next request's `after_source_id`. Each source lists its authorized types and current connection status. Type rows show the latest timestamp evidenced by retained storage. For events, `last_event_queued_at` tracks JetStream acknowledgements observed and recorded by the service, separately from `last_stored_at`. `last_event_storage_failure_at` reflects outstanding terminal event storage failures. Older events and series may lack the new timestamps. `last_source_request_failure` reports the time and HTTP status of the most recent failed request from an authenticated collector for an allowed type. A failed event batch can report a failure for each type it contains. `potential_overlap` means multiple active sources can send the same type.
+
+### Review record corrections
+
+When registering a common record type, set `correction_requires_approval: true` to require review for `update_record`. The flag defaults to false for existing types. Once enabled, ordinary type re-registration preserves it. The shared write path also enforces the flag for managed collectors.
+
+A client with domain read and write access calls `propose_record_correction` using the normal correction fields and a stable `request_key`. It receives `pendingApproval` and a `proposal_id`. The author or a configured review client can call `get_record_correction_proposal` to see the current revision and the requested change while the proposal is pending. The requested change is input to the regular record validator and may undergo normalization on apply.
+
+Configure `WATCH_TOWER_RECORD_APPROVAL_CLIENT_IDS` with the OIDC client IDs of applications that collect the user's explicit review decision. Include those client IDs in `WATCH_TOWER_OIDC_CLIENT_IDS` as well. The review app signs in separately from the proposing client and calls `decide_record_correction` with `approve` or `reject`. The reviewer needs domain read and write access. Approval checks the proposer's linked identity, current write relationship, and original write consent, then applies the correction against its expected revision. The record write and applied proposal status commit together. A repeated decision returns the stored outcome, and a changed revision invalidates the outstanding proposal. Rejection leaves the record unchanged. Permanently erasing a record removes its proposals with it.
+
 All event intake paths check the linked plan before queueing. When a plan has a response window, the occurrence timestamp must be at or after its opening and strictly before its closing. The writer checks new links against the latest plan again before committing.
 
 Pass an optional `filter` when creating a habit. In CEL, `data` is the event or record's JSON payload. For example, with a registered `reading.session` type:

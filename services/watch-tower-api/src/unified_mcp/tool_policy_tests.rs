@@ -85,6 +85,8 @@ fn every_domain_tool_has_an_explicit_policy() {
     for definition in crate::ingest::mcp_tools()
         .into_iter()
         .chain(crate::state_machine::tools())
+        .chain(data_management::tools())
+        .chain(correction_approval::tools())
     {
         let name = definition["name"].as_str().expect("tool name").to_owned();
         assert!(

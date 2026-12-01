@@ -80,30 +80,46 @@ async fn consumer(max_deliver: i64) -> Result<(jetstream::stream::Stream, PullCo
     Ok((stream, consumer))
 }
 
-pub async fn enqueue(event: &Event) -> Result<String> {
-    enqueue_many(std::slice::from_ref(event)).await?;
+pub async fn enqueue(pool: &Pool, event: &Event) -> Result<String> {
+    enqueue_many(pool, std::slice::from_ref(event)).await?;
     Ok(STREAM.to_owned())
 }
 
-pub async fn enqueue_many(events: &[Event]) -> Result<()> {
+pub async fn enqueue_many(pool: &Pool, events: &[Event]) -> Result<()> {
     let js = jetstream::new(client().await?);
     let payloads = events
         .iter()
         .map(serde_json::to_vec)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    futures_util::stream::iter(payloads.into_iter().map(|payload| {
+    let mut acknowledgements = futures_util::stream::iter(payloads.into_iter().enumerate().map(|(index, payload)| {
         let js = js.clone();
         async move {
             js.publish("watch_tower.ingest.event", payload.into())
                 .await?
                 .await
                 .context("JetStream did not confirm durable event admission")?;
-            Ok::<(), anyhow::Error>(())
+            Ok::<usize, anyhow::Error>(index)
         }
     }))
-    .buffer_unordered(32)
-    .try_collect::<Vec<_>>()
-    .await?;
+    .buffer_unordered(32);
+    while let Some(index) = acknowledgements.try_next().await? {
+        if let Err(error) = mark_queued(pool, &events[index]).await {
+            eprintln!("could not persist an acknowledged event queue receipt: {error}");
+        }
+    }
+    Ok(())
+}
+
+async fn mark_queued(pool: &Pool, event: &Event) -> Result<()> {
+    let db = pool.get().await?;
+    let hash = crate::ingest::admission::payload_hash(event)?;
+    db.execute(
+        "UPDATE watch_tower.ingest_event_key SET queued_at=coalesce(queued_at,clock_timestamp())
+         WHERE (subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload_hash)=($1,$2,$3,$4,$5,$6,$7,$8)
+           AND requested_plan_id IS NOT DISTINCT FROM $9 AND queued_at IS NULL",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
+          &event.schema_version,&event.occurred_at,&hash.as_ref(),&event.plan_id],
+    ).await?;
     Ok(())
 }
 

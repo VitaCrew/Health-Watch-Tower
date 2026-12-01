@@ -191,6 +191,18 @@ CREATE FUNCTION watch_tower.record_revision_retained(
     SELECT watch_tower.retention_allows(least(p_current_at,p_revision_at),p_retention);
 $$;
 
+CREATE FUNCTION watch_tower.goal_period_bounds(
+    p_day date,p_starts_on date,p_cadence text,p_timezone text
+) RETURNS TABLE(anchor date,start_date date,end_date date,closed boolean)
+LANGUAGE sql STABLE STRICT AS $$
+    SELECT first_day.anchor,greatest(first_day.anchor,p_starts_on),last_day.end_date,
+           (last_day.end_date::timestamp AT TIME ZONE p_timezone)<=now()
+    FROM (SELECT CASE WHEN p_cadence='weekly'
+        THEN p_day-(extract(isodow FROM p_day)::integer-1) ELSE p_day END AS anchor) first_day
+    CROSS JOIN LATERAL (SELECT first_day.anchor+CASE WHEN p_cadence='weekly' THEN 7 ELSE 1 END AS end_date) last_day
+    WHERE last_day.end_date>p_starts_on;
+$$;
+
 CREATE FUNCTION watch_tower.record_overlap_candidate(
     a watch_tower.record,b watch_tower.record,p_deduplicate boolean,p_retention interval,p_enforce_retention boolean
 ) RETURNS boolean LANGUAGE sql STABLE AS $$

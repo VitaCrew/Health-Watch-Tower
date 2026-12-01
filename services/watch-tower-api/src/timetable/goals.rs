@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 #[cfg(test)]
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Pool;
@@ -252,14 +252,27 @@ async fn query_timetable(
     let habits = client.query(
         "SELECT h.id,h.title,h.cadence,h.target_value,coalesce(zone.name,'UTC'),h.starts_on,h.revision,
                 rule.aggregation, rule.record_type, kind.quantity_field, kind.unit, kind.completion_filter,
-                rule.ingest_kind, h.cel_filter, h.schedule, h.followup_role
+                rule.ingest_kind, h.cel_filter, h.schedule, h.followup_role,
+                periods.anchors,periods.starts,periods.ends
            FROM watch_tower.recurring_action h
            JOIN watch_tower.timetable_goal_rule rule ON (rule.id,rule.domain_id)=(h.goal_rule_id,h.domain_id)
            LEFT JOIN watch_tower.timetable_record_type kind
              ON (kind.domain_id,kind.id)=(rule.domain_id,rule.record_type)
            LEFT JOIN pg_timezone_names zone ON zone.name=h.timezone
+           CROSS JOIN LATERAL (
+               SELECT array_agg(b.anchor ORDER BY b.anchor) AS anchors,
+                      array_agg(b.start_date ORDER BY b.anchor) AS starts,
+                      array_agg(b.end_date ORDER BY b.anchor) AS ends
+               FROM (
+                   SELECT DISTINCT bounds.anchor,bounds.start_date,bounds.end_date
+                   FROM generate_series(0,$4::date-greatest($3::date,h.starts_on)) day(offset_days)
+                   CROSS JOIN LATERAL watch_tower.goal_period_bounds(
+                       greatest($3::date,h.starts_on)+day.offset_days,h.starts_on,h.cadence,coalesce(zone.name,'UTC')
+                   ) bounds
+               ) b
+           ) periods
           WHERE (h.subject_id,h.domain_id)=($1,$2) AND h.deleted_at IS NULL ORDER BY h.created_at,h.id",
-        &[&subject, &domain],
+        &[&subject, &domain, &start, &end],
     ).await?;
     let mut items = Vec::with_capacity(habits.len());
     for habit in habits {
@@ -284,24 +297,17 @@ async fn query_timetable(
         let followup_role: Option<&str> = habit.get(15);
         let filter = expression.map(Filter::compile).transpose()?;
         let action = schedule.is_some().then_some(id.as_str());
-        let lower = start.max(begins);
-        let first_period = period_start(lower, &cadence);
-        let last_period = period_start(end, &cadence);
+        let anchors: Vec<NaiveDate> = habit.get(16);
+        let starts: Vec<NaiveDate> = habit.get(17);
+        let ends: Vec<NaiveDate> = habit.get(18);
         if aggregation == "plan_completion" {
-            let last_day = last_period + chrono::Duration::days(if cadence == "weekly" { 6 } else { 0 });
+            let last_day = ends.last().and_then(|end| end.pred_opt()).context("invalid goal periods")?;
             materialize_occurrences(
-                client, subject, domain, first_period, last_day, record_type.as_deref(), action,
+                client, subject, domain, anchors[0], last_day, record_type.as_deref(), action,
             ).await?;
         }
         let mut periods = Vec::new();
-        let mut period = first_period;
-        while period <= last_period {
-            let period_end = if cadence == "weekly" {
-                period + chrono::Duration::days(7)
-            } else {
-                period + chrono::Duration::days(1)
-            };
-            let interval_start = period.max(begins);
+        for ((period, interval_start), period_end) in anchors.into_iter().zip(starts).zip(ends) {
             let progress = Period {
                 subject,
                 domain,
@@ -318,7 +324,6 @@ async fn query_timetable(
             periods.push(json!({"period_start":period,"period_end_exclusive":period_end,"actual":actual,"target":target,
                 "complete":actual >= i64::from(target),"manual_status":progress.manual_status,
                 "completed_count":progress.completed_count,"planned_count":progress.planned_count}));
-            period = period_end;
         }
         let mut item = json!({"recurring_action_id":id,"title":title,"record_type":record_type,"event_kind":ingest_kind,"aggregation":aggregation,"unit":if aggregation == "plan_completion" { Some("%") } else if aggregation=="event_count" {Some("events")} else {unit.as_deref()},"cadence":cadence,"target":target,"timezone":timezone,"revision":revision,"schedule":schedule,"periods":periods});
         if let Some(expression) = expression {
@@ -377,14 +382,6 @@ fn parse_date(value: Option<&str>, field: &str) -> Result<NaiveDate> {
         .context("missing date")?
         .parse()
         .with_context(|| format!("invalid {field} date"))
-}
-
-fn period_start(date: NaiveDate, cadence: &str) -> NaiveDate {
-    if cadence == "weekly" {
-        date - chrono::Duration::days(i64::from(date.weekday().num_days_from_monday()))
-    } else {
-        date
-    }
 }
 
 fn new_id() -> Result<String> {

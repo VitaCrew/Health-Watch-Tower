@@ -113,6 +113,12 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         "payload does not match registered JSON Schema"
     );
     assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
+    let last_failure: i32 = pool.get().await?.query_one(
+        "SELECT http_status FROM watch_tower.ingest_source_failure
+         WHERE (subject_id,domain_id,source_id,storage,type_id)=($1,$1,$2,'event',$3)",
+        &[&subject,&device,&kind],
+    ).await?.get(0);
+    assert_eq!(last_failure, 422);
 
     let conflict = http_batch(vec![event("duplicate-key",json!(1)),event("duplicate-key",json!(2))])
         .send().await?;
@@ -214,6 +220,13 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     })
     .await
     .context("writer did not acknowledge all retries")??;
+    let queued_and_stored: i64 = pool.get().await?.query_one(
+        "SELECT count(*) FROM watch_tower.ingest_event_key
+         WHERE (subject_id,domain_id,source_id)=($1,$1,$2) AND event_key IN ('retry','other')
+           AND queued_at IS NOT NULL AND persisted",
+        &[&subject, &device],
+    ).await?.get(0);
+    assert_eq!(queued_and_stored, 2);
     let conflict = http_batch(vec![event("would-publish",json!(5)),event("retry",json!(13))])
         .send().await?;
     assert_eq!(conflict.status(),StatusCode::UNPROCESSABLE_ENTITY);
@@ -267,7 +280,7 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     assert!(write_mcp_event(&pool,&subject,&admitted_conflict).await.is_err());
     // A direct broker delivery still cannot replace the original event.
     let admitted_conflict: Event = serde_json::from_value(admitted_conflict)?;
-    crate::jetstream::enqueue(&admitted_conflict).await?;
+    crate::jetstream::enqueue(&pool, &admitted_conflict).await?;
     let conflict_sequence = stream.info().await?.state.last_sequence;
     let malformed_sequence = jetstream
         .publish("watch_tower.ingest.event", "invalid JSON".into())

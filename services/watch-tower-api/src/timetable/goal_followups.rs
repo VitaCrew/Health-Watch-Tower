@@ -170,9 +170,8 @@ pub async fn reconcile(
            FROM watch_tower.goal_period_evaluation e
            JOIN watch_tower.recurring_action h ON (h.subject_id,h.domain_id,h.id)=(e.subject_id,e.domain_id,e.habit_id)
            JOIN watch_tower.timetable_goal_rule rule ON (rule.id,rule.domain_id)=(h.goal_rule_id,h.domain_id)
-          CROSS JOIN LATERAL (
-              SELECT greatest(e.period_start,h.starts_on) AS period_start,
-                     e.period_start+CASE WHEN h.cadence='weekly' THEN 7 ELSE 1 END AS period_end
+          CROSS JOIN LATERAL watch_tower.goal_period_bounds(
+              e.period_start,h.starts_on,h.cadence,h.timezone
           ) period
           WHERE (e.subject_id,e.domain_id)=($1,$2) AND e.missed AND h.deleted_at IS NULL
             AND CASE $3::text
@@ -182,9 +181,9 @@ pub async fn reconcile(
                 WHEN 'checkin' THEN h.id=$4 AND rule.aggregation='checkin'
                 ELSE false END
             AND (rule.aggregation='plan_completion' OR $5::timestamptz IS NULL OR
-                 ($5::timestamptz AT TIME ZONE h.timezone)::date >= period.period_start AND
-                 ($5::timestamptz AT TIME ZONE h.timezone)::date < period.period_end)
-            AND ($6::date IS NULL OR ($6>=period.period_start AND $6<period.period_end))",
+                 ($5::timestamptz AT TIME ZONE h.timezone)::date >= period.start_date AND
+                 ($5::timestamptz AT TIME ZONE h.timezone)::date < period.end_date)
+            AND ($6::date IS NULL OR ($6>=period.start_date AND $6<period.end_date))",
         &[&subject,&domain,&input,&key,&occurrence,&day],
     ).await?;
     for row in candidates {
@@ -215,19 +214,15 @@ async fn progress_for_habit(
         .query_opt(
             "SELECT rule.aggregation,coalesce(rule.ingest_kind,rule.record_type,''),
                 kind.quantity_field,kind.completion_filter,h.target_value,h.timezone,
-                greatest($4::date,h.starts_on),bounds.period_end,
-                (bounds.period_end::timestamp AT TIME ZONE h.timezone)<=now(),h.cel_filter,h.followup_role,
+                bounds.start_date,bounds.end_date,bounds.closed,h.cel_filter,h.followup_role,
                 h.schedule IS NOT NULL
            FROM watch_tower.recurring_action h
            JOIN watch_tower.timetable_goal_rule rule ON (rule.id,rule.domain_id)=(h.goal_rule_id,h.domain_id)
            LEFT JOIN watch_tower.timetable_record_type kind
              ON (kind.domain_id,kind.id)=(rule.domain_id,rule.record_type)
-          CROSS JOIN LATERAL (
-              SELECT $4::date+CASE WHEN h.cadence='weekly' THEN 7 ELSE 1 END AS period_end
-          ) bounds
+          CROSS JOIN LATERAL watch_tower.goal_period_bounds($4,h.starts_on,h.cadence,h.timezone) bounds
           WHERE h.subject_id=$1 AND rule.domain_id=$2 AND h.id=$3 AND h.deleted_at IS NULL
-            AND (h.cadence='daily' OR extract(isodow FROM $4::date)=1)
-            AND bounds.period_end>h.starts_on",
+            AND bounds.anchor=$4",
             &[&subject, &domain, &habit, &period],
         )
         .await?

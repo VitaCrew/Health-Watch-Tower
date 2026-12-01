@@ -166,6 +166,50 @@ async fn weekly_goal_does_not_depend_on_dates_viewed() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
+async fn weekly_goal_uses_same_local_period_for_timetable_evaluation_and_correction() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let (account,domain,kind) = ("local-period-owner","local-period","observation");
+    subject(&pool,account).await?;
+    crate::ingest::register_record_type(&pool,&json!({
+        "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":315360000,
+        "schema":{"type":"object"}
+    })).await?;
+    let november = chrono::NaiveDate::from_ymd_opt(Utc::now().year()-1,11,1).context("November")?;
+    let sunday = november + Days::new(u64::from((7-november.weekday().num_days_from_sunday())%7));
+    let monday = sunday - Days::new(6);
+    let end = sunday + Days::new(1);
+    let action = crate::ingest::create_habit(&pool,account,&json!({
+        "domain_id":domain,"record_type":kind,"title":"Weekly entry","aggregation":"count",
+        "cadence":"weekly","target_value":1,"timezone":"America/New_York","starts_on":sunday
+    })).await?;
+    let id = action["recurring_action_id"].as_str().context("action id")?;
+    assert!(evaluate(&pool,account,domain,id,sunday).await.is_err());
+    let observation = crate::ingest::write_record(&pool,account,"fixture",&json!({
+        "domain_id":domain,"record_type":kind,"operation":"create_record","request_key":"old",
+        "occurred_at":sunday.and_hms_opt(3,59,59).unwrap().and_utc(),"payload":{}
+    })).await?;
+    let first = read(&pool,account,domain,sunday,sunday).await?;
+    assert_eq!(first["habits"][0]["periods"][0]["period_start"],json!(monday));
+    assert_eq!(first["habits"][0]["periods"][0]["period_end_exclusive"],json!(end));
+    assert_eq!(first["habits"][0]["periods"][0]["actual"],0);
+    assert_eq!(evaluate(&pool,account,domain,id,monday).await?["met"],false);
+
+    crate::ingest::write_record(&pool,account,"fixture",&json!({
+        "domain_id":domain,"record_type":kind,"operation":"update_record","id":observation["id"],"expected_revision":1,
+        "occurred_at":end.and_hms_opt(4,59,59).unwrap().and_utc(),"payload":{}
+    })).await?;
+    assert!(!pool.get().await?.query_one(
+        "SELECT missed FROM watch_tower.goal_period_evaluation WHERE (subject_id,domain_id,habit_id)=($1,$2,$3)",
+        &[&account,&domain,&id],
+    ).await?.get::<_,bool>(0));
+    assert_eq!(read(&pool,account,domain,sunday,sunday).await?["habits"][0]["periods"][0]["actual"],1);
+    assert_eq!(evaluate(&pool,account,domain,id,monday).await?["actual"],1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
 async fn plan_completion_excludes_expired_actual_before_cleanup() -> Result<()> {
     let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
     let pool = crate::store::connect(fixture.url()).await?;

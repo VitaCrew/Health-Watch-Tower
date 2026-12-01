@@ -107,16 +107,8 @@ pub(crate) async fn call(
         }
         STATUS => {
             let row = tx.query_opt(
-                "SELECT c.mode, CASE
-                    WHEN c.revoked_at IS NOT NULL THEN 'revoked'
-                    WHEN c.code_hash IS NOT NULL THEN CASE WHEN c.expires_at<=now() THEN 'expired' ELSE 'pending' END
-                    WHEN c.claimed_at IS NOT NULL THEN CASE
-                        WHEN s.write_grant_id=c.write_grant_id AND watch_tower.ingest_source_active(s) THEN 'active'
-                        ELSE 'inactive' END
-                    WHEN c.expires_at<=now() THEN 'expired' ELSE 'pending' END
-                 FROM watch_tower.data_connection c LEFT JOIN watch_tower.ingest_source s
-                   USING(subject_id,domain_id,source_id)
-                 WHERE (c.subject_id,c.domain_id,c.source_id)=($1,$2,$3)",
+                "SELECT mode,status FROM watch_tower.data_source_status
+                 WHERE (subject_id,domain_id,source_id)=($1,$2,$3) AND mode IS NOT NULL",
                 &[&subject,&domain,&source],
             ).await?.context("connection not found")?;
             json!({"source_id":source,"mode":row.get::<_,&str>(0),"status":row.get::<_,&str>(1)})
@@ -309,7 +301,7 @@ pub(super) async fn records(
         }
         _ => return Err((StatusCode::NOT_FOUND, "unknown record operation".into())),
     };
-    result.map(Json).map_err(|error| {
+    let response = result.map(Json).map_err(|error| {
         let erased_source = crate::timetable::domain_records::ERASED_SOURCE_IDENTITY;
         if error.to_string() == erased_source {
             (
@@ -324,5 +316,11 @@ pub(super) async fn records(
                 "record rejected by its source scope or record contract".into(),
             )
         }
-    })
+    });
+    if operation == "write" {
+        if let (Err((status, _)), Some(kind)) = (&response, args["record_type"].as_str()) {
+            super::source_failure::record(&state.pool, &hash, "record", &[kind], *status).await;
+        }
+    }
+    response
 }

@@ -14,6 +14,7 @@ pub(super) enum Policy {
     DomainRead,
     DomainWrite,
     DomainReadWrite,
+    CorrectionReviewer,
     TypeRegistry,
     Dispatcher,
 }
@@ -31,8 +32,10 @@ impl Tool {
     pub(super) fn domain(definition: Value) -> Option<Self> {
         let policy = match definition["name"].as_str()? {
             "list_data_types" => Policy::TypeRegistry,
+            "decide_record_correction" => Policy::CorrectionReviewer,
             "describe_data_type"
             | "get_data_source_overview"
+            | "get_record_correction_proposal"
             | "get_data_events"
             | "get_data_records"
             | "get_data_series"
@@ -54,7 +57,7 @@ impl Tool {
             | "register_event_type"
             | "register_record_type" => Policy::DomainWrite,
             "evaluate_data_habit" | "register_state_machine" | "submit_data_followup"
-            | "review_data_record_overlap" => {
+            | "review_data_record_overlap" | "propose_record_correction" => {
                 Policy::DomainReadWrite
             }
             _ => return None,
@@ -77,7 +80,7 @@ impl Policy {
         }
         match self {
             Self::DomainRead | Self::TypeRegistry => access.read,
-            Self::DomainReadWrite => access.read && access.write,
+            Self::DomainReadWrite | Self::CorrectionReviewer => access.read && access.write,
             _ => access.write,
         }
     }
@@ -168,6 +171,7 @@ impl Access<'_> {
             .filter(|tool| match tool.policy {
                 Policy::Dispatcher => self.dispatcher(),
                 Policy::TypeRegistry => self.unscoped_registry(),
+                Policy::CorrectionReviewer if !super::correction_approval::reviewer(self.principal) => false,
                 policy => registered.iter().filter_map(|domain| domains.get(domain.as_str()))
                     .any(|access| policy.allows(access)),
             })
@@ -186,6 +190,9 @@ impl Access<'_> {
         if policy == Policy::TypeRegistry && requested_domain.is_empty() {
             return Ok((self.unscoped_registry(), None));
         }
+        if policy == Policy::CorrectionReviewer && !super::correction_approval::reviewer(self.principal) {
+            return Ok((false, None));
+        }
         let action = policy.action();
         let domain = requested_domain;
         let (allowed, consent) = self.domain(domain, action).await?;
@@ -194,7 +201,7 @@ impl Access<'_> {
             write: action == "write" && allowed,
             erasure_hold: policy != Policy::TypeRegistry && self.erasure_hold(domain).await?,
         };
-        if policy == Policy::DomainReadWrite && allowed {
+        if matches!(policy, Policy::DomainReadWrite | Policy::CorrectionReviewer) && allowed {
             access.read = self.domain(domain, "read").await?.0;
             if !access.read {
                 return Ok((false, None));

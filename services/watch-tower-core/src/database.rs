@@ -47,6 +47,7 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
                           AND attname='depends_on_previous_state' AND NOT attisdropped)
                     AND to_regclass('watch_tower.retained_record') IS NOT NULL
                     AND to_regclass('watch_tower.retained_record_revision') IS NOT NULL
+                    AND to_regprocedure('watch_tower.goal_period_bounds(date,date,text,text)') IS NOT NULL
                     AND to_regprocedure('watch_tower.followup_invalid_reason(text)') IS NOT NULL
                     AND to_regprocedure('watch_tower.lock_retained_series_parent(text,text,text)') IS NOT NULL
                     AND EXISTS (SELECT FROM pg_attribute
@@ -74,6 +75,15 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
             .await
             .context("installing data connection lifecycle")?;
     }
+    let has_source_overview: bool = tx
+        .query_one("SELECT to_regclass('watch_tower.data_source_status') IS NOT NULL", &[])
+        .await?
+        .get(0);
+    if !has_source_overview {
+        tx.batch_execute(include_str!("../migrations/data-source-overview.sql"))
+            .await
+            .context("installing data source status and series storage timestamps")?;
+    }
     let has_mqtt_binding: bool = tx
         .query_one("SELECT to_regclass('watch_tower.mqtt_source_binding') IS NOT NULL", &[])
         .await?
@@ -90,6 +100,23 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
     if !has_broker_state {
         tx.batch_execute(include_str!("../migrations/mqtt-broker-state.sql"))
             .await.context("installing MQTT broker reconciliation state")?;
+    }
+    let has_correction_approvals: bool = tx
+        .query_one("SELECT to_regclass('watch_tower.record_correction_proposal') IS NOT NULL", &[])
+        .await?
+        .get(0);
+    if !has_correction_approvals {
+        tx.batch_execute(include_str!("../migrations/record-correction-approval.sql"))
+            .await
+            .context("installing record correction approvals")?;
+    }
+    let has_queue_receipts: bool = tx.query_one(
+        "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='watch_tower.ingest_event_key'::regclass
+                        AND attname='queued_at' AND NOT attisdropped)", &[],
+    ).await?.get(0);
+    if !has_queue_receipts {
+        tx.batch_execute(include_str!("../migrations/event-queue-receipts.sql"))
+            .await.context("installing event queue receipts")?;
     }
     tx.commit().await?;
     Ok(())

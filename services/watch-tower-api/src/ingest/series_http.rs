@@ -32,6 +32,19 @@ pub(super) async fn write_source_series(
     hash: &[u8],
     request: SeriesRequest,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let kind = request.kind.clone();
+    let result = write_authorized_series(pool, hash, request).await;
+    if let Err((status, _)) = &result {
+        super::source_failure::record(pool, hash, "series", &[&kind], *status).await;
+    }
+    result
+}
+
+async fn write_authorized_series(
+    pool: &deadpool_postgres::Pool,
+    hash: &[u8],
+    request: SeriesRequest,
+) -> Result<Json<Value>, (StatusCode, String)> {
     ensure_identifier(&request.kind, "kind")?;
     ensure_identifier(&request.request_key, "request_key")?;
     let mut client = pool.get().await.map_err(internal)?;

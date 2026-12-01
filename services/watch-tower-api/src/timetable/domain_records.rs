@@ -34,6 +34,22 @@ pub(crate) async fn write(
     bindings: &crate::store::AccountBindings,
     source_hash: Option<&[u8]>,
 ) -> Result<Value> {
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    let response = write_in(&tx, subject, actor, args, bindings, source_hash, false).await?;
+    tx.commit().await?;
+    Ok(response)
+}
+
+pub(crate) async fn write_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    subject: &str,
+    actor: &str,
+    args: &Value,
+    bindings: &crate::store::AccountBindings,
+    source_hash: Option<&[u8]>,
+    approved_correction: bool,
+) -> Result<Value> {
     let domain = field(args, "domain_id")?;
     let operation = field(args, "operation")?;
     let create = operation == "create_record";
@@ -46,10 +62,8 @@ pub(crate) async fn write(
         ensure!(create, "source identity can only be supplied on record creation");
         source_lineage(identity)
     }).transpose()?;
-    let mut client = pool.get().await?;
-    let tx = client.transaction().await?;
     ensure!(
-        crate::store::lock_active_subject(&*tx, subject).await?,
+        crate::store::lock_active_subject(tx, subject).await?,
         "subject is unavailable"
     );
     super::goal_followups::lock_domain(&tx, subject, domain).await?;
@@ -115,12 +129,16 @@ pub(crate) async fn write(
             "SELECT quantity_field,record_schema,
                 coalesce(watch_tower.ingestion_time_allows($3,$3,retention),true),
                 write_adapter='external',record_write_policy,record_change_policy,confirm_once_per_plan,item_schema,
-                payload_normalizer::oid
+                payload_normalizer::oid,correction_requires_approval
            FROM watch_tower.timetable_record_type WHERE (id,domain_id)=($1,$2) FOR SHARE",
             &[&kind, &domain, &time],
         )
         .await?
         .context("unknown record type for this domain")?;
+    ensure!(
+        operation != "update_record" || !registry.get::<_, bool>(9) || approved_correction,
+        "this record type requires a correction proposal and approval"
+    );
     ensure!(
         registry.get::<_, Option<bool>>(3) != Some(true),
         "use the connector that owns this record type"
@@ -315,7 +333,6 @@ pub(crate) async fn write(
         )
         .await?;
     }
-    tx.commit().await?;
     Ok(response)
 }
 
