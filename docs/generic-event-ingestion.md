@@ -52,11 +52,11 @@ An MCP client with active `records.write` consent and domain writer access can c
 
 To hand off a connection to a publisher or collector, call `begin_data_connection` with the same source scope and a `mode` of `external` or `managed`. Watch Tower checks the domain's registered types before issuing a claim code and checks them again at exchange. The authorized recipient sends the code as the bearer for `POST /ingest/v1/connections/claim` with the same `mode` in the JSON body. The code expires after ten minutes and can be exchanged for a source token once. `get_data_connection` reports the lifecycle status, and `revoke_data_connection` disables the source token.
 
-A collector using `managed` mode can use its source token with `POST /ingest/v1/connections/records/write` and `/ingest/v1/connections/records/query`. The write endpoint accepts the `write_data_record` arguments. The reconciliation query requires a `payload_contains.provenance` filter and returns only the source's own record IDs, revisions, and provenance. A write for a permanently erased source identity returns HTTP `410 Gone`, including after the source reconnects. Provider authorization and MQTT permissions are configured separately from the claim exchange.
+A collector using `managed` mode can use its source token with `POST /ingest/v1/connections/records/write` and `/ingest/v1/connections/records/query`. The write endpoint accepts the `write_data_record` arguments. The reconciliation query requires a `payload_contains.provenance` filter and returns only the source's own record IDs, revisions, and provenance. A write for a permanently erased source identity returns HTTP `410 Gone`, including after the source reconnects. External adapters manage their upstream credentials.
 
 Then send events with that source token. The event body has no subject or source fields; Watch Tower takes both from the credential mapping.
 
-In the default Compose deployment, send `POST /ingest/v1/events` and `POST /ingest/v1/series` to the same origin as `/mcp` (loopback port 17842 by default). The gateway routes these uploads through Bento. Bento forwards the source bearer, request body, and media type to Watch Tower and returns its status, response body, and content type. Watch Tower validates source permissions and payloads. An upstream connection failure returns `502`. Retry with the original event or request key.
+In the default Compose deployment, send `POST /ingest/v1/events` and `POST /ingest/v1/series` to the same origin as `/mcp` (loopback port 17842 by default). The gateway forwards these uploads directly to the API, preserving the source bearer, body, media type, and API response. Watch Tower validates source permissions and payloads. An upstream connection failure returns `502`. Retry with the original event or request key.
 
 ```json
 {
@@ -127,61 +127,16 @@ Collectors that use both source-token HTTP and OAuth MCP credentials can verify 
 
 External runtimes send events or samples through the existing HTTP endpoints and use their authorized MCP bearer for records. External clients can use the managed connection routes for record reconciliation and writes. Those routes are scoped to permitted record types and to records created by that source. Use `get_data_connection` to inspect the connection and `revoke_data_connection` to stop subsequent source requests. On reconnect after a revoke, use the same identity and source ID to preserve record lineage.
 
-## Configure Bento inputs
+## Connect an external adapter
 
-Configure a Bento stream with an input that supports the source protocol. The input can receive directly from the source or through a broker. An upstream adapter can also convert the payload and use the gateway's HTTP upload path.
+Run protocol adapters and broker consumers in the external source environment. Map messages to registered events or samples, keep stable keys for retries, and submit them with the identified source's credentials to `/ingest/v1/events` or `/ingest/v1/series`.
 
-Map messages to registered events or samples, preserve their stable keys for retries, and forward them to `/ingest/v1/events` or `/ingest/v1/series` with credentials for the identified source. Watch Tower applies the source's permitted kinds and schema checks. The included MQTT stream definitions below connect to a separately operated broker.
-
-### MQTT devices through an external broker
-
-For per-source MQTT credentials, configure an external Mosquitto broker with Dynamic Security enabled and provision the `watchtower-admin` user on that broker. In the Compose environment, set `WATCH_TOWER_BENTO_SCOPED_BROKER` to the broker URL reachable by Bento, and set `WATCH_TOWER_SCOPED_MQTT_HOST` and `WATCH_TOWER_SCOPED_MQTT_PORT` for the API's broker controller. Set `WATCH_TOWER_SCOPED_MQTT_ENDPOINT` to the publisher-facing address. Keep the controller listener on the private network and use a TLS listener for remote publishers.
-
-Set `WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD` to the broker's admin password, choose a distinct `WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD`, and set `WATCH_TOWER_MQTT_BRIDGE_TOKEN` to a dedicated random secret of at least 32 characters. Start the stack with `docker compose up -d`.
-
-Set `"mqtt": true` when registering a source with `POST /ingest/v1/sources`
-or the `register_data_source` MCP tool. For delegated connections, set the
-same option in `begin_data_connection` and exchange the code at
-`POST /ingest/v1/connections/claim`. Request at least one allowed event or
-series kind. The successful registration or claim returns the source token
-and an `mqtt` object with the allowed topics and the broker endpoint,
-username, and password. If broker provisioning fails during a claim, retry
-with the same code before it expires. Use the same JSON body as the HTTP event or series endpoint
-on the corresponding topic, with QoS 1. When a source is revoked or its token
-is replaced, the old topic immediately stops admitting data. A background job
-retries removing the corresponding publisher from Mosquitto.
-
-Bento routes event and series topics to `/ingest/v1/events` and
-`/ingest/v1/series` respectively. It signs a credential for the specific
-topic binding and channel, while the API checks the active source and its
-allowed kinds on every write. The original JSON body is forwarded unchanged.
-Upgrade the API and Bento together, and retain the Bento volume and broker
-state so pending deliveries and existing publisher bindings survive the upgrade.
-The smoke test covers delivery across API downtime and a Bento restart,
-replay deduplication, and source revocation.
-
-Run the HTTP upload and MQTT integration test from the repository root with local Docker and a
-native Watch Tower build. The harness creates disposable containers and uses
-fixture identities and generated credentials.
+Run the gateway integration test from the repository root with local Docker and a native Watch Tower build. The test uses disposable PostgreSQL, NATS, and NGINX containers.
 
 ```sh
 cargo build --locked --manifest-path services/watch-tower-api/Cargo.toml
-python services/watch-tower-api/tests/scoped_mqtt_smoke.py
+python services/watch-tower-api/tests/http_gateway_smoke.py
 ```
-
-For event-only MQTT under one Watch Tower source, set `WATCH_TOWER_BENTO_MQTT_BROKER` to the external broker URL reachable by Bento. Set `WATCH_TOWER_MQTT_USERNAME` and `WATCH_TOWER_MQTT_PASSWORD` to the external subscriber credentials, and set `WATCH_TOWER_MQTT_SOURCE_TOKEN` to the token for the registered Watch Tower source. Start the stack with `docker compose up -d`. Devices publish QoS 1 JSON to `watchtower/<kind>`. The message body uses the same format as the HTTP event endpoint, with event metadata at the top level and schema-validated data under `payload`. Include `plan_id` only when the event completes a matching scheduled occurrence.
-
-```json
-{
-  "kind": "room.temperature",
-  "schema_version": 1,
-  "event_key": "device-17:42",
-  "occurred_at": "2026-11-29T12:00:00Z",
-  "payload": {"celsius": 21.75}
-}
-```
-
-Bento posts each event to the source-authenticated HTTP intake with the nested JSON intact. MQTT uses a persistent broker session and Bento keeps pending deliveries in SQLite. The source credential maps the gateway to a single Watch Tower subject and its registered type allowlist.
 
 ## Connect an AI agent
 

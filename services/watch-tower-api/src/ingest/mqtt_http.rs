@@ -159,8 +159,7 @@ fn verify_route<'a>(
     Ok(route)
 }
 
-// Test producer matching the Bento mapping. The MQTT smoke test also exercises
-// the actual Bento configuration across the broker and both HTTP routes.
+// Test producer for the topic-bound credentials accepted from external bridges.
 #[cfg(test)]
 pub(super) fn test_bearer(secret: &str, topic: &str) -> String {
     let route = topic.split('/').nth(1).unwrap();

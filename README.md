@@ -21,7 +21,7 @@
 
 ## 🚀 Quick Start
 
-Run Super Tower locally with Docker Compose. The default stack starts the NGINX gateway, Bento, the Super Tower API, NATS JetStream, and PostgreSQL with TimescaleDB.
+Run Super Tower locally with Docker Compose. The default stack starts the NGINX gateway, the Super Tower API, NATS JetStream, and PostgreSQL with TimescaleDB.
 
 ```sh
 git clone https://github.com/VitaCrew/Super-Tower.git
@@ -44,7 +44,7 @@ Once the server is running, use the guides below to connect your first client an
 
 - [Connect an AI agent over MCP](docs/generic-event-ingestion.md#connect-an-ai-agent) and discover the registered data types it can use.
 - [Set up identity, consent, and access](services/watch-tower-api/openfga/README.md) for each client and domain.
-- [Register or claim a source](docs/generic-event-ingestion.md#connect-a-device-or-gateway), then send events or samples over HTTP. For another protocol or broker, [configure a Bento input](docs/generic-event-ingestion.md#configure-bento-inputs).
+- [Register or claim a source](docs/generic-event-ingestion.md#connect-a-device-or-gateway), then send events or samples over HTTP. For another protocol or broker, [connect an external adapter](docs/generic-event-ingestion.md#connect-an-external-adapter).
 - [Import a normalized file export](docs/generic-event-ingestion.md#submit-agent-normalized-source-records) or [set up a background collector](docs/generic-event-ingestion.md#connect-a-background-runtime).
 - [Use Timetable](GLOSSARY.md#timetable) to connect plans with actual records and track recurring goals.
 - [Define follow-up rules](docs/generic-state-machines.md) that react to new records and events.
@@ -75,8 +75,8 @@ Use Super Tower to record a workout set, compare your sleep across weeks, or tra
 
 ### 🔌 Connectivity
 
-- **MCP and HTTP uploads.** The Compose gateway sends `/mcp` to Super Tower and routes source-authenticated POSTs to `/ingest/v1/events` and `/ingest/v1/series` through Bento. Bento forwards the source bearer and returns the API response.
-- **Streams, queues, and device protocols.** Configure a compatible Bento input for each transport, directly or through your broker. Map messages to registered events or samples and forward them with the identified source's credentials. The included MQTT stream definitions connect to an external broker. Other transports use their own stream configuration. [Configure Bento inputs](docs/generic-event-ingestion.md#configure-bento-inputs) · [Bento input catalog](https://warpstreamlabs.github.io/bento/docs/components/inputs/about/)
+- **MCP and HTTP uploads.** The Compose gateway forwards `/mcp` and source-authenticated uploads at `/ingest/v1/events` and `/ingest/v1/series` directly to the API.
+- **Streams, queues, and device protocols.** External adapters map incoming messages to registered events or samples and send them over HTTP with the source credentials. [Connect an external adapter](docs/generic-event-ingestion.md#connect-an-external-adapter)
 - **External collection.** External clients normalize provider data and submit it through the shared API. A managed source can write and reconcile its own records. [Source connections](docs/generic-event-ingestion.md#connect-a-background-runtime)
 - **File imports.** Convert supported activity exports and reference catalogs into the shared record and sample formats, then submit them with their source identity and retry keys. [Import workflow](docs/generic-event-ingestion.md#submit-agent-normalized-source-records)
 

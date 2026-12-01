@@ -1,6 +1,6 @@
 # CEL state machines
 
-An authorized AI agent can define a data type and a state machine through Watch Tower MCP. The same registered event type accepts MCP writes and device events delivered through MQTT, Bento, and the generic ingestion endpoint.
+An authorized AI agent can define a data type and a state machine through Watch Tower MCP. The same registered event type accepts MCP writes and device events delivered to the HTTP ingestion endpoint.
 
 ## Register the event form
 
@@ -98,7 +98,7 @@ Specify `record_operation` on a record rule to receive `created`, `corrected`, o
 ```text
 MCP write_data_event ─────────────────┐
                                       ├─> JetStream ─> one DB transaction
-MQTT -> broker -> Bento -> HTTP    ┘                    ├─ store event and idempotency key
+External source -> HTTP ─────────────┘                    ├─ store event and idempotency key
                                                         ├─ evaluate active state machines
                                                         └─ update state and transition history
 ```

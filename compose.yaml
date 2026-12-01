@@ -26,28 +26,6 @@ services:
       timeout: 3s
       retries: 20
 
-  watch-tower-bento:
-    build:
-      context: .
-      dockerfile: services/bento/Dockerfile
-    restart: unless-stopped
-    environment:
-      WATCH_TOWER_BENTO_MQTT_BROKER: ${WATCH_TOWER_BENTO_MQTT_BROKER:-}
-      WATCH_TOWER_BENTO_SCOPED_BROKER: ${WATCH_TOWER_BENTO_SCOPED_BROKER:-}
-      WATCH_TOWER_MQTT_USERNAME: ${WATCH_TOWER_MQTT_USERNAME:-watchtower}
-      WATCH_TOWER_MQTT_PASSWORD: ${WATCH_TOWER_MQTT_PASSWORD:-}
-      WATCH_TOWER_MQTT_SOURCE_TOKEN: ${WATCH_TOWER_MQTT_SOURCE_TOKEN:-}
-      WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:-watchtower-bridge}
-      WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}
-      WATCH_TOWER_MQTT_BRIDGE_TOKEN: ${WATCH_TOWER_MQTT_BRIDGE_TOKEN:-}
-    ports:
-      - "127.0.0.1:${WATCH_TOWER_BENTO_HOST_PORT:-4195}:4195"
-    volumes:
-      - watch-tower-bento:/var/lib/watch-tower-bento
-    depends_on:
-      watch-tower-api:
-        condition: service_healthy
-
   watch-tower-api:
     build:
       context: .
@@ -59,13 +37,6 @@ services:
       WATCH_TOWER_SERVICE_CONTROL_TOKEN: ${WATCH_TOWER_SERVICE_CONTROL_TOKEN:?Set WATCH_TOWER_SERVICE_CONTROL_TOKEN}
       WATCH_TOWER_BIND_ADDRESS: 0.0.0.0:17842
       WATCH_TOWER_NATS_URL: nats://watch-tower-nats:4222
-      WATCH_TOWER_MQTT_BRIDGE_TOKEN: ${WATCH_TOWER_MQTT_BRIDGE_TOKEN:-}
-      WATCH_TOWER_SCOPED_MQTT_HOST: ${WATCH_TOWER_SCOPED_MQTT_HOST:-}
-      WATCH_TOWER_SCOPED_MQTT_PORT: ${WATCH_TOWER_SCOPED_MQTT_PORT:-1883}
-      WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_ADMIN_PASSWORD:-}
-      WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:-watchtower-bridge}
-      WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}
-      WATCH_TOWER_SCOPED_MQTT_ENDPOINT: ${WATCH_TOWER_SCOPED_MQTT_ENDPOINT:-}
       WATCH_TOWER_TIMESCALE_REQUIRED: "1"
       WATCH_TOWER_ALLOW_DEV_BEARERS: "0"
       WATCH_TOWER_ALLOW_PRIVATE_SERVICE_BEARERS: "1"
@@ -96,18 +67,14 @@ services:
       NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
       WATCH_TOWER_GATEWAY_PORT: "8080"
       WATCH_TOWER_GATEWAY_API: watch-tower-api:17842
-      WATCH_TOWER_GATEWAY_UPLOAD: watch-tower-bento:4197
     volumes:
-      - ./services/bento/gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./services/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
     ports:
       - "127.0.0.1:${WATCH_TOWER_HOST_PORT:-17842}:8080"
     depends_on:
       watch-tower-api:
         condition: service_healthy
-      watch-tower-bento:
-        condition: service_started
 
 volumes:
   watch-tower-postgres:
   watch-tower-nats:
-  watch-tower-bento:
