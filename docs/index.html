@@ -1,0 +1,990 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" type="image/png" href="assets/super-tower-logo.png">
+  <title>Super Tower · System architecture</title>
+  <style>
+    :root {
+      --paper: #f5f7f3;
+      --white: #fff;
+      --ink: #142f36;
+      --muted: #4f6666;
+      --rule: #d8e1db;
+      --line: #8ca09b;
+      --accent: #087960;
+      --accent-ink: #075f4e;
+      --accent-tint: #def3e9;
+      --amber: #89543b;
+      --amber-tint: #f8eee5;
+      --diagram: #f7f9f5;
+      --mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+      --sans: 'Segoe UI', system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--paper); font: 15px/1.65 var(--sans); }
+    a { color: inherit; text-decoration: none; }
+    a, button, select { -webkit-tap-highlight-color: transparent; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    h1, h2, h3, p, figure { margin: 0; }
+    button, select { font: inherit; color: inherit; }
+    .skip { position: fixed; left: 12px; top: -60px; z-index: 10; background: var(--white); padding: 8px 14px; }
+    .skip:focus { top: 10px; }
+    .shell { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar { height: 100vh; position: sticky; top: 0; display: flex; flex-direction: column; background: #fbfcf9; border-right: 1px solid var(--rule); }
+    .brand { display: flex; align-items: center; gap: 11px; padding: 27px 17px 25px 21px; width: fit-content; }
+    .brand img { width: 35px; height: 35px; flex: none; }
+    .brand strong { display: block; font-size: 14px; letter-spacing: -.025em; line-height: 1.25; }
+    .brand small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
+    .sidebar nav { overflow-y: auto; padding: 0 13px 14px; scrollbar-width: thin; }
+    .menu-group { margin-top: 20px; }
+    .menu-group h2 { margin: 0 11px 5px; color: var(--muted); font-size: 11px; letter-spacing: .06em; }
+    .menu-link { display: flex; align-items: center; gap: 9px; padding: 6px 10px; font-size: 13px; font-weight: 550; border-radius: 6px; min-height: 33px; }
+    .menu-link svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+    .menu-link:hover { background: #eef3ed; }
+    .menu-link[aria-current='page'] { background: var(--accent-tint); color: var(--accent-ink); font-weight: 740; }
+    .menu-link[aria-current='page'] svg { color: var(--accent-ink); }
+    .mobile-picker { display: none; }
+    main { width: min(100%, 1376px); padding: 39px clamp(26px, 4vw, 66px) 46px; margin: 0 auto; min-width: 0; }
+    .page-head { margin-bottom: 24px; }
+    .breadcrumb { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
+    .breadcrumb a:hover, .sources a:hover, .related a:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
+    .eyebrow { color: var(--accent-ink); font: 650 11px/1.5 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    h1 { font-size: clamp(34px, 4.5vw, 57px); font-weight: 760; letter-spacing: -.065em; line-height: 1.13; margin: 7px 0 12px; }
+    .page-head > p:last-child { color: var(--muted); max-width: 68ch; font-size: 15px; word-break: keep-all; }
+    .panel { border: 1px solid var(--rule); border-radius: 12px; background: var(--white); overflow: hidden; }
+    .panel-head { min-height: 60px; padding: 13px 22px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--rule); }
+    .panel-head h2 { font-size: 16px; letter-spacing: -.025em; }
+    .type-tag { flex: none; color: var(--muted); font: 11px/1.4 var(--mono); border: 1px solid var(--rule); border-radius: 4px; padding: 5px 8px; }
+    .overview-canvas { display: grid; grid-template-columns: minmax(0, 1.36fr) minmax(260px, 1fr); background: radial-gradient(circle, #cad7d0 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); }
+    .stack { width: 100%; height: auto; display: block; max-height: 590px; }
+    .stack .guide { stroke: #9eafa8; stroke-dasharray: 3 5; stroke-width: 1; fill: none; }
+    .stack .slab { --surface: #fff; --side: #e7eeea; --inside: #f6f9f6; --edge: #718985; }
+    .stack .slab.feature { --surface: #e2f3e9; --side: #b3dacc; --inside: #eff9f3; --edge: #3d8071; }
+    .stack .slab:is(:hover, :focus-visible), .stack .slab.is-highlighted { --surface: #d4f0e3; --side: #96ccb8; --inside: #f7fcf8; --edge: #087960; }
+    .stack .face { fill: var(--surface); stroke: var(--edge); stroke-width: 1.35; }
+    .stack .side { fill: var(--side); stroke: var(--edge); stroke-width: 1.25; }
+    .stack .inset { fill: var(--inside); stroke: var(--edge); stroke-width: 1; }
+    .stack .art { fill: none; stroke: var(--edge); stroke-width: 1.2; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+    .stack .leader { stroke: var(--edge); fill: none; stroke-width: 1; pointer-events: none; }
+    .stack .leader-end { fill: var(--edge); pointer-events: none; }
+    .stack .plate-label, .stack .short-leader { display: none; }
+    .layer-list { padding-right: 26px; display: grid; grid-template-rows: var(--first-layer-offset) repeat(var(--layer-count), var(--layer-spacing)); contain: size; }
+    .layer-list::before { content: ''; }
+    .layer { min-width: 0; margin-block: 4px; display: flex; flex-direction: column; justify-content: center; background: color-mix(in srgb, white 93%, transparent); border: 1px solid var(--rule); border-radius: 7px; padding: 6px 14px; }
+    .layer.is-highlighted, .layer:hover { border-color: var(--accent); }
+    .layer-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 16px; line-height: 1.4; font-weight: 740; letter-spacing: -.025em; }
+    .layer-heading svg, .example-link svg, .related svg { width: 17px; height: 17px; flex: none; color: var(--accent); }
+    .layer-heading:hover { color: var(--accent-ink); }
+    .layer p { font-size: 13px; color: var(--muted); margin-top: 3px; word-break: keep-all; }
+    .layer-topics { display: flex; flex-wrap: wrap; gap: 0 7px; margin-top: 4px; }
+    .layer-topics a { color: var(--accent-ink); font-size: 12px; text-decoration: underline; text-decoration-color: #9cbaae; text-underline-offset: 3px; }
+    .panel-foot { border-top: 1px solid var(--rule); padding: 13px 22px; color: var(--muted); background: #fbfcfa; font-size: 13px; word-break: keep-all; }
+    .examples { margin-top: 28px; }
+    .examples h2 { font-size: 20px; letter-spacing: -.04em; margin-bottom: 9px; }
+    .example-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--rule); border-radius: 9px; background: var(--white); overflow: hidden; }
+    .example-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 62px; border: solid var(--rule); border-width: 0 1px 1px 0; padding: 10px 15px; }
+    .example-link:hover { background: #eff7f0; }
+    .example-link:nth-child(3n) { border-right: 0; }
+    .example-link:nth-last-child(-n+3) { border-bottom: 0; }
+    .example-link strong { display: block; font-size: 14px; line-height: 1.4; }
+    .example-link small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .plot { overflow: auto; background: radial-gradient(circle, #d4ded7 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); scrollbar-color: #9fb5ac #eaf0ea; }
+    .plot svg { display: block; width: 100%; min-width: 688px; max-width: 1190px; margin: 0 auto; }
+    .plot text { font-family: var(--sans); fill: var(--ink); }
+    .plot .tech { font-family: var(--mono); }
+    .plot .node-title { font-size: 18px; font-weight: 730; letter-spacing: -.025em; }
+    .plot .node-sub { font-size: 13px; fill: var(--muted); }
+    .plot .label, .plot .cell-label { font-size: 14px; font-weight: 620; }
+    .plot .label { paint-order: stroke; stroke: var(--diagram); stroke-width: 6px; stroke-linejoin: round; }
+    .plot .zone-title { font-size: 14px; fill: var(--muted); font-weight: 670; }
+    .plot .node { fill: var(--white); stroke: #9db0a8; stroke-width: 1.25; }
+    .plot .focal { fill: var(--accent-tint); stroke: var(--accent); }
+    .plot .warn { fill: var(--amber-tint); stroke: #ae8268; }
+    .plot .store { fill: #eef3ef; stroke: #78918a; }
+    .plot .external { stroke-dasharray: 4 3; }
+    .plot .connector { fill: none; stroke: #627d75; stroke-width: 1.5; }
+    .plot .connector.emphasis { stroke: var(--accent); stroke-width: 1.9; }
+    .plot .connector.return { stroke-dasharray: 5 4; }
+    .plot .zone { fill: #eaf1eb; fill-opacity: .67; stroke: #a8b9b1; stroke-dasharray: 5 4; }
+    .plot .zone.optional { fill: #f6f4ec; }
+    .plot .separator { stroke: #bfcec6; stroke-width: 1; }
+    .plot .lifeline { stroke: #99ada4; stroke-width: 1; stroke-dasharray: 4 5; }
+    .plot .dot { fill: var(--accent); }
+    .plot-tools { display: none; }
+    .notes { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 26px; margin-top: 20px; }
+    .notes h2 { font-size: 15px; letter-spacing: -.02em; margin-bottom: 5px; }
+    .notes p, .notes li { font-size: 13px; color: var(--muted); word-break: keep-all; }
+    .notes ul { margin: 0; padding-left: 16px; }
+    .notes li + li { margin-top: 4px; }
+    .sources a, .related a { color: var(--accent-ink); }
+    .related { border-top: 1px solid var(--rule); margin-top: 22px; padding-top: 10px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 17px; font-size: 13px; }
+    .related strong { color: var(--muted); font-weight: 650; }
+    .related a { display: inline-flex; align-items: center; gap: 3px; }
+    @media (max-width: 1080px) {
+      .shell { grid-template-columns: 192px minmax(0, 1fr); }
+      .brand { padding-left: 15px; }
+      main { padding-inline: 24px; }
+      .overview-canvas { grid-template-columns: minmax(0, 1.16fr) minmax(240px, 1fr); }
+      .layer-list { padding-right: 13px; }
+      .layer { margin-block: 2px; padding-block: 4px; }
+      .layer-heading { font-size: 15px; }
+      .layer p, .layer-topics a { line-height: 1.4; }
+    }
+    @media (max-width: 1040px) {
+      .shell { display: block; }
+      .sidebar { position: relative; height: auto; flex-direction: row; justify-content: space-between; align-items: center; border-right: 0; border-bottom: 1px solid var(--rule); gap: 10px; padding: 0 14px; }
+      .brand { padding: 13px 0; }
+      .sidebar nav { display: none; }
+      .mobile-picker { display: block; width: min(43%, 250px); min-height: 40px; padding: 5px; background: var(--white); border: 1px solid var(--rule); border-radius: 5px; font-size: 13px; }
+      main { padding-top: 25px; }
+    }
+    @media (max-width: 870px) {
+      main { padding-inline: 14px; }
+      .page-head { margin-bottom: 17px; }
+      .page-head > p:last-child { font-size: 14px; }
+      .panel-head, .panel-foot { padding-inline: 12px; }
+      .panel-head h2 { font-size: 14px; }
+      .type-tag { font-size: 9px; padding: 4px 5px; }
+      .overview-canvas { grid-template-columns: 1fr; }
+      .stack { width: 100%; max-width: 420px; max-height: none; margin-inline: auto; }
+      .stack .long-leader, .stack .leader-end { display: none; }
+      .stack .short-leader, .stack .plate-label { display: initial; }
+      .stack .plate-label { fill: var(--ink); font: 680 19px var(--sans); pointer-events: none; }
+      .layer-list { padding: 0 11px 12px; gap: 8px; grid-template: auto / repeat(2, minmax(0, 1fr)); contain: none; }
+      .layer-list::before { display: none; }
+      .layer { margin: 0; padding: 8px; justify-content: start; }
+      .layer:last-child:nth-child(odd) { grid-column: 1 / -1; }
+      .layer-heading { font-size: 14px; }
+      .layer p, .layer-topics a { font-size: 11px; }
+      .example-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .example-link { padding-inline: 10px; }
+      .example-link:nth-child(3n) { border-right-width: 1px; }
+      .example-link:nth-child(2n) { border-right-width: 0; }
+      .example-link:nth-last-child(3) { border-bottom-width: 1px; }
+      .plot-tools { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 5px; padding: 3px 10px 3px 12px; background: #eef3ee; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--rule); }
+      .plot-tools button { flex: none; min-height: 30px; border: 1px solid #b9cbc0; border-radius: 4px; background: var(--white); color: var(--accent-ink); padding: 3px 8px; cursor: pointer; }
+      .plot:not(.zoomed) svg { min-width: 0; }
+      .notes { grid-template-columns: 1fr; gap: 14px; }
+    }
+    @media print {
+      .sidebar, .skip, .related, .plot-tools { display: none; }
+      .shell, .panel { display: block; }
+      main { padding: 0; }
+      .plot { overflow: visible; }
+      .plot svg { min-width: 0; }
+      .panel, .example-grid { break-inside: avoid; }
+      * { print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="Super Tower architecture overview">
+        <img src="assets/super-tower-logo.png" width="35" height="35" alt="">
+        <span><strong>Super Tower</strong><small>Architecture explorer</small></span>
+      </a>
+      <nav id="menu" aria-label="Architecture sections"></nav>
+      <select id="mobile-picker" class="mobile-picker" aria-label="Choose a diagram"></select>
+    </aside>
+    <main id="content" tabindex="-1"></main>
+  </div>
+  <noscript>Enable JavaScript to explore the architecture.</noscript>
+  <script>
+    'use strict';
+
+    const layers = [
+      { id: 'clients', name: 'Clients', plate: 'Clients', description: 'Connect agents, devices, and collectors.', topics: ['clients', 'connection'] },
+      { id: 'identity', name: 'Identity and access', plate: 'Identity', description: 'Link identities and check access.', topics: ['identity', 'access'] },
+      { id: 'ingestion', name: 'Event ingestion', plate: 'Ingestion', description: 'Validate, queue, and store events.', topics: ['ingestion', 'delivery'] },
+      { id: 'timetable', name: 'Plans and evaluation', plate: 'Planning', description: 'Link actuals and evaluate goals.', topics: ['timetable', 'goals', 'rules', 'workflow'] },
+      { id: 'records', name: 'Storage and runtime', plate: 'Storage', description: 'Store data and run services.', topics: ['records', 'series', 'connector', 'components', 'deployment'] }
+    ];
+
+    const views = {};
+    const systemIds = layers.flatMap(layer => layer.topics);
+    const exampleIds = ['exercise', 'medication', 'nutrition', 'sleep', 'wearable', 'study'];
+    const main = document.querySelector('main');
+    const menu = document.querySelector('#menu');
+    const picker = document.querySelector('#mobile-picker');
+
+    function escapeHtml(value) {
+      const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      return String(value).replace(/[&<>"']/g, character => entities[character]);
+    }
+
+    const icons = {
+      arrow: 'M4 8h8m-3.5-3.5L12 8l-3.5 3.5',
+      overview: 'M8 2.5 14 6 8 9.5 2 6 8 2.5Zm-6 6L8 12l6-3.5M2 11l6 3.5 6-3.5',
+      architecture: 'M3 3h4v4H3zM9 9h4v4H9zM7 5h4v4M5 7v4h4',
+      flowchart: 'M8 2 12 6 8 10 4 6 8 2Zm0 8v4M12 6h2v5',
+      'data-flow': 'M2 4h4m-4 4h4m-4 4h4m0-8v8m0-4h8m-3-3 3 3-3 3',
+      er: 'M2.5 3h5v10h-5zM10 5h3.5v6H10zM7.5 8H10M3.5 6h3m-3 2h3m-3 2h3',
+      state: 'M4 5a2 2 0 1 1 0 4 2 2 0 0 1 0-4Zm8 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4ZM6 7h4m0 4v2H4v-2',
+      sequence: 'M3 2v12M13 2v12M3 5h10m-3-2 3 2-3 2m3 4H3m3-2-3 2 3 2',
+      timeline: 'M2 8h12M4 5v6m4-8v10m4-8v6',
+      deployment: 'M2 3h12v10H2zM2 6h12M5 9h2m2 0h2m-6 2h2m2 0h2',
+      swimlane: 'M2 3h12v10H2zM2 8h12M5 5h3m0 0v5h3',
+      'event-modeling': 'M2.5 2.5h4v3h-4zM9.5 10.5h4v3h-4zM4.5 5.5v3h7v2'
+    };
+
+    function icon(name) {
+      return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${icons[name]}" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+
+    function diagram(id, type, description, body, height) {
+      return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${id}-title ${id}-desc" data-diagram-type="${type}" viewBox="0 0 960 ${height}">
+        <title id="${id}-title">${escapeHtml(views[id].title)}</title><desc id="${id}-desc">${escapeHtml(description)}</desc>
+        <defs>
+          <marker id="${id}-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#627d75"/></marker>
+          <marker id="${id}-focus" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#087960"/></marker>
+        </defs>${body}</svg>`;
+    }
+
+    function svgText(x, y, value, style = 'label', anchor = 'middle') {
+      return `<text x="${x}" y="${y}" class="${style}" text-anchor="${anchor}">${escapeHtml(value)}</text>`;
+    }
+
+    function roundedPath(points) {
+      let path = `M${points[0].join(' ')}`;
+      for (let index = 1; index < points.length - 1; index++) {
+        const [x, y] = points[index];
+        const [prevX, prevY] = points[index - 1];
+        const [nextX, nextY] = points[index + 1];
+        const radius = Math.min(8, (Math.abs(x - prevX) + Math.abs(y - prevY)) / 2,
+          (Math.abs(x - nextX) + Math.abs(y - nextY)) / 2);
+        path += `L${x + Math.sign(prevX - x) * radius} ${y + Math.sign(prevY - y) * radius}`;
+        path += `Q${x} ${y} ${x + Math.sign(nextX - x) * radius} ${y + Math.sign(nextY - y) * radius}`;
+      }
+      return `${path}L${points.at(-1).join(' ')}`;
+    }
+
+    function connector(id, points, style = '', arrow = true) {
+      const marker = style.includes('emphasis') ? 'focus' : 'arrow';
+      return `<path class="connector ${style}" d="${roundedPath(points)}"${arrow ? ` marker-end="url(#${id}-${marker})"` : ''}/>`;
+    }
+
+    function node(x, y, w, h, title, sub = '', style = '') {
+      const center = x + w / 2;
+      const baseline = y + h / 2 + (sub ? -3 : 6);
+      let shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" class="node ${style}"/>`;
+      if (style.includes('terminal')) {
+        shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" class="node ${style}"/>`;
+      } else if (style.includes('decision')) {
+        shape = `<path class="node ${style}" d="M${center} ${y} ${x + w} ${y + h / 2} ${center} ${y + h} ${x} ${y + h / 2}Z"/>`;
+      }
+      return shape + svgText(center, baseline, title, 'node-title') +
+        (sub ? svgText(center, baseline + 21, sub, 'node-sub') : '');
+    }
+
+    function zone(x, y, w, h, title, style = '') {
+      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" class="zone ${style}"/>` +
+        svgText(x + 15, y + 23, title, 'zone-title', 'start');
+    }
+
+    function graph(id, { height, nodes, paths, labels = [], zones = [] }) {
+      const body = zones.map(item => zone(...item)).join('') +
+        paths.map(([points, style]) => connector(id, points, style)).join('') +
+        labels.map(item => svgText(...item)).join('') + nodes.map(item => node(...item)).join('');
+      return diagram(id, views[id].type, views[id].caption, body, height);
+    }
+
+    function sequence(id, actors, messages) {
+      const firstY = 115;
+      const gap = 47;
+      const height = firstY + gap * messages.length + 1;
+      const centers = actors.map((_, index) => 112 + index * 736 / (actors.length - 1));
+      const body = centers.map(x => `<path class="lifeline" d="M${x} 78V${height - 24}"/>`).join('') +
+        actors.map(([name, sub], index) => node(centers[index] - 90, 22, 180, 56, name, sub)).join('') +
+        messages.map(([from, to, label, style], index) => {
+          const y = firstY + index * gap;
+          const start = centers[from];
+          const end = centers[to];
+          return connector(id, [[start, y], [end, y]], style) + svgText((start + end) / 2, y - 10, label);
+        }).join('');
+      return diagram(id, 'sequence', views[id].caption, body, height);
+    }
+
+    function entity(x, y, w, title, fields, focal = false) {
+      const h = 46 + fields.length * 24;
+      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" class="node${focal ? ' focal' : ''}"/>
+        <path class="separator" d="M${x} ${y + 40}h${w}"/>` + svgText(x + 14, y + 26, title, 'node-title tech', 'start') +
+        fields.map((field, index) => svgText(x + 14, y + 63 + index * 24, field, 'node-sub tech', 'start')).join('');
+    }
+
+    function gridDiagram(id, { lanes, stages, cells, paths }) {
+      const left = 132;
+      const column = (936 - left) / stages.length;
+      const row = 82;
+      const top = 49;
+      const height = top + lanes.length * row + 18;
+      const position = (lane, stage) => [left + (stage + .5) * column, top + (lane + .5) * row];
+      const width = Math.min(176, column - 20);
+      const band = lanes.map((label, index) => {
+        const y = top + index * row;
+        return `<rect x="24" y="${y}" width="912" height="${row}" fill="${index % 2 ? '#f9fbf8' : '#edf3ed'}"/>
+          <path class="separator" d="M24 ${y}H936"/>` + svgText(34, y + row / 2 + 5, label, 'zone-title', 'start');
+      }).join('');
+      const links = paths.map(([from, to, style = '']) => {
+        const [x1, y1] = position(...from);
+        const [x2, y2] = position(...to);
+        if (x1 === x2) return connector(id, [[x1, y1 + 27], [x2, y2 - 27]], style);
+        if (y1 === y2) return connector(id, [[x1 + width / 2, y1], [x2 - width / 2, y2]], style);
+        return connector(id, [[x1 + width / 2, y1], [x2, y1], [x2, y2 + (y2 > y1 ? -27 : 27)]], style);
+      }).join('');
+      const body = band + stages.map((label, index) => svgText(position(0, index)[0], 30, label, 'zone-title')).join('') +
+        links + cells.map(([lane, stage, title, sub, style]) => {
+          const [x, y] = position(lane, stage);
+          return node(x - width / 2, y - 27, width, 54, title, sub, style);
+        }).join('');
+      return diagram(id, views[id].type, views[id].caption, body, height);
+    }
+
+    function timeline(id, ticks, events, range) {
+      const xAt = time => 78 + (time - range[0]) * 804 / (range[1] - range[0]);
+      const baseline = 137;
+      const body = `<path d="M60 ${baseline}H902" class="connector"/>` +
+        ticks.map(([time, label]) => {
+          const x = xAt(time);
+          return `<path d="M${x} 130v14" class="separator"/>` + svgText(x, 164, label, 'node-sub tech');
+        }).join('') + events.map(([time, title, sub, direction, focal]) => {
+          const x = xAt(time);
+          const top = direction === 'up';
+          return `<path d="M${x} ${baseline}V${top ? 88 : 187}" class="separator"/>
+            <circle cx="${x}" cy="${baseline}" r="${focal ? 7 : 5}" class="dot"/>` +
+            svgText(x, top ? 54 : 211, title, 'node-title') + svgText(x, top ? 75 : 233, sub, 'node-sub');
+        }).join('');
+      return diagram(id, 'timeline', views[id].caption, body, 266);
+    }
+
+    const typeNames = {
+      architecture: 'Architecture', flowchart: 'Flowchart', 'data-flow': 'Data flow', er: 'ER / Data model',
+      state: 'State machine', sequence: 'Sequence', timeline: 'Timeline', deployment: 'Deployment',
+      swimlane: 'Swimlane', 'event-modeling': 'Event modeling'
+    };
+
+    const runtime = ['runtime.md', 'Runtime and deployment'];
+    const ingestion = ['generic-event-ingestion.md', 'Event ingestion and data types'];
+    const stateMachines = ['generic-state-machines.md', 'CEL state machines'];
+    const did = ['data-and-permissions.md', 'Data and permissions'];
+    const schema = ['../services/watch-tower-core/migrations/', 'Database schema and policy migrations'];
+    const workflowDelivery = ['runtime.md#workflow-delivery', 'Workflow delivery and cancellation'];
+
+    Object.assign(views, {
+      clients: {
+        title: 'External client connections', short: 'Client connections', type: 'architecture',
+        intro: 'Registered sources, apps, and agents connect through the NGINX gateway.',
+        caption: 'External adapters submit normalized events and samples over HTTP. External collectors can write normalized records through managed source endpoints.',
+        notes: [
+          'MCP verifies the OIDC token and checks scopes, consent, and domain relationships for the linked subject before running record, plan, goal, event, or series tools.',
+          'A registered source uploads allowed events or samples using its source token. The Compose gateway forwards uploads directly to the API. The API queues events in JetStream and commits samples to PostgreSQL.',
+          'External adapters map device and stream messages to registered events or samples. They forward each message with credentials for its source so the API can enforce the allowed kinds.',
+          'External collectors own polling, webhook handling, and normalization. They use a managed source token to reconcile and write their own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
+          'File imports use separate converters and submission tools. They can submit records over user MCP or managed records HTTP, and samples over the source-authenticated series API.'
+        ],
+        sources: [
+          ['../services/watch-tower-api/src/main.rs', 'MCP and HTTP router'],
+          ['../services/watch-tower-api/src/unified_mcp.rs', 'MCP tools and source token checks'],
+          ['../services/watch-tower-api/src/ingest.rs', 'HTTP intake routes'],
+          ['../services/gateway/default.conf.template', 'NGINX routing'],
+          ['../compose.yaml', 'Compose service configuration'],
+          ['generic-event-ingestion.md#submit-agent-normalized-source-records', 'Normalized record imports'],
+          ingestion
+        ],
+        related: ['connection', 'identity', 'ingestion'],
+        draw: () => graph('clients', {
+          height: 370,
+          zones: [[22, 26, 228, 318, 'External inputs'], [340, 26, 248, 318, 'NGINX gateway'],
+            [680, 26, 258, 318, 'Super Tower API']],
+          nodes: [[40, 74, 192, 56, 'User MCP clients', 'Apps · agents', 'external'],
+            [40, 164, 192, 56, 'HTTP sources', 'Devices · adapters', 'external'],
+            [40, 254, 192, 56, 'External collectors', 'Normalized records', 'external'],
+            [360, 74, 208, 56, 'MCP routing', 'OIDC user token'],
+            [360, 164, 208, 56, 'Upload routing', 'Source token'],
+            [360, 254, 208, 56, 'Record routing', 'Managed source token'],
+            [700, 74, 218, 56, 'User MCP · /mcp', 'Records · plans · goals'],
+            [700, 164, 218, 56, 'Shared HTTP intake', '/ingest/v1/events · /series', 'focal'],
+            [700, 254, 218, 56, 'Managed records', '/connections/records/…']],
+          paths: [[[[232, 102], [360, 102]]], [[[568, 102], [700, 102]]],
+            [[[232, 192], [360, 192]], 'emphasis'], [[[568, 192], [700, 192]], 'emphasis'],
+            [[[232, 282], [360, 282]]], [[[568, 282], [700, 282]]]]
+        })
+      },
+      connection: {
+        title: 'Source onboarding', short: 'Source onboarding', type: 'sequence',
+        intro: 'A user defines the permitted scope. A device or collector exchanges a single-use code for a source token that applies to its registered events and samples.',
+        caption: 'The code is valid for ten minutes. The API verifies the issuing identity and write consent, then consumes the code once it has issued the requested credentials.',
+        notes: [
+          'Set the domain, source ID, permitted kinds, and mode in `begin_data_connection`.',
+          'External mode uses a source token for events and samples, and authorized user MCP for record operations. Managed mode also supports HTTP writes and reconciliation for records belonging to the source.',
+          'Admin HTTP `POST /ingest/v1/sources` and MCP `register_data_source` can also issue scoped source tokens.'
+        ],
+        sources: [
+          ['../services/watch-tower-api/src/ingest/connections.rs', 'Claim codes and managed records'],
+          ingestion
+        ],
+        related: ['clients', 'identity', 'access'],
+        draw: () => sequence('connection', [
+          ['User MCP', 'OIDC user token'], ['Super Tower API', 'Source credentials'], ['Device or collector', 'Claim recipient']
+        ], [
+          [0, 1, 'begin_data_connection'],
+          [1, 0, 'Single-use claim code', 'return'],
+          [0, 2, 'Share code with device or collector'],
+          [2, 1, 'POST /ingest/v1/connections/claim'],
+          [1, 2, 'Source token', 'emphasis']
+        ])
+      },
+      identity: {
+        title: 'Identity and account binding', short: 'Identity and access', type: 'architecture',
+        intro: 'Super Tower links external OIDC identities to internal subjects and applies policy to external account IDs.',
+        caption: 'An operator provisions the identity. MCP checks its active link and access on each request.',
+        notes: ['`provision-person` checks client restrictions and ID length and format for each type in `external_bindings`. When allowed, it stores the `identity_link` and associated external account bindings.', 'MCP uses the verified OIDC `issuer`, `client_id`, and `sub` to resolve the active subject and account links. It then checks scopes, active domain consent, and OpenFGA relationships.'],
+        sources: [runtime, ['../services/watch-tower-api/src/provision.rs', 'Identity provisioning and binding policy'],
+          ['../services/watch-tower-api/src/store.rs', 'Active identities and external accounts'],
+          ['../services/watch-tower-api/src/unified_mcp/tool_policy.rs', 'MCP domain authorization']],
+        related: ['access', 'ingestion', 'clients'],
+        draw: () => graph('identity', {
+          height: 406,
+          zones: [[24, 24, 912, 140, 'Operator provisioning'], [24, 208, 912, 166, 'MCP request processing']],
+          nodes: [[48, 76, 184, 66, 'Provision identity', 'provision-person'],
+            [280, 76, 188, 66, 'Check binding policy', 'identity_binding_policy', 'focal'],
+            [516, 76, 220, 66, 'Store identity links', 'identity_link · account bindings', 'store'],
+            [48, 260, 184, 66, 'Verify OIDC token', 'issuer · client_id · sub'],
+            [280, 260, 188, 66, 'Resolve identity', 'Revocation · subject status'],
+            [516, 260, 220, 66, 'Subject and accounts', 'subject_id · external account IDs'],
+            [780, 260, 132, 66, 'Access check', 'Scope · consent · role', 'focal']],
+          paths: [[[[232, 109], [280, 109]]], [[[468, 109], [516, 109]], 'emphasis'],
+            [[[626, 142], [626, 185], [374, 185], [374, 260]], 'return'],
+            [[[232, 293], [280, 293]]], [[[468, 293], [516, 293]]], [[[736, 293], [780, 293]], 'emphasis']],
+          labels: [[499, 176, 'Resolve stored link']]
+        })
+      },
+      ingestion: {
+        title: 'Event ingestion and storage', short: 'Event ingestion', type: 'data-flow',
+        intro: 'The gateway forwards source-authenticated event uploads and user MCP calls to the API.',
+        caption: 'Super Tower validates events, queues them in JetStream, and acknowledges delivery after the writer commits to PostgreSQL.',
+        notes: [
+          'Sources and external adapters send normalized events with source credentials to `/ingest/v1/events`.',
+          'MCP checks user identity and domain write access. The HTTP event endpoint checks the source, subject, domain, and allowed event kinds before accepting the payload.',
+          'The HTTP endpoint accepts one event or a batch and validates schemas and plan links before publishing. Retry with the original event keys. The writer rechecks linked events and commits the receipt, event, and any applicable plan link and state transition together.',
+          'Time-series samples use `/ingest/v1/series` and are written to PostgreSQL during the request.'
+        ],
+        sources: [ingestion, stateMachines, runtime],
+        related: ['clients', 'delivery', 'identity', 'series'],
+        draw: () => graph('ingestion', {
+          height: 348,
+          zones: [[22, 26, 200, 296, 'Event sources'], [454, 26, 484, 296, 'Super Tower · event processing']],
+          nodes: [[36, 74, 172, 56, 'MCP client', 'write_data_event', 'external'],
+            [36, 164, 172, 56, 'HTTP uploads', 'Source bearer', 'external'],
+            [36, 250, 172, 56, 'External adapters', 'Normalized events', 'external'],
+            [264, 164, 152, 142, 'NGINX gateway', 'Forward HTTP', 'focal'],
+            [472, 132, 142, 128, 'Validate event', 'Access · schema · plan'],
+            [646, 164, 114, 64, 'JetStream', 'Durable queue', 'focal'],
+            [792, 164, 128, 64, 'Event writer', 'PostgreSQL', 'store']],
+          paths: [[[[208, 102], [440, 102], [440, 157], [472, 157]]],
+            [[[208, 192], [264, 192]]], [[[208, 278], [264, 278]]],
+            [[[416, 235], [472, 235]], 'emphasis'], [[[614, 196], [646, 196]], 'emphasis'],
+            [[[760, 196], [792, 196]], 'emphasis'],
+            [[[856, 228], [856, 288], [703, 288], [703, 228]], 'return']],
+          labels: [[333, 88, '/mcp', 'label tech'], [776, 276, 'ACK after commit']]
+        })
+      },
+      access: {
+        title: 'MCP authorization', short: 'Access and consent', type: 'flowchart',
+        intro: 'Access to personal records requires an authenticated user, the required scopes, active consent, and the appropriate domain relationship.',
+        caption: 'This example shows an MCP request for personal records. A failed check denies the operation.',
+        notes: ['Resolve the OIDC account to a Super Tower subject. Apply the read or write scopes required by the tool.', 'Revoking consent blocks subsequent access in that scope. Provider permissions also apply to linked provider data.'],
+        sources: [runtime, ['../services/watch-tower-api/openfga/README.md', 'OpenFGA model'], did],
+        related: ['identity', 'ingestion'],
+        draw: () => graph('access', {
+          height: 464,
+          nodes: [[272, 24, 216, 44, 'MCP record request', '', 'terminal'],
+            [244, 100, 272, 68, 'Authenticate and link', 'OIDC → Super Tower subject'],
+            [208, 204, 344, 104, 'Access granted?', 'Scopes · consent · OpenFGA', 'decision focal'],
+            [264, 368, 232, 56, 'Run operation', '', 'terminal focal'],
+            [640, 228, 224, 56, 'Deny access', '', 'terminal warn']],
+          paths: [[[[380, 68], [380, 100]]], [[[380, 168], [380, 204]]], [[[516, 134], [752, 134], [752, 228]]],
+            [[[552, 256], [640, 256]]], [[[380, 308], [380, 368]], 'emphasis']],
+          labels: [[420, 191, 'Linked'], [642, 122, 'Authentication or link failed'], [596, 243, 'No'], [410, 344, 'Yes']]
+        })
+      },
+      timetable: {
+        title: 'Timetable plans and actuals', short: 'Timetable', type: 'er',
+        intro: 'A scheduled recurring action generates occurrence plans as needed. An actual can link to a matching plan.',
+        caption: 'This model links recurring actions, dated plans, and actuals. It also supports one-off plans and unplanned records.',
+        notes: ['Only scheduled recurring actions create occurrence plans. Unscheduled actions can still aggregate actuals for daily or weekly goals. See Period goals for aggregation and evaluation.', 'Pass the matching plan ID with the record or event. A date-range query shows plans, actuals, events, and habit progress together.'],
+        sources: [['../GLOSSARY.md', 'Timetable terminology'], runtime, ingestion],
+        related: ['goals', 'rules', 'records'],
+        draw: () => {
+          const shapes = [entity(30, 96, 232, 'Recurring action', ['Daily or weekly goal', 'Optional local schedule']),
+            entity(364, 96, 232, 'Timetable plan', ['Date · record type', 'Optional response window'], true),
+            entity(698, 96, 232, 'Actual', ['Record or registered event', 'Timestamp · plan link'])];
+          const relations = connector('timetable', [[262, 128], [364, 128]], '', false) +
+            connector('timetable', [[596, 128], [698, 128]], '', false) +
+            svgText(313, 111, 'Schedule') + svgText(647, 111, 'Link actual') +
+            svgText(313, 154, '0..1 to many', 'node-sub') + svgText(647, 154, 'Optional plan', 'node-sub');
+          return diagram('timetable', 'er', views.timetable.caption, relations + shapes.join(''), 266);
+        }
+      },
+      rules: {
+        title: 'CEL state transitions', short: 'CEL rules', type: 'state',
+        intro: 'A registered rule checks the input and current state. When its condition is true, it applies the configured transition.',
+        caption: 'In this reading example, a positive duration moves a planned session to in progress. A duration of at least 30 minutes completes an in-progress session.',
+        notes: ['`data` is the input JSON and `state` is the current state. A machine can react to events and to record creation, correction, or deletion.', 'A matching transition with a review role can create a follow-up request.'],
+        sources: [stateMachines, runtime],
+        draw: () => {
+          const data = graph('rules', {
+            height: 260,
+            nodes: [[92, 108, 156, 60, 'Planned', 'planned'], [398, 108, 164, 60, 'In progress', 'in_progress'],
+              [712, 108, 156, 60, 'Completed', 'completed', 'focal']],
+            paths: [[[[58, 138], [92, 138]]], [[[248, 138], [398, 138]]], [[[562, 138], [712, 138]], 'emphasis']],
+            labels: [[322, 123, 'data.minutes > 0', 'label tech'], [636, 123, 'data.minutes ≥ 30', 'label tech'],
+              [480, 216, 'Input kind  reading.session', 'node-sub tech']]
+          });
+          return data.replace('</svg>', '<circle cx="54" cy="138" r="5" fill="#142f36"/></svg>');
+        }
+      },
+      workflow: {
+        title: 'Follow-up delivery and execution', short: 'Follow-up workflow', type: 'swimlane',
+        intro: 'Super Tower manages requests and permissions. A connected Workflow worker executes the run.',
+        caption: 'A decision creates a request. Super Tower checks access before delivery, then the external worker runs the Workflow and reports the result.',
+        notes: ['Delivery rechecks current consent, rule version, and the source record revision.', 'A source correction can require cancellation of an earlier request. The worker reports the cancellation and any required compensation.'],
+        sources: [workflowDelivery],
+        draw: () => gridDiagram('workflow', {
+          lanes: ['Super Tower', 'Workflow worker'], stages: ['Match', 'Delivery', 'Run', 'Outcome'],
+          cells: [[0, 0, 'Create request', 'Rule · goal · review'], [0, 1, 'Recheck access', 'Consent · source revision', 'focal'],
+            [1, 2, 'Run Workflow', 'Request key · heartbeat'], [0, 3, 'Record outcome', 'Status · MCP record']],
+          paths: [[[0, 0], [0, 1]], [[0, 1], [1, 2], 'emphasis'], [[1, 2], [0, 3]]]
+        })
+      },
+      records: {
+        title: 'Shared records and revision history', short: 'Records', type: 'er',
+        intro: 'Workouts, meals, and medication all use a shared record format with revision history and optional detail items.',
+        caption: 'The record stores the current version. Revisions describe changes and detail items belong to their parent record.',
+        notes: ['Records belong to a subject and domain. Corrections and deletions check the current revision and preserve change history.', 'Ordinary deletes are logical. The erasure process checks retention holds and required Workflow cancellation.'],
+        sources: [schema, runtime, did],
+        draw: () => {
+          const shapes = [entity(60, 120, 304, 'record', ['# subject_id · domain_id · id', 'record_type · revision', 'payload · occurred_at'], true),
+            entity(604, 44, 292, 'record_revision', ['→ record_id', '# revision · payload snapshot']),
+            entity(604, 208, 292, 'timetable_record_item', ['→ record_id', '# item_key · details such as sets'])];
+          const relations = connector('records', [[364, 154], [460, 154], [460, 96], [604, 96]], '', false) +
+            connector('records', [[364, 208], [500, 208], [500, 260], [604, 260]], '', false) +
+            svgText(534, 82, 'Revisions') + svgText(552, 246, 'Detail items') + svgText(382, 144, '1', 'node-sub tech') +
+            svgText(582, 115, '1..N', 'node-sub tech') + svgText(382, 229, '1', 'node-sub tech') +
+            svgText(582, 281, '0..N', 'node-sub tech');
+          return diagram('records', 'er', views.records.caption, relations + shapes.join(''), 346);
+        }
+      },
+      series: {
+        title: 'Writing and querying time series', short: 'Series', type: 'sequence',
+        intro: 'Sources submit timestamped samples through the HTTP gateway. Authorized MCP clients can also write samples and query by time range and source.',
+        caption: 'The API checks access and the registered sample schema, then writes the batch to PostgreSQL.',
+        notes: ['Sources and external adapters submit samples with the matching source credentials to `/ingest/v1/series`.', 'Authorized MCP tools can write directly through the API and query by time range and optional `source_id`. Connector samples carry available provenance.'],
+        sources: [['generic-event-ingestion.md#send-samples-over-http', 'Series writes and queries'], runtime],
+        related: ['clients', 'ingestion'],
+        draw: () => sequence('series', [['Data source', 'HTTP · source token'], ['NGINX gateway', 'Forward HTTP'], ['Super Tower API', 'Access · sample schema'], ['Series store', 'PostgreSQL'], ['MCP client', 'User access']], [
+          [0, 1, 'Submit samples'], [1, 2, '/ingest/v1/series'], [2, 3, 'Store batch', 'emphasis'],
+          [4, 2, 'get_data_series'], [2, 3, 'Read samples'], [3, 2, 'Samples', 'return'],
+          [2, 4, 'Samples and provenance', 'return emphasis']])
+      },
+      connector: {
+        title: 'State transitions and journal replay', short: 'State', type: 'data-flow',
+        intro: 'A registered state machine evaluates domain records and events using CEL rules.',
+        caption: 'A matching transition updates the journal and current state. The journal can replay the same definition.',
+        notes: ['Corrections create new revisions. Permanent erasure removes linked journal data and recalculates state.', 'State is scoped by subject, domain, and machine. The external Workflow worker handles execution and cancellation.'],
+        sources: [stateMachines, runtime, did],
+        draw: () => graph('connector', {
+          height: 316,
+          nodes: [[36, 44, 216, 56, 'Record revision', 'Create · correct · delete'], [36, 124, 216, 56, 'Ingested event', 'Registered kind and schema'],
+            [36, 204, 216, 56, 'Machine definition', 'CEL rules and version'],
+            [368, 104, 216, 96, 'State journal', 'Evaluate CEL transitions', 'focal'],
+            [700, 116, 224, 72, 'Current state', 'Subject · domain · machine', 'store']],
+          paths: [[[[252, 72], [306, 72], [306, 128], [368, 128]]], [[[252, 152], [368, 152]]],
+            [[[252, 232], [330, 232], [330, 176], [368, 176]]], [[[584, 152], [700, 152]], 'emphasis']],
+          labels: [[642, 138, 'Apply or replay']]
+        })
+      },
+
+      delivery: {
+        title: 'JetStream delivery outcomes', short: 'Storage and retries', type: 'flowchart',
+        intro: 'After admission to the stream, the writer in the API process determines the delivery outcome.',
+        caption: 'The writer acknowledges committed events, retries transient errors, and terminates permanent failures in JetStream.',
+        notes: [
+          'The writer rechecks the subject and admission policy inside the transaction. It acknowledges identical replays and events for erased subjects without recreating their data.',
+          'Reusing a key with a different timestamp, schema, payload, or requested plan is rejected. A transient database error can trigger delayed redelivery.'
+        ],
+        sources: [['../services/watch-tower-api/src/jetstream.rs', 'Writer and JetStream acknowledgments'], ingestion],
+        related: ['ingestion', 'connector', 'components'],
+        draw: () => graph('delivery', {
+          height: 364,
+          nodes: [[42, 147, 178, 58, 'JetStream delivery', 'Durable consumer', 'terminal'],
+            [333, 118, 262, 116, 'Write outcome', 'Writer · DB transaction', 'decision focal'],
+            [720, 50, 198, 56, 'ACK', 'Committed or handled', 'terminal'],
+            [720, 148, 198, 56, 'NAK', 'Delayed redelivery', 'terminal'],
+            [720, 246, 198, 56, 'TERM', 'Stop this delivery', 'terminal warn']],
+          paths: [[[[220, 176], [333, 176]]],
+            [[[464, 118], [464, 78], [720, 78]], 'emphasis'],
+            [[[595, 176], [720, 176]]],
+            [[[464, 234], [464, 274], [720, 274]]]],
+          labels: [[278, 163, 'Event'], [606, 65, 'Handled'], [654, 163, 'Transient'], [605, 261, 'Permanent rejection']]
+        })
+      },
+      goals: {
+        title: 'Recurring actions and period goals', short: 'Period goals', type: 'swimlane',
+        intro: 'Aggregate records and events for a recurring action in local daily or weekly periods. Clients request evaluation of closed periods.',
+        caption: 'Evaluation compares the activity goal with its totals and can queue a configured follow-up.',
+        notes: [
+          'CEL filters select which records and events count. The goal rule can aggregate counts, totals, check-ins, or plan completion.',
+          'A client or external scheduler calls `evaluate_data_habit`. The target role must be registered for the domain. A connected Workflow worker receives the request.'
+        ],
+        sources: [['../GLOSSARY.md', 'Recurring actions and goal periods'], ['../services/watch-tower-api/src/timetable/goals.rs', 'Goal definition and evaluation'], stateMachines],
+        related: ['timetable', 'workflow', 'rules'],
+        draw: () => gridDiagram('goals', {
+          lanes: ['External client', 'Super Tower'], stages: ['Setup', 'Progress', 'Period closes', 'Follow-up'],
+          cells: [[0, 0, 'Register action', 'Goal · time zone'],
+            [1, 1, 'Period progress', 'Records · events · CEL'],
+            [0, 2, 'Evaluate period', 'evaluate_data_habit'],
+            [1, 3, 'Queue if needed', 'Role · result', 'focal']],
+          paths: [[[0, 0], [1, 1]], [[1, 1], [0, 2]], [[0, 2], [1, 3], 'emphasis']]
+        })
+      },
+      components: {
+        title: 'API and shared core boundaries', short: 'Components', type: 'architecture',
+        intro: 'External clients connect to one API. The API uses a shared Rust core and starts the event writer in its process.',
+        caption: 'The core is linked into the API. NATS JetStream and PostgreSQL run as separate services.',
+        notes: [
+          '`watch-tower-api` runs HTTP, MCP, authorization, Timetable, and the event writer. `watch-tower-core` provides schemas, contracts, state machines, and journaling.',
+          'The API stores records and samples in PostgreSQL and publishes validated events to JetStream for the writer.'
+        ],
+        sources: [['../services/watch-tower-api/src/main.rs', 'API and writer startup'], ['../services/watch-tower-core/README.md', 'Shared core contracts'], runtime],
+        related: ['deployment', 'delivery', 'identity'],
+        draw: () => graph('components', {
+          height: 390,
+          zones: [[244, 24, 418, 330, 'API process · Rust']],
+          nodes: [[34, 75, 160, 58, 'Apps and agents', 'Via the gateway', 'external'],
+            [34, 166, 160, 58, 'HTTP sources', 'Events · samples', 'external'],
+            [276, 75, 180, 58, 'Super Tower API', 'Access · reads · writes', 'focal'],
+            [276, 224, 180, 62, 'Shared core', 'Contracts · schemas · CEL'],
+            [480, 224, 150, 62, 'Event writer', 'Background task'],
+            [738, 75, 184, 58, 'JetStream', 'Registered events'],
+            [738, 224, 184, 62, 'PostgreSQL', 'TimescaleDB', 'store']],
+          paths: [[[[194, 104], [276, 104]]],
+            [[[194, 195], [230, 195], [230, 119], [276, 119]]],
+            [[[456, 90], [738, 90]], 'emphasis'],
+            [[[366, 133], [366, 224]], 'return'],
+            [[[456, 121], [468, 121], [468, 324], [830, 324], [830, 286]]],
+            [[[830, 133], [830, 183], [555, 183], [555, 224]]],
+            [[[630, 255], [738, 255]], 'emphasis']],
+          labels: [[596, 77, 'Publish validated events'], [782, 171, 'Deliver'], [673, 312, 'Records and series'], [684, 243, 'Store events']]
+        })
+      },
+      deployment: {
+        title: 'Standalone Docker Compose deployment', short: 'Deployment', type: 'deployment',
+        intro: 'The gateway, API, JetStream, and database run on one host in a Compose network.',
+        caption: 'The gateway exposes MCP and HTTP on host loopback. OIDC and OpenFGA are configured externally.',
+        notes: ['The default address is `127.0.0.1:17842`. The gateway forwards MCP and HTTP requests directly to the API.', 'External collectors and protocol adapters can submit normalized records, events, and samples through the gateway.'],
+        sources: [['../compose.yaml', 'Compose service definitions'], runtime, ingestion],
+        draw: () => graph('deployment', {
+          height: 245,
+          zones: [[248, 28, 680, 188, 'Docker Compose · private network']],
+          nodes: [[36, 74, 176, 56, 'Local clients', 'MCP · HTTP', 'external'],
+            [270, 74, 146, 56, 'Gateway', 'NGINX'],
+            [480, 74, 150, 56, 'Super Tower API', 'Rust', 'focal'],
+            [704, 58, 174, 52, 'DB', 'TimescaleDB · PG 17', 'store'],
+            [704, 126, 174, 52, 'JetStream', 'NATS']],
+          paths: [[[[212, 102], [270, 102]], 'emphasis'],
+            [[[416, 102], [480, 102]]], [[[630, 92], [668, 92], [668, 84], [704, 84]]],
+            [[[630, 115], [668, 115], [668, 152], [704, 152]]]],
+          labels: [[240, 87, '17842', 'label tech']]
+        })
+      }
+    });
+
+    Object.assign(views, {
+      exercise: {
+        title: 'Workout plan and completed sets', short: 'Workouts', type: 'event-modeling', example: '3 sets planned · 2 completed',
+        intro: 'This example shows how Timetable displays two completed barbell squat sets against a three-set plan.',
+        caption: 'The plan and actual are separate records. Each completed set links to the matching plan item.',
+        notes: ['The two stages show the order of operations. The numbers are illustrative and do not encode elapsed time.', 'If the user requests review, link the request to the stored record.'],
+        sources: [['../example/workout-plan-and-actual.md', 'Workout plan and actual example'], runtime],
+        related: ['timetable', 'records', 'workflow'],
+        draw: () => gridDiagram('exercise', {
+          lanes: ['Commands', 'Stored facts', 'Read model'], stages: ['Before workout', 'After workout'],
+          cells: [[0, 0, 'Create workout plan', 'write_data_plan'], [1, 0, 'Plan saved', '40 kg · 8 reps × 3 sets'], [2, 0, 'Workout plan', '3 sets planned'],
+            [0, 1, 'Log completed sets', 'Link plan items'], [1, 1, 'Actual saved', '40 kg · 8 reps × 2 sets', 'focal'], [2, 1, 'Compare with plan', '3 planned · 2 completed']],
+          paths: [[[0, 0], [1, 0]], [[1, 0], [2, 0]], [[0, 1], [1, 1], 'emphasis'], [[1, 1], [2, 1]]]
+        })
+      },
+      medication: {
+        title: 'Medication response window', short: 'Medication', type: 'timeline', example: 'A scheduled dose and response',
+        intro: 'This example loads a scheduled dose and links the confirmed response to its plan.',
+        caption: 'The example response window opens at 20:00 and closes at 21:00. The response recorded at 20:20 links to the plan.',
+        notes: ['The opening timestamp is inclusive and the closing timestamp is exclusive.', 'The user confirms the response. Reading the plan and writing the record each require their respective permissions.'],
+        sources: [['../example/medication-confirmation.md', 'Medication confirmation example'], runtime],
+        related: ['timetable', 'access', 'records'],
+        draw: () => timeline('medication', [[0, '20:00'], [20, '20:20'], [40, '20:40'], [60, '21:00']], [
+          [0, 'Window opens', 'Opening time included', 'up'], [20, 'Mark as taken', 'Link response to plan', 'down', true],
+          [60, 'Window closes', 'Closing time excluded', 'up']], [-9, 70])
+      },
+      nutrition: {
+        title: 'Meal logging and nutrition totals', short: 'Meals and hydration', type: 'swimlane', example: 'Confirm inputs and total by day',
+        intro: 'After the user confirms the food and portion, save the meal and query nutrition totals for that day.',
+        caption: 'Confirm the meal before recording it and reading daily totals. The same tool can log hydration with its registered type.',
+        notes: ['A connected food catalog can add nutrition values and provenance when its reference unit matches the meal unit.', 'A portion correction recalculates totals for the affected date. Hydration can be logged as a `water` record.'],
+        sources: [['../example/meal-and-nutrition.md', 'Meal logging example'], ['../example/water-intake.md', 'Hydration example'], runtime],
+        related: ['records', 'timetable'],
+        draw: () => gridDiagram('nutrition', {
+          lanes: ['User', 'AI agent', 'Super Tower'], stages: ['Input', 'Confirm', 'Store', 'Query'],
+          cells: [[0, 0, 'Describe meal', '150 g brown rice'], [0, 1, 'Confirm portion', 'Catalog if needed'],
+            [1, 1, 'Request write', 'Send confirmed data'], [2, 2, 'Save meal', 'write_data_record', 'focal'],
+            [2, 3, 'Daily nutrition totals', 'Energy · macros']],
+          paths: [[[0, 0], [0, 1]], [[0, 1], [1, 1]], [[1, 1], [2, 2]], [[2, 2], [2, 3], 'emphasis']]
+        })
+      },
+      sleep: {
+        title: 'Missing records in sleep comparisons', short: 'Sleep', type: 'timeline', example: 'Equal windows and missing days',
+        intro: 'This example compares two seven-day windows and shows how many days have sleep records.',
+        caption: 'The timeline uses equal spacing for all 14 days. The recent window has missing records on November 24 and 27.',
+        notes: ['Show both the record count by day and the average sleep duration. The recent window uses the five days with records.', 'Verify the date ranges and missing days before comparing both windows on the same basis.'],
+        sources: [['../example/sleep-review.md', 'Sleep comparison example'], runtime],
+        related: ['timetable', 'series', 'wearable'],
+        draw: () => timeline('sleep', Array.from({ length: 14 }, (_, day) => [day, `${16 + day}`]), [
+          [3, 'Prior 7 days', 'Nov 16–22', 'up'], [7, 'Recent 7 days begin', 'Nov 23–29', 'down'],
+          [8, 'Missing record', 'Nov 24', 'up', true], [11, 'Missing record', 'Nov 27', 'down', true]], [-1, 14])
+      },
+      wearable: {
+        title: 'Wearable sync and activity queries', short: 'Wearables', type: 'sequence', example: 'Steps and workout sessions',
+        intro: 'An external collector normalizes wearable measurements and activities to shared time series and records.',
+        caption: 'An AI agent starts a source connection. The collector fetches authorized data on a schedule that depends on the provider and device.',
+        notes: ['The user grants the required provider permissions. The collector preserves upstream IDs and versions.', 'In Compose, the NGINX gateway forwards sample uploads to the API. Record operations use authorized MCP or the managed records API for a managed source. See the README for verification coverage from device connection through background sync.'],
+        sources: [['../example/wearable-activity.md', 'Wearable activity example'], ingestion],
+        related: ['clients', 'series', 'access'],
+        draw: () => sequence('wearable', [['AI agent', 'User request'], ['Super Tower', 'Shared intake · queries'], ['External collector', 'Auth · normalization'], ['External provider', 'Wearable data']], [
+          [0, 1, 'Begin connection over MCP'], [1, 0, 'Single-use claim code', 'return'], [0, 2, 'Share code with collector'],
+          [2, 1, 'Exchange code for source token'], [2, 3, 'Fetch authorized data'], [3, 2, 'Source records and measurements', 'return'],
+          [2, 1, 'Upload samples over HTTP'], [2, 1, 'Submit authorized records'],
+          [0, 1, 'Query activity by period'], [1, 0, 'Stored records and samples', 'return emphasis']])
+      },
+      study: {
+        title: 'Study records and weekly goals', short: 'Study and habits', type: 'flowchart', example: 'Focus time and goal evaluation',
+        intro: 'Study uses the shared Timetable. A weekly goal sums focus time for a closed period.',
+        caption: 'Evaluate the closed period using stored records. A missed goal can create a request if it has a follow-up role.',
+        notes: ['An optional CEL filter applies to count or sum aggregations. For example, include only focus sessions.', 'A client or scheduler requests evaluation of the closed period. A configured role allows missed-goal requests to enter the queue.'],
+        sources: [['../example/study-timetable.md', 'Study goal example'], ['../example/habit-timetable.md', 'Habits and Timetable example'], ingestion],
+        related: ['timetable', 'rules', 'workflow'],
+        draw: () => graph('study', {
+          height: 444,
+          nodes: [[92, 32, 236, 56, 'Log focus sessions', 'study.focus_session'],
+            [92, 120, 236, 56, 'Aggregate closed week', 'evaluate_data_habit'],
+            [66, 210, 288, 90, 'Goal met?', '', 'decision focal'],
+            [92, 352, 236, 48, 'Goal met', '', 'terminal focal'],
+            [428, 212, 224, 86, 'Follow-up role set?', '', 'decision'],
+            [708, 226, 210, 58, 'Follow-up request', 'Super Tower queue'],
+            [438, 352, 204, 48, 'Save evaluation', '', 'terminal']],
+          paths: [[[[210, 88], [210, 120]]], [[[210, 176], [210, 210]]], [[[210, 300], [210, 352]], 'emphasis'],
+            [[[354, 255], [428, 255]]], [[[652, 255], [708, 255]]], [[[540, 298], [540, 352]]]],
+          labels: [[238, 331, 'Met'], [392, 241, 'Missed'], [680, 242, 'Yes'], [570, 331, 'No']]
+        })
+      }
+    });
+
+    // All slab and face-mark coordinates use the same 2:1 dimetric projection.
+    const slabWidth = 192;
+    const slabDepth = 176;
+    const slabRadius = 13;
+    const slabThickness = 12;
+    const levelGap = 100;
+    const stackMargin = 36;
+    const stackRise = levelGap * (layers.length - 1);
+    const stackHeight = 2 * stackMargin + stackRise + (slabWidth + slabDepth) / 2 + slabThickness;
+    const layerSpacing = 100 * levelGap / stackHeight;
+    const firstLayerOffset = 100 * (stackMargin + (slabWidth + slabThickness - levelGap) / 2) / stackHeight;
+
+    function project(x, y, z) {
+      return [265 + x - y, stackMargin + stackRise + (x + y) / 2 - z];
+    }
+
+    function plate(z) {
+      const w = slabWidth;
+      const d = slabDepth;
+      const r = slabRadius;
+      const cut = r / Math.sqrt(2);
+      const p = (x, y, height = z) => project(x, y, height).map(value => value.toFixed(2)).join(' ');
+      const arc = `${(r * Math.sqrt(2)).toFixed(2)} ${(r / Math.sqrt(2)).toFixed(2)} 0 0`;
+      const right = [w - r + cut, r - cut];
+      const left = [r - cut, d - r + cut];
+      const floor = z - slabThickness;
+      const front = `A${arc} 1 ${p(w, r)}L${p(w, d - r)}A${arc} 1 ${p(w - r, d)}L${p(r, d)}A${arc} 1 ${p(...left)}`;
+      const rear = `A${arc} 1 ${p(0, d-r)}L${p(0, r)}A${arc} 1 ${p(r, 0)}L${p(w - r, 0)}A${arc} 1 ${p(...right)}`;
+      const frontBottom = `A${arc} 0 ${p(r, d, floor)}L${p(w - r, d, floor)}A${arc} 0 ${p(w, d - r, floor)}L${p(w, r, floor)}A${arc} 0 ${p(...right, floor)}`;
+      return `<path class="side" d="M${p(...right)}${front}L${p(...left, floor)}${frontBottom}Z"/>
+        <path class="face" d="M${p(...right)}${front}${rear}Z"/>`;
+    }
+
+    function faceMarks(index, z) {
+      const marks = [
+        { tiles: [[42, 40, 106, 102], [115, 52, 149, 103]], lines: [
+          [[49, 49], [99, 49], [99, 88], [49, 88], [49, 49]], [[59, 95], [89, 95]],
+          [[123, 62], [141, 62], [141, 92], [123, 92], [123, 62]], [[127, 97], [137, 97]]] },
+        { tiles: [[52, 92, 111, 145], [120, 108, 150, 137]], lines: [
+          [[66, 116], [96, 116], [96, 135], [66, 135], [66, 116]],
+          [[72, 116], [72, 107], [77, 101], [86, 101], [91, 107], [91, 116]],
+          [[81, 123], [81, 129]], [[126, 122], [133, 129], [144, 115]]] },
+        { tiles: [[43, 87, 65, 114], [72, 49, 93, 76], [104, 89, 133, 117]], lines: [
+          [[65, 101], [82, 101], [82, 76]], [[93, 63], [119, 63], [119, 89]], [[112, 104], [117, 109], [129, 97]]] },
+        { tiles: [[44, 88, 110, 143], [120, 107, 147, 134]], lines: [
+          [[44, 101], [110, 101]], [[62, 105], [62, 143]], [[87, 105], [87, 143]],
+          [[48, 122], [107, 122]], [[126, 119], [132, 125], [143, 113]]] },
+        { tiles: [[43, 88, 146, 148]], lines: [
+          [[55, 101], [134, 101]], [[55, 118], [134, 118]], [[55, 135], [134, 135]],
+          [[66, 94], [66, 142]], [[87, 94], [87, 142]], [[108, 94], [108, 142]]] }
+      ];
+      const points = coordinates => coordinates.map(([x, y]) => project(x, y, z).join(',')).join(' ');
+      return marks[index].tiles.map(([x, y, right, bottom]) =>
+        `<polygon class="inset" points="${points([[x, y], [right, y], [right, bottom], [x, bottom]])}"/>`).join('') +
+        marks[index].lines.map(line => `<polyline class="art" points="${points(line)}"/>`).join('');
+    }
+
+    function drawStack() {
+      const guides = [[slabWidth, 0], [0, slabDepth], [slabWidth, slabDepth]].map(([x, y]) =>
+        `<path class="guide" d="M${project(x, y, stackRise).join(' ')}L${project(x, y, -slabThickness).join(' ')}"/>`).join('');
+      const slabs = layers.map((layer, index) => {
+        const z = stackRise - levelGap * index;
+        const [x, y] = project(slabWidth, 0, z - 6);
+        return `<a href="#${layer.id}" class="slab${layer.id === 'identity' ? ' feature' : ''}" data-layer="${layer.id}" aria-label="View ${layer.name}">
+          <title>${layer.name}</title>${plate(z)}${faceMarks(index, z)}
+          <path class="leader long-leader" d="M${x - 4} ${y}H588"/><circle class="leader-end" cx="588" cy="${y}" r="2.5"/>
+          <path class="leader short-leader" d="M${x - 4} ${y}H474"/><text class="plate-label" x="480" y="${y + 6}">${layer.plate}</text>
+        </a>`;
+      }).reverse().join('');
+      return `<svg class="stack" viewBox="0 0 600 ${stackHeight}" data-diagram-type="exploded-axonometric" role="group" aria-labelledby="stack-title stack-desc">
+        <title id="stack-title">Super Tower layers</title>
+        <desc id="stack-desc">Exploded axonometric of ${layers.map(layer => layer.name).join(', ')}. Select a layer to open its diagrams.</desc>${guides}${slabs}</svg>`;
+    }
+
+    function overview() {
+      return `<header class="page-head">
+          <p class="eyebrow">Super Tower</p>
+          <h1>System architecture</h1>
+          <p>Super Tower collects data from AI agents and devices and links it to records, plans, goals, and state.</p>
+        </header>
+        <figure class="panel">
+          <div class="panel-head"><h2>Overview</h2><span class="type-tag">Exploded axonometric</span></div>
+          <div class="overview-canvas">${drawStack()}
+            <div class="layer-list" style="--layer-count:${layers.length}; --first-layer-offset:${firstLayerOffset}%; --layer-spacing:${layerSpacing}%">${layers.map(layer => `<div class="layer" data-layer="${layer.id}">
+              <a class="layer-heading" href="#${layer.id}">${layer.name}${icon('arrow')}</a>
+              <p>${layer.description}</p>
+              ${layer.topics.length > 1 ? `<div class="layer-topics">${layer.topics.filter(id => views[id].short !== layer.name).map(id => `<a href="#${id}">${views[id].short}</a>`).join('')}</div>` : ''}
+            </div>`).join('')}</div>
+          </div>
+          <figcaption class="panel-foot">Select a layer or topic to open its detailed diagram.</figcaption>
+        </figure>
+        <section class="examples" aria-labelledby="example-heading"><h2 id="example-heading">Use cases</h2>
+          <div class="example-grid">${exampleIds.map(id => `<a href="#${id}" class="example-link">
+            <span><strong>${views[id].short}</strong><small>${views[id].example}</small></span>${icon('arrow')}
+          </a>`).join('')}</div>
+        </section>`;
+    }
+
+    function formatNote(note) {
+      return escapeHtml(note).replace(/`([^`]+)`/g, '<code>$1</code>');
+    }
+
+    function sourceHref(path) {
+      if (location.protocol === 'file:') return path;
+      const sourcePath = new URL(path, 'https://example.invalid/docs/');
+      const target = sourcePath.pathname.endsWith('/') ? 'tree' : 'blob';
+      return `https://github.com/VitaCrew/Super-Tower/${target}/main${sourcePath.pathname}${sourcePath.hash}`;
+    }
+
+    function detail(id) {
+      const view = views[id];
+      const example = exampleIds.includes(id);
+      const group = layers.find(layer => layer.topics.includes(id));
+      const layerLinks = group && group.topics.length > 1 ? group.topics : systemIds.slice(0, 3);
+      const related = (view.related || layerLinks).filter(other => other !== id);
+      const sourceLinks = view.sources.map(([path, label]) => `<li><a href="${escapeHtml(sourceHref(path))}">${escapeHtml(label)}</a></li>`).join('');
+      return `<header class="page-head">
+          <p class="breadcrumb"><a href="#overview">Overview</a><span aria-hidden="true">/</span><span>${example ? 'Use cases' : group.name}</span></p>
+          <h1>${view.title}</h1><p>${view.intro}</p>
+        </header>
+        <figure class="panel">
+          <div class="panel-head"><h2>${view.short}</h2><span class="type-tag">${typeNames[view.type]}</span></div>
+          <div class="plot-tools"><span>Scroll horizontally when zoomed.</span><button type="button" aria-controls="detail-plot" aria-pressed="false">Zoom in</button></div>
+          <div id="detail-plot" class="plot" tabindex="0" role="region" aria-label="${view.title} diagram">${view.draw()}</div>
+          <figcaption class="panel-foot">${view.caption}</figcaption>
+        </figure>
+        <section class="notes" aria-label="Notes and sources">
+          <div><h2>How it works</h2><ul>${view.notes.map(note => `<li>${formatNote(note)}</li>`).join('')}</ul></div>
+          <div class="sources"><h2>Sources</h2><ul>${sourceLinks}</ul></div>
+        </section>
+        <nav class="related" aria-label="Related diagrams"><strong>Related diagrams</strong>
+          ${related.map(other => `<a href="#${other}">${views[other].short}${icon('arrow')}</a>`).join('')}
+        </nav>`;
+    }
+
+    function menuLink(id, label, symbol) {
+      return `<a class="menu-link" href="#${id}">${icon(symbol)}${label}</a>`;
+    }
+
+    function menuGroup(label, ids) {
+      return `<section class="menu-group"><h2>${label}</h2>${ids.map(id => menuLink(id, views[id].short, views[id].type)).join('')}</section>`;
+    }
+
+    function pickerGroup(label, ids) {
+      return `<optgroup label="${label}">${ids.map(id => `<option value="${id}">${views[id].short}</option>`).join('')}</optgroup>`;
+    }
+
+    function connectLayerHighlights() {
+      for (const group of layers) {
+        const elements = [...main.querySelectorAll(`[data-layer="${group.id}"]`)];
+        const highlight = active => elements.forEach(element => element.classList.toggle('is-highlighted', active));
+        for (const element of elements) {
+          element.addEventListener('mouseenter', () => highlight(true));
+          element.addEventListener('mouseleave', () => highlight(false));
+          element.addEventListener('focusin', () => highlight(true));
+          element.addEventListener('focusout', () => highlight(false));
+        }
+      }
+    }
+
+    function render({ moveFocus = false } = {}) {
+      const route = location.hash.slice(1);
+      const id = Object.hasOwn(views, route) ? route : 'overview';
+      const isOverview = id === 'overview';
+      document.title = `Super Tower · ${isOverview ? 'System architecture' : views[id].title}`;
+      main.innerHTML = isOverview ? overview() : detail(id);
+      if (isOverview) connectLayerHighlights();
+      for (const link of menu.querySelectorAll('a')) {
+        if (link.hash === `#${id}`) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      }
+      picker.value = id;
+      if (moveFocus) {
+        window.scrollTo(0, 0);
+        main.focus({ preventScroll: true });
+      }
+    }
+
+    menu.innerHTML = menuLink('overview', 'Overview', 'overview') + menuGroup('System', systemIds) + menuGroup('Use cases', exampleIds);
+    picker.innerHTML = '<option value="overview">Overview</option>' + pickerGroup('System', systemIds) + pickerGroup('Use cases', exampleIds);
+    picker.addEventListener('change', event => { location.hash = event.target.value; });
+    main.addEventListener('click', event => {
+      const button = event.target.closest('.plot-tools button');
+      if (!button) return;
+      const plot = main.querySelector('#detail-plot');
+      const zoomed = plot.classList.toggle('zoomed');
+      button.setAttribute('aria-pressed', String(zoomed));
+      button.textContent = zoomed ? 'Reset zoom' : 'Zoom in';
+    });
+    window.addEventListener('hashchange', () => {
+      if (location.hash !== '#content') render({ moveFocus: true });
+    });
+    render();
+  </script>
+</body>
+</html>
