@@ -24,11 +24,11 @@ export function App() {
       <main id="main" tabIndex={-1}>
         <section className="wrap hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <h1 id="hero-title">Bring your data together <em>with AI.</em></h1>
-            <p>Define the kinds of data you want to keep. Connect AI agents and other sources, organize their data, and store it on a server you control.</p>
+            <h1 id="hero-title">Track your data on <em>your own server.</em></h1>
+            <p>Connect AI agents over MCP. Collect data from apps and devices over HTTP. Use those records to track plans and goals.</p>
             <div className="hero-actions">
-              <Button asChild className="primary"><a href="#demo">Explore the data flow <ArrowDown aria-hidden="true" /></a></Button>
-              <Button asChild variant="outline" className="secondary"><a href={installUrl}>Self-host <ArrowUpRight aria-hidden="true" /></a></Button>
+              <Button asChild className="primary"><a href={installUrl}>Open the Quick Start <ArrowUpRight aria-hidden="true" /></a></Button>
+              <Button asChild variant="outline" className="secondary"><a href="#demo">Explore the data flow <ArrowDown aria-hidden="true" /></a></Button>
             </div>
             <p className="open-source">Open source · Self-hosted</p>
           </div>

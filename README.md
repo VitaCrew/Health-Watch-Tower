@@ -4,14 +4,16 @@
 
 # Super Tower
 
-### Data from AI and beyond. One tracker.
+### A self-hosted data tracker for AI agents, apps, and devices
+
+Connect AI agents over MCP and send data from your own apps and devices over HTTP. Keep records, plans, and goals on a server you control.
 
 **Made with ❤ by [VitaCrew](https://github.com/VitaCrew)**
 
 [![GitHub Pages](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment/badge.svg?branch=gh-pages)](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-🌐 [Website](https://vitacrew.github.io/Super-Tower/)&ensp;•&ensp;💡 [Get Started](#-quick-start)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Tower/docs/)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;💬 [Issues](https://github.com/VitaCrew/Super-Tower/issues)
+🚀 [Quick Start](#quick-start)&ensp;•&ensp;🌐 [Interactive Data Flow](https://vitacrew.github.io/Super-Tower/#demo)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Tower/docs/)&ensp;•&ensp;🤝 [Contributing](#contributing)
 
 </div>
 
@@ -40,10 +42,11 @@ curl --fail http://127.0.0.1:17842/healthz
 
 ## 💡 Getting Started
 
-Once the server is running, use the guides below to connect your first client and start tracking data.
+Try the [first MCP record walkthrough](docs/first-record.md). It covers authorizing a client, writing a synthetic reading session, and checking that the same record comes back.
+
+The health check confirms that the gateway is running. To work with personal records over MCP, first [configure identity, domain access, and client consent](services/watch-tower-api/openfga/README.md).
 
 - [Connect an AI agent over MCP](docs/generic-event-ingestion.md#connect-an-ai-agent) and discover the registered data types it can use.
-- [Set up identity, consent, and access](services/watch-tower-api/openfga/README.md) for each client and domain.
 - [Register or claim a source](docs/generic-event-ingestion.md#connect-a-device-or-gateway), then send events or samples over HTTP. For another protocol or broker, [connect an external adapter](docs/generic-event-ingestion.md#connect-an-external-adapter).
 - [Import a normalized file export](docs/generic-event-ingestion.md#submit-agent-normalized-source-records) or [set up a background collector](docs/generic-event-ingestion.md#connect-a-background-runtime).
 - [Use Timetable](GLOSSARY.md#timetable) to connect plans with actual records and track recurring goals.
@@ -53,7 +56,7 @@ Once the server is running, use the guides below to connect your first client an
 
 Super Tower is an open-source, self-hosted tracker for the data you log with AI and the data that comes from devices, apps, and files. It gives your AI clients access to a shared timeline of records, plans, and goals through MCP.
 
-Use Super Tower to record a workout set, compare your sleep across weeks, or track how much time you spend studying. Each domain defines its own data types and shares the same tools for recording activity, planning what comes next, and measuring progress.
+See how an agent can [link a completed workout to its plan](example/workout-plan-and-actual.md) or [track study time against a weekly goal](example/study-timetable.md). The [example library](example/README.md) uses fictional scenarios to show what an agent can read or write with the appropriate permissions.
 
 ---
 
@@ -116,7 +119,7 @@ Use the [local startup guide](docs/runtime.md#local-startup) to configure `.env`
 
 ## Contributing
 
-Report bugs and propose changes in [GitHub Issues](https://github.com/VitaCrew/Super-Tower/issues). Include reproduction steps and the intake path when a report concerns ingestion.
+Report bugs and propose changes in [GitHub Issues](https://github.com/VitaCrew/Super-Tower/issues). Include reproduction steps and the intake path when a report concerns ingestion. If you tried the Quick Start, share your result using the [first setup feedback form](https://github.com/VitaCrew/Super-Tower/issues/new?template=first-setup.yml).
 
 ## License
 
