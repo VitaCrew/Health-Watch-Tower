@@ -824,19 +824,16 @@ LANGUAGE sql STABLE AS $$
     ), dependency AS (
         SELECT c.*,EXISTS (
             SELECT FROM transitions t
-            JOIN watch_tower.state_machine_definition d ON
-                 (d.subject_id,d.domain_id,d.machine_id,d.version)=
-                 (t.definition_owner,t.domain_id,t.machine_id,t.definition_version)
-            WHERE t.processed_at>=c.expiry AND t.applied AND (d.transitions->t.transition_index) ? 'to_state_cel'
-        ) AS calculated
+            WHERE t.processed_at>=c.expiry AND t.applied AND t.depends_on_previous_state
+        ) AS dependent
         FROM cutoffs c
     )
     SELECT t.input_kind,t.kind,t.source_id,t.event_key,
-           CASE WHEN t.discarded OR (t.processed_at>=d.expiry AND (d.calculated OR NOT t.applied))
+           CASE WHEN t.discarded OR (t.processed_at>=d.expiry AND (d.dependent OR NOT t.applied))
                 THEN 'state_input_invalidated' ELSE 'consent_revoked' END
     FROM transitions t CROSS JOIN dependency d
     WHERE t.discarded OR t.processed_at>=d.access
-       OR (t.processed_at>=d.expiry AND (d.calculated OR NOT t.applied));
+       OR (t.processed_at>=d.expiry AND (d.dependent OR NOT t.applied));
 $$;
 
 CREATE FUNCTION watch_tower.cancel_state_transition_followups(
@@ -2237,6 +2234,7 @@ CASE
 END) STORED,
     source_invalidated_at timestamp with time zone,
     invalidation_reason text,
+    depends_on_previous_state boolean NOT NULL DEFAULT false,
     CONSTRAINT state_machine_transition_input_kind_check CHECK ((input_kind = ANY (ARRAY['event'::text, 'record'::text]))),
     CONSTRAINT state_machine_transition_schema_version_check CHECK ((schema_version > 0))
 );

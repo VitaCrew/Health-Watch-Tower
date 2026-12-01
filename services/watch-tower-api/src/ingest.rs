@@ -1078,13 +1078,17 @@ async fn ingest_event(
             payload: request.payload,
             plan_id: request.plan_id,
         };
-        admission::validate(&*tx, &event)
-            .await
-            .map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
         events.push(event);
     }
-    // Validate the whole batch before publishing any messages. If a publish
-    // times out after partial admission, the event receipts make replay safe.
+    let validation = if batch {
+        admission::validate_batch(&*tx, &events).await
+    } else {
+        admission::validate(&*tx, &events[0]).await.map(|_| ())
+    };
+    validation.map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
+
+    // Publish only after validating the batch. Event receipts make retries safe
+    // if a broker failure interrupts publishing or another writer wins a race.
     let receipt = if batch {
         crate::jetstream::enqueue_many(&events).await.map_err(internal)?;
         json!({"status":"queued","accepted":events.len()})

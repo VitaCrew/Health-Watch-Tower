@@ -36,6 +36,9 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
                     AND to_regprocedure('watch_tower.ingestion_time_allows(timestamp with time zone,timestamp with time zone,interval,timestamp with time zone)') IS NOT NULL
                     AND to_regclass('watch_tower.ingest_event_failure') IS NOT NULL
                     AND to_regprocedure('watch_tower.state_input_invalidations(text,text,text,text,text,boolean)') IS NOT NULL
+                    AND EXISTS (SELECT FROM pg_attribute
+                        WHERE attrelid=to_regclass('watch_tower.state_machine_transition')
+                          AND attname='depends_on_previous_state' AND NOT attisdropped)
                     AND to_regclass('watch_tower.retained_record') IS NOT NULL
                     AND to_regprocedure('watch_tower.lock_retained_series_parent(text,text,text)') IS NOT NULL
                     AND EXISTS (SELECT FROM pg_attribute

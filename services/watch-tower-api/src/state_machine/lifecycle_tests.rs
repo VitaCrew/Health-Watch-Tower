@@ -183,6 +183,53 @@ async fn record_rule_queue_retries_transient_failures_and_safely_skips_terminal_
         )
         .await?
         .get::<_, bool>(0));
+    let other: String = db.query_one(
+        "SELECT id FROM watch_tower.record WHERE (subject_id,domain_id)=($1,$2) AND payload->>'book'='other'",
+        &[&subject,&domain],
+    ).await?.get(0);
+    db.batch_execute(
+        "CREATE OR REPLACE FUNCTION public.defer_record_transition() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.event_key LIKE '%:2' AND NEW.machine_id='z-limited' AND NEW.entity_id='other' THEN
+             RAISE serialization_failure;
+           END IF;
+           RETURN NEW;
+         END $$;",
+    ).await?;
+    for (revision,pages) in [(1,5),(2,6)] {
+        crate::ingest::write_record(&pool,subject,"fixture",&json!({
+            "domain_id":domain,"record_type":kind,"operation":"update_record","id":other,
+            "expected_revision":revision,"occurred_at":at,"payload":{"book":"other","pages":pages,"samples":[]}
+        })).await?;
+    }
+    let queue_sql = "SELECT revision,attempts FROM watch_tower.record_rule_queue
+                     WHERE (subject_id,domain_id,record_id)=($1,$2,$3) ORDER BY revision";
+    for attempt in 1..=MAX_RECORD_RULE_ATTEMPTS {
+        db.execute(
+            "UPDATE watch_tower.record_rule_queue SET next_attempt_at=now()
+             WHERE (subject_id,domain_id,record_id,revision)=($1,$2,$3,2)",
+            &[&subject,&domain,&other],
+        ).await?;
+        process_record_queue(&pool).await?;
+        let pending: Vec<(i64,i32)> = db.query(queue_sql,&[&subject,&domain,&other]).await?
+            .iter().map(|row| (row.get(0),row.get(1))).collect();
+        if attempt < MAX_RECORD_RULE_ATTEMPTS {
+            assert_eq!(pending,[(2,attempt),(3,0)]);
+        } else {
+            assert!(pending.is_empty());
+        }
+    }
+    let alerts = crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
+    let exhausted = alerts["processing_alerts"].as_array().context("processing alerts")?.iter()
+        .find(|row| row["record_id"]==other && row["record_revision"]==2)
+        .context("retry exhaustion alert")?;
+    assert_eq!(exhausted["stage"],"state_application");
+    assert_eq!(exhausted["last_error_code"],"rule_retry_exhausted");
+    assert_eq!(exhausted["sqlstate"],"40001");
+    assert_eq!(exhausted["attempts"],MAX_RECORD_RULE_ATTEMPTS);
+    for machine in ["a-safe","z-limited"] {
+        assert_eq!(get_state(&pool,subject,&read(machine,"other")).await?["state"]["pages"],6);
+    }
     Ok(())
 }
 
@@ -777,5 +824,60 @@ async fn expired_event_rewinds_calculated_state_without_replaying_side_effects()
         "SELECT count(*) FROM watch_tower.state_machine_transition WHERE subject_id=$1", &[&subject],
     ).await?.get(0);
     assert_eq!(count,2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
+async fn expired_input_invalidates_conditional_fixed_transitions() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let db = pool.get().await?;
+    let (subject,domain) = ("fixed-transition-owner","fixed-transition");
+    db.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')",&[&subject]).await?;
+    for kind in ["short","long"] {
+        crate::ingest::register_type_mcp(&pool,&json!({
+            "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":86400,"schema":{"type":"object"}
+        }),"fixture").await?;
+    }
+    for (machine, condition) in [
+        ("from-state",json!({"from_state":"armed","when_cel":"true"})),
+        ("cel-guard",json!({"when_cel":"state == 'armed'"})),
+        ("independent",json!({"when_cel":"true"})),
+    ] {
+        let mut next=json!({"kind":"long","to_state":"done"});
+        next.as_object_mut().unwrap().extend(condition.as_object().unwrap().clone());
+        let transitions=json!([{"kind":"short","when_cel":"true","to_state":"armed"},next]);
+        db.execute(
+            "INSERT INTO watch_tower.state_machine_definition(domain_id,machine_id,version,entity_key_field,initial_state,transitions,registered_by)
+             VALUES ($1,$2,1,'',$3,$4,'fixture')",
+            &[&domain,&machine,&json!("initial"),&transitions],
+        ).await?;
+    }
+    let now: chrono::DateTime<chrono::Utc> = db.query_one("SELECT now()",&[]).await?.get(0);
+    for (kind,occurred_at) in [("short",now-chrono::Duration::hours(2)),("long",now)] {
+        crate::jetstream::persist(&pool,&crate::jetstream::Event {
+            subject_id:subject.into(),domain_id:domain.into(),kind:kind.into(),source_id:"fixture".into(),
+            event_key:kind.into(),schema_version:1,occurred_at,plan_id:None,payload:json!({}),
+        }).await?;
+    }
+    let args = |machine| json!({"domain_id":domain,"machine_id":machine});
+    for machine in ["from-state","cel-guard","independent"] {
+        assert_eq!(get_state(&pool,subject,&args(machine)).await?["state"],"done");
+    }
+    db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1 AND kind='short'",&[&domain]).await?;
+    for sweep in [false,true] {
+        if sweep {
+            crate::jetstream::purge_expired(&pool).await?;
+        }
+        for machine in ["from-state","cel-guard"] {
+            assert_eq!(get_state(&pool,subject,&args(machine)).await?["state"],"initial");
+        }
+        assert_eq!(get_state(&pool,subject,&args("independent")).await?["state"],"done");
+    }
+    assert_eq!(db.query_one(
+        "SELECT array_agg(machine_id) FROM watch_tower.state_machine_transition WHERE domain_id=$1",
+        &[&domain],
+    ).await?.get::<_,Vec<String>>(0),["independent"]);
     Ok(())
 }

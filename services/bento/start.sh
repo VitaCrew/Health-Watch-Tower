@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-set --
+set -- /etc/watch-tower-bento/http-upload.yaml
 if [ -n "${WATCH_TOWER_MQTT_SOURCE_TOKEN:-}" ]; then
     set -- "$@" /etc/watch-tower-bento/mqtt.yaml
 fi

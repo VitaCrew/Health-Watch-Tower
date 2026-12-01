@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashMap};
+
 use ring::digest;
 use serde_json::Value;
 
@@ -75,6 +77,48 @@ pub(crate) async fn validate(
         }
     }
     validate_plan(client, event).await
+}
+
+pub(crate) async fn validate_batch(
+    client: &impl tokio_postgres::GenericClient,
+    batch: &[Event],
+) -> Result<(), Rejection> {
+    let mut seen = HashMap::<_, (&Event, digest::Digest)>::new();
+    let mut new_plans = BTreeMap::new();
+    for event in batch {
+        let key = (&event.subject_id, &event.domain_id, &event.kind, &event.source_id, &event.event_key);
+        let hash = payload_hash(event).map_err(|error| Rejection::Internal(error.into()))?;
+        if let Some((first, first_hash)) = seen.get(&key) {
+            if (first.schema_version, first.occurred_at, &first.plan_id, first_hash.as_ref())
+                != (event.schema_version, event.occurred_at, &event.plan_id, hash.as_ref())
+            {
+                return Err(Rejection::Replay);
+            }
+            continue;
+        }
+
+        validate_contract(client, event).await?;
+        match receipt_matches(client, event, hash.as_ref()).await
+            .map_err(|error| Rejection::Internal(error.into()))?
+        {
+            Some(false) => return Err(Rejection::Replay),
+            Some(true) => {}
+            None => {
+                if let Some(plan) = &event.plan_id {
+                    if new_plans.insert((&event.subject_id, &event.domain_id, plan), event).is_some() {
+                        return Err(Rejection::Plan("multiple events in the batch target the same plan".into()));
+                    }
+                }
+            }
+        }
+        seen.insert(key, (event, hash));
+    }
+
+    // Plan checks lock rows. Take those locks in a stable order across batches.
+    for event in new_plans.into_values() {
+        validate_plan(client, event).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn validate_contract(

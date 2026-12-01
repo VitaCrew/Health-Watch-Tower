@@ -114,6 +114,12 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     );
     assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
 
+    let conflict = http_batch(vec![event("duplicate-key",json!(1)),event("duplicate-key",json!(2))])
+        .send().await?;
+    assert_eq!(conflict.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(conflict.text().await?.contains("event key was replayed"));
+    assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
+
     let db = pool.get().await?;
     let plan_record_type = registration["event_plan_record_type"].as_str().context("event plan record type")?;
     let planned = json!({"response_window":{
@@ -160,6 +166,20 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         .await?
         .contains("outside the plan response window"));
     assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
+    db.execute(
+        "INSERT INTO watch_tower.timetable_plan(subject_id,domain_id,record_type,id,request_key,planned_at,payload)
+         VALUES($1,$1,$2,'shared-plan','shared-plan',$3,'{}')",
+        &[&subject,&plan_record_type,&occurred_at],
+    ).await?;
+    let mut first = event("plan-first",json!(1));
+    first["plan_id"] = json!("shared-plan");
+    let mut second = event("plan-second",json!(2));
+    second["plan_id"] = json!("shared-plan");
+    let conflict = http_batch(vec![first,second]).send().await?;
+    assert_eq!(conflict.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(conflict.text().await?.contains("target the same plan"));
+    assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
+
     drop(db);
 
     let expected = json!({"status":"queued","stream":"WATCH_TOWER_INGEST","event_key":"retry"});
@@ -171,17 +191,19 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         let response = http_event("retry", json!(12)).send().await?;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         assert_eq!(response.json::<Value>().await?, expected);
-        let response = http_batch(vec![event("retry", json!(12)), event("other", json!(5))])
+        let response = http_batch(vec![
+            event("retry", json!(12)), event("retry", json!(12)), event("other", json!(5)),
+        ])
             .send()
             .await?;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         assert_eq!(
             response.json::<Value>().await?,
-            json!({"status":"queued","accepted":2})
+            json!({"status":"queued","accepted":3})
         );
     }
     let last_sequence = stream.info().await?.state.last_sequence;
-    assert_eq!(last_sequence, original_sequence + 8);
+    assert_eq!(last_sequence, original_sequence + 10);
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             if consumer.info().await?.ack_floor.stream_sequence == last_sequence {
@@ -192,6 +214,12 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     })
     .await
     .context("writer did not acknowledge all retries")??;
+    let conflict = http_batch(vec![event("would-publish",json!(5)),event("retry",json!(13))])
+        .send().await?;
+    assert_eq!(conflict.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(conflict.text().await?.contains("event key was replayed"));
+    assert_eq!(stream.info().await?.state.last_sequence,last_sequence);
+
     let data = read_events(
         &pool,
         &subject,

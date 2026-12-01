@@ -462,21 +462,25 @@ async fn apply_input(tx: &tokio_postgres::Transaction<'_>, input: &Input<'_>) ->
         let previous: Value = current.as_ref().map(|row| row.get(0)).unwrap_or(initial);
         let mut next = None;
         let mut matched_index = None;
+        let mut depends_on_previous_state = false;
         if let Some(context) = expression_context(input.payload, &previous, &metadata) {
             for (index, rule) in transitions.iter().enumerate() {
-                if rule.accepts(input)
-                    && rule
-                        .from_state
-                        .as_ref()
-                        .is_none_or(|value| *value == previous)
-                    && matches!(
-                        Expression::guard(&rule.when_cel)?.evaluate(&context)?,
-                        Some(CelValue::Bool(true))
-                    )
-                {
+                if !rule.accepts(input) {
+                    continue;
+                }
+                if let Some(from) = &rule.from_state {
+                    depends_on_previous_state = true;
+                    if *from != previous {
+                        continue;
+                    }
+                }
+                let guard = Expression::guard(&rule.when_cel)?;
+                depends_on_previous_state |= guard.references_state();
+                if matches!(guard.evaluate(&context)?, Some(CelValue::Bool(true))) {
                     next = rule.next_state(&context)?;
                     if next.is_some() {
                         matched_index = Some(i32::try_from(index)?);
+                        depends_on_previous_state |= rule.to_state_cel.is_some();
                     }
                     break;
                 }
@@ -489,8 +493,8 @@ async fn apply_input(tx: &tokio_postgres::Transaction<'_>, input: &Input<'_>) ->
                 "INSERT INTO watch_tower.state_machine_transition
              (subject_id,domain_id,machine_id,entity_id,kind,source_id,event_key,schema_version,
               occurred_at,definition_version,previous_state,current_state,transition_index,applied,
-              input_kind,definition_owner,processed_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,clock_timestamp())
+              input_kind,definition_owner,depends_on_previous_state,processed_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,clock_timestamp())
              ON CONFLICT DO NOTHING",
                 &[
                     &input.subject,
@@ -509,6 +513,7 @@ async fn apply_input(tx: &tokio_postgres::Transaction<'_>, input: &Input<'_>) ->
                     &applied,
                     &input.input_kind.name(),
                     &owner,
+                    &depends_on_previous_state,
                 ],
             )
             .await?;
@@ -609,6 +614,8 @@ async fn enqueue_followup(
     Ok(())
 }
 
+const MAX_RECORD_RULE_ATTEMPTS: i32 = 8;
+
 pub async fn process_record_queue(pool: &Pool) -> Result<()> {
     for _ in 0..32 {
         let mut db = pool.get().await?;
@@ -635,17 +642,18 @@ pub async fn process_record_queue(pool: &Pool) -> Result<()> {
         crate::timetable::goal_followups::lock_domain(&tx, subject, domain).await?;
         let parameters: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
             &[&subject, &domain, &record_id, &revision];
-        let claimed = tx
+        let Some(claimed) = tx
             .query_opt(
-                "SELECT 1 FROM watch_tower.record_rule_queue
+                "SELECT attempts FROM watch_tower.record_rule_queue
              WHERE (subject_id,domain_id,record_id,revision)=($1,$2,$3,$4)
                AND next_attempt_at<=now() FOR UPDATE SKIP LOCKED",
                 parameters,
             )
-            .await?;
-        if claimed.is_none() {
+            .await?
+        else {
             continue;
-        }
+        };
+        let attempts: i32 = claimed.get(0);
         let pending = tx.transaction().await?;
         let outcome =
             process_record_revision(&pending, subject, domain, record_id, revision, active).await;
@@ -661,7 +669,8 @@ pub async fn process_record_queue(pool: &Pool) -> Result<()> {
                 let database_code = crate::storage_failure::postgres_error(&error)
                     .and_then(tokio_postgres::Error::code)
                     .map(|code| code.code());
-                if crate::storage_failure::retryable(&error) {
+                let retryable = crate::storage_failure::retryable(&error);
+                if retryable && attempts < MAX_RECORD_RULE_ATTEMPTS - 1 {
                     eprintln!("record rule evaluation deferred: sqlstate={database_code:?}");
                     tx.execute(
                         "UPDATE watch_tower.record_rule_queue SET attempts=attempts+1,
@@ -673,7 +682,9 @@ pub async fn process_record_queue(pool: &Pool) -> Result<()> {
                     tx.commit().await?;
                     continue;
                 }
-                let reason = if watch_tower_core::state_machine::is_evaluation_limit(&error) {
+                let reason = if retryable {
+                    "rule_retry_exhausted"
+                } else if watch_tower_core::state_machine::is_evaluation_limit(&error) {
                     "rule_evaluation_limit"
                 } else if error.downcast_ref::<serde_json::Error>().is_some() {
                     "invalid_rule_definition"

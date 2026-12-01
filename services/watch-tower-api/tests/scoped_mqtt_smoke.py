@@ -1,4 +1,4 @@
-"""Exercise Bento MQTT and Hevy sync with disposable services and a local API binary."""
+"""Exercise Bento HTTP, MQTT, and provider sync with disposable services and a local API binary."""
 
 import argparse
 from contextlib import ExitStack
@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 API_DIR = Path(__file__).resolve().parents[1]
 ROOT = API_DIR.parents[1]
 BENTO_IMAGE = "health-watch-tower-bento:smoke"
+GATEWAY_IMAGE = "nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3"
 EVENT_KIND = "mqtt.smoke.event"
 SERIES_KIND = "mqtt.smoke.series"
 SUBJECTS = ("scope-a", "scope-b")
@@ -170,7 +171,7 @@ class Fixture:
             single_broker = f"127.0.0.1:{self.single_broker_port}"
             expose = ()
         container = self.start(
-            "bridge", *expose,
+            "bridge", *expose, "--network-alias", "watch-tower-bento",
             "-e", f"WATCH_TOWER_BENTO_API=http://{api_host}:{self.api_port}",
             "-e", f"WATCH_TOWER_BENTO_SCOPED_BROKER=tcp://{broker}",
             "-e", f"WATCH_TOWER_BENTO_MQTT_BROKER=tcp://{single_broker}",
@@ -202,6 +203,32 @@ class Fixture:
         port = 4195 if network else self.port(container, "4195/tcp")
         self.webhook_url = f"http://127.0.0.1:{port}/webhooks/hevy"
         return container
+
+    def start_gateway(self):
+        network = None
+        api_host = "host.docker.internal"
+        bento_host = "watch-tower-bento"
+        listen = 8080
+        expose = ("-p", "127.0.0.1::8080")
+        if sys.platform.startswith("linux"):
+            network = "host"
+            api_host = bento_host = "127.0.0.1"
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listen = listener.getsockname()[1]
+            expose = ()
+        template = ROOT / "services/bento/gateway.conf.template"
+        gateway = self.start(
+            "gateway", *expose,
+            "-e", "NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1",
+            "-e", f"WATCH_TOWER_GATEWAY_PORT={listen}",
+            "-e", f"WATCH_TOWER_GATEWAY_API={api_host}:{self.api_port}",
+            "-e", f"WATCH_TOWER_GATEWAY_UPLOAD={bento_host}:4197",
+            "-v", f"{template}:/etc/nginx/templates/default.conf.template:ro", GATEWAY_IMAGE,
+            network=network,
+        )
+        port = listen if network else self.port(gateway, "8080/tcp")
+        return f"http://127.0.0.1:{port}"
 
     def seed_managed(self, provider, token):
         token_hash = hashlib.sha256(token.encode()).hexdigest()
@@ -304,6 +331,85 @@ def series(when, key):
     return {"kind": SERIES_KIND, "request_key": key, "samples": [
         {"sample_key": key, "occurred_at": when, "value": {"nested": [2, "text"]}},
     ]}
+
+
+def upload(base, path, body=None, token=None, content_type="application/json"):
+    headers = {}
+    if content_type is not None:
+        headers["Content-Type"] = content_type
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(base + path, data=body, headers=headers)
+    if body is not None and content_type is None:
+        # urllib adds a default Content-Type to POST bodies. An empty value
+        # exercises the same Axum rejection as an absent media type.
+        request.add_header("Content-Type", "")
+    try:
+        response = urlopen(request, timeout=15)
+    except HTTPError as error:
+        response = error
+    with response:
+        return response.code, response.headers.get("Content-Type"), response.read()
+
+
+def check_http_uploads(fixture, public, when):
+    token = fixture.request("/ingest/v1/sources", fixture.control, {
+        "subject_id": SUBJECTS[0], "domain_id": "fixture", "source_id": "http-gateway",
+        "allowed_kinds": [EVENT_KIND], "allowed_series_kinds": [SERIES_KIND],
+    })["token"]
+    retry(lambda: upload(public, "/healthz")[0] == 200, "public gateway did not reach the API")
+    for route, payload, status in (("events", event(when, "http-upload"), 202),
+                                   ("series", series(when, "http-upload"), 200)):
+        path = f"/ingest/v1/{route}"
+        body = json.dumps(payload).encode()
+        response = upload(public, path, body, token)
+        check(response[:2] == (status, "application/json"),
+              f"{route} upload returned {response!r}")
+        if route == "events":
+            check(json.loads(response[2])["event_key"] == "http-upload", "event receipt changed")
+        else:
+            check(json.loads(response[2]) == {"status": "accepted", "sample_count": 1, "inserted_count": 1},
+                  "series receipt changed")
+        check(upload(public, path, body, token)[0] == status, f"{route} replay failed")
+        check(upload(public, path, body, token) == upload(fixture.base, path, body, token),
+              f"{route} replay response differs from direct API response")
+
+        invalid = {**payload, "payload": []} if route == "events" else {**payload, "samples": ["invalid"]}
+        cases = [
+            (401, body, None, "application/json"),
+            (401, body, secrets.token_hex(32), "application/json"),
+            (403, json.dumps({**payload, "kind": "ungranted"}).encode(), token, "application/json"),
+            (400, b"{", token, "application/json"),
+            (413, body + b" " * (256 * 1024), token, "application/json"),
+            (415, body, token, None),
+            (415, body, token, "multipart/form-data; boundary=fixture"),
+            (422, json.dumps(invalid).encode(), token, "application/json"),
+        ]
+        for expected, data, bearer, media_type in cases:
+            direct = upload(fixture.base, path, data, bearer, media_type)
+            routed = upload(public, path, data, bearer, media_type)
+            check(direct[0] == expected and routed == direct,
+                  f"{route} expected identical {expected} responses, got {direct!r} and {routed!r}")
+        check(upload(public, path) == upload(fixture.base, path), f"{route} method rejection changed")
+        check(upload(public, f"{path}?header_Authorization=Bearer%20{token}", body)[0] == 401,
+              f"{route} accepted credentials from the query string")
+
+    too_large = b"{}" + b" " * (8 * 1024 * 1024)
+    event_path = "/ingest/v1/events"
+    check(upload(public, event_path, too_large, token) == upload(fixture.base, event_path, too_large, token),
+          "gateway size limit changed the upload rejection")
+
+    retry(lambda: fixture.sql("""
+        SELECT count(*) FROM watch_tower.ingest_event WHERE domain_id='fixture'
+          AND subject_id='scope-a' AND source_id='http-gateway' AND event_key='http-upload'
+          AND payload='{"nested":[1,"text"]}'::jsonb
+    """) == "1", "public HTTP event did not persist exactly once")
+    check(fixture.sql("""
+        SELECT count(*) FROM watch_tower.series_sample WHERE domain_id='fixture'
+          AND subject_id='scope-a' AND source_id='http-gateway' AND sample_key='http-upload'
+          AND value='{"nested":[2,"text"]}'::jsonb
+    """) == "1", "public HTTP series did not persist exactly once")
+    print("HTTP events and series persisted, with identical success, replay, and rejection responses.", flush=True)
 
 
 def provider_fixture(stack, key):
@@ -497,6 +603,7 @@ def smoke(fixture):
           AND payload='{"nested":[1,"text"]}'::jsonb
     """) == "1", "single-source MQTT did not persist the event")
     print("Single-source MQTT event path passed.", flush=True)
+    check_http_uploads(fixture, fixture.start_gateway(), when)
 
 
 def main():
@@ -505,7 +612,7 @@ def main():
     parser.add_argument("--api-bin", type=Path, default=API_DIR / "target" / "debug" / f"watch-tower-api{suffix}")
     args = parser.parse_args()
     binary = args.api_bin.resolve()
-    check(binary.is_file(), "build the Watch Tower API before running the MQTT smoke test")
+    check(binary.is_file(), "build the Watch Tower API before running the ingestion smoke test")
     docker("build", "-t", BENTO_IMAGE, "-f", str(ROOT / "services/bento/Dockerfile"), str(ROOT))
     with TemporaryDirectory(prefix="wt-scoped-smoke-") as directory, ExitStack() as stack:
         smoke(Fixture(stack, Path(directory), binary))

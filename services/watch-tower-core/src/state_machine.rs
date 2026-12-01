@@ -111,6 +111,10 @@ impl Expression {
         Ok(guard)
     }
 
+    pub fn references_state(&self) -> bool {
+        self.0.references().has_variable("state")
+    }
+
     pub fn evaluate(&self, context: &cel::Context) -> Result<Option<CelValue>> {
         match CelValue::resolve(&self.0, context) {
             Ok(value) => Ok(Some(value)),

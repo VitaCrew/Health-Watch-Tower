@@ -50,7 +50,7 @@ curl --fail http://127.0.0.1:17842/healthz
 docker compose down
 ```
 
-The port is published on loopback. Personal-record operations require a resolved identity link, consent, and OpenFGA authorization. Clients authenticate with OIDC. Link each identity using its issuer, OIDC client ID, and subject claim. The private control bearer can dispatch queued follow-ups.
+The Compose gateway publishes the existing loopback port, configurable with `WATCH_TOWER_HOST_PORT`. It routes event and series upload POSTs through Bento and sends MCP and other API routes to Watch Tower. Keep any existing HTTPS reverse proxy pointed at the same Compose port. Personal-record operations require a resolved identity link, consent, and OpenFGA authorization. Clients authenticate with OIDC. Link each identity using its issuer, OIDC client ID, and subject claim. The private control bearer can dispatch queued follow-ups.
 
 Source agents and collectors manage provider credentials and send normalized data. The gateway exposes shared MCP record, event, and series tools and authenticated HTTP event and series intake.
 
