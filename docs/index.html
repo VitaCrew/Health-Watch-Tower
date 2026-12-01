@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="canonical" href="https://vitacrew.github.io/Super-Tower/docs/">
+  <meta name="description" content="How Super Tower handles MCP access, HTTP ingestion, records, plans, and goals on a self-hosted server.">
   <meta name="color-scheme" content="light">
   <link rel="icon" type="image/png" href="assets/super-tower-logo.png">
   <title>Super Tower · System architecture</title>
@@ -193,7 +195,10 @@
     </aside>
     <main id="content" tabindex="-1"></main>
   </div>
-  <noscript>Enable JavaScript to explore the architecture.</noscript>
+  <noscript>
+    <p>Super Tower accepts agent requests over MCP and source-authenticated events and samples over HTTP. PostgreSQL stores records, plans, and goals, and NATS JetStream buffers event intake.</p>
+    <p><a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/first-record.md">Write and read your first MCP record</a></p>
+  </noscript>
   <script>
     'use strict';
 
