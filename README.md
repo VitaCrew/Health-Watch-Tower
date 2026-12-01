@@ -13,7 +13,7 @@ Connect AI agents over MCP and send data from your own apps and devices over HTT
 [![GitHub Pages](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment/badge.svg?branch=gh-pages)](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-🚀 [Quick Start](#quick-start)&ensp;•&ensp;🌐 [Interactive Data Flow](https://vitacrew.github.io/Super-Tower/#demo)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Tower/docs/)&ensp;•&ensp;🤝 [Contributing](#contributing)
+🚀 [Quick Start](#quick-start)&ensp;•&ensp;🌐 [Interactive Data Flow](https://vitacrew.github.io/Super-Tower/#demo)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Tower/docs/)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;[Glama](https://glama.ai/mcp/servers/VitaCrew/Super-Tower)
 
 </div>
 
