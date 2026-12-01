@@ -1,0 +1,31 @@
+name: First setup feedback
+description: Share how far you got in the Super Tower Quick Start
+title: "[First setup] "
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and MCP client
+      placeholder: "Example: Ubuntu 24.04, client name and version"
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Last successful step
+      options:
+        - Started the Docker stack and checked health
+        - Connected and authorized the MCP client
+        - Registered a sample type
+        - Wrote a sample record
+        - Read the same sample record back
+        - Setup stopped before the health check
+    validations:
+      required: true
+  - type: textarea
+    id: feedback
+    attributes:
+      label: What happened next?
+      description: Include the command or step and the observed result. Remove credentials and personal data.
+    validations:
+      required: true
