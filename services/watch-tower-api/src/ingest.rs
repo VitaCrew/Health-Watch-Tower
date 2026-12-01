@@ -688,10 +688,14 @@ pub async fn write_mcp_event(pool: &Pool, subject: &str, args: &Value) -> Result
         payload,
         plan_id,
     };
-    let db = pool.get().await?;
-    admission::validate(&**db, &event)
-        .await
-        .map_err(|error| error.into_error("payload does not match registered JSON Schema"))?;
+    let mut db = pool.get().await?;
+    let tx = db.transaction().await?;
+    anyhow::ensure!(crate::store::lock_active_subject(&*tx,subject).await?, "subject is unavailable");
+    let rejection = |error: Rejection| error.into_error("payload does not match registered JSON Schema");
+    admission::validate(&*tx, &event).await.map_err(rejection)?;
+    admission::reserve_receipts(&*tx, std::slice::from_ref(&event)).await.map_err(rejection)?;
+    tx.commit().await?;
+    drop(db);
     let stream = crate::jetstream::enqueue(&event).await?;
     Ok(json!({"status":"queued","stream":stream,"event_key":event.event_key}))
 }
@@ -1087,8 +1091,11 @@ async fn ingest_event(
     };
     validation.map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
 
-    // Publish only after validating the batch. Event receipts make retries safe
-    // if a broker failure interrupts publishing or another writer wins a race.
+    admission::reserve_receipts(&*tx,&events).await
+        .map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
+    // A retry can publish the same reservation after interrupted publication.
+    tx.commit().await.map_err(internal)?;
+    drop(client);
     let receipt = if batch {
         crate::jetstream::enqueue_many(&events).await.map_err(internal)?;
         json!({"status":"queued","accepted":events.len()})
@@ -1097,7 +1104,6 @@ async fn ingest_event(
         let stream = crate::jetstream::enqueue(event).await.map_err(internal)?;
         json!({"status":"queued","stream":stream,"event_key":event.event_key})
     };
-    tx.commit().await.map_err(internal)?;
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 

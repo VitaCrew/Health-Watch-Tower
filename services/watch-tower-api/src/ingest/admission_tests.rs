@@ -262,7 +262,12 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     ).await?;
     broker.flush().await?;
     let jetstream = async_nats::jetstream::new(broker);
-    write_mcp_event(&pool, &subject, &mcp_event("retry", json!(13))).await?;
+    let mut admitted_conflict = mcp_event("retry", json!(13));
+    admitted_conflict["subject_id"] = json!(subject);
+    assert!(write_mcp_event(&pool,&subject,&admitted_conflict).await.is_err());
+    // A direct broker delivery still cannot replace the original event.
+    let admitted_conflict: Event = serde_json::from_value(admitted_conflict)?;
+    crate::jetstream::enqueue(&admitted_conflict).await?;
     let conflict_sequence = stream.info().await?.state.last_sequence;
     let malformed_sequence = jetstream
         .publish("watch_tower.ingest.event", "invalid JSON".into())
@@ -522,6 +527,29 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
             AND NOT EXISTS (SELECT FROM watch_tower.ingest_event WHERE subject_id=$2 AND event_key='exhausted')",
         &[&i64::try_from(sequence)?,&subject],
     ).await?.get::<_,bool>(0));
+
+    let mut gate = pool.get().await?;
+    let hold = gate.transaction().await?;
+    crate::timetable::goal_followups::lock_domain(&hold,&subject,&subject).await?;
+    let first = http_batch(vec![event("pending-conflict",json!(1))]).send().await?;
+    assert_eq!(first.status(),StatusCode::ACCEPTED);
+    let reserved_sequence = stream.info().await?.state.last_sequence;
+    let second = http_batch(vec![event("pending-conflict",json!(2)),event("unpublished",json!(3))]).send().await?;
+    assert_eq!(second.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(stream.info().await?.state.last_sequence,reserved_sequence);
+    assert_eq!(http_batch(vec![event("pending-conflict",json!(1))]).send().await?.status(),StatusCode::ACCEPTED);
+    assert!(db.query_one("SELECT NOT persisted FROM watch_tower.ingest_event_key
+        WHERE subject_id=$1 AND event_key='pending-conflict'",&[&subject]).await?.get::<_,bool>(0));
+    hold.commit().await?;
+    let replay_sequence = stream.info().await?.state.last_sequence;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while consumer.info().await?.ack_floor.stream_sequence < replay_sequence {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok::<(),anyhow::Error>(())
+    }).await??;
+    assert!(db.query_one("SELECT count(*)=1 AND bool_and(payload->>'minutes'='1') FROM watch_tower.ingest_event
+        WHERE subject_id=$1 AND event_key='pending-conflict'",&[&subject]).await?.get::<_,bool>(0));
 
     server.abort();
     Ok(())

@@ -387,13 +387,33 @@ pub fn start_worker(policy_pool: Pool) {
     }
 }
 
+const MAX_EVALUATION_ATTEMPTS: i32 = 8;
+
 async fn claim(pool: &Pool) -> Result<Option<Work>> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
+    tx.execute(
+        "WITH exhausted AS (
+            SELECT id FROM watch_tower.rule_evaluation_queue
+            WHERE status='claimed' AND lease_until<now() AND attempts >= $1
+            ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE watch_tower.rule_evaluation_queue q
+         SET status='failed',lease_until=NULL,completed_at=clock_timestamp(),last_error_code='rule_retry_exhausted'
+         FROM exhausted e WHERE q.id=e.id",
+        &[&MAX_EVALUATION_ATTEMPTS],
+    ).await?;
     let row=tx.query_opt(
-        "WITH candidate AS (SELECT id FROM watch_tower.rule_evaluation_queue WHERE (status='pending' AND available_at<=now()) OR (status='claimed' AND lease_until<now()) ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
-         UPDATE watch_tower.rule_evaluation_queue q SET status='claimed',lease_until=now()+interval '1 minute',attempts=attempts+1 FROM candidate c WHERE q.id=c.id RETURNING q.id,q.subject_id,q.record_id,q.record_revision,q.rule_id,q.rule_version,q.domain_id,q.attempts",
-        &[],
+        "WITH candidate AS (
+            SELECT id FROM watch_tower.rule_evaluation_queue
+            WHERE attempts < $1 AND ((status='pending' AND available_at<=now())
+                OR (status='claimed' AND lease_until<now()))
+            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE watch_tower.rule_evaluation_queue q SET status='claimed',lease_until=now()+interval '1 minute',
+            attempts=attempts+1 FROM candidate c WHERE q.id=c.id
+         RETURNING q.id,q.subject_id,q.record_id,q.record_revision,q.rule_id,q.rule_version,q.domain_id,q.attempts",
+        &[&MAX_EVALUATION_ATTEMPTS],
     ).await?;
     tx.commit().await?;
     Ok(row.map(|r| Work {
@@ -613,14 +633,14 @@ async fn fail_attempt(pool: &Pool, work: &Work, code: &str, retry: bool) -> Resu
         .await?
         .execute(
             "UPDATE watch_tower.rule_evaluation_queue
-                SET status=CASE WHEN $4 AND attempts<8 THEN 'pending' ELSE 'failed' END,
+                SET status=CASE WHEN $4 AND attempts<$5 THEN 'pending' ELSE 'failed' END,
                     lease_until=NULL,
-                    available_at=CASE WHEN $4 AND attempts<8
+                    available_at=CASE WHEN $4 AND attempts<$5
                       THEN now()+interval '2 seconds'*power(2,attempts) ELSE available_at END,
-                    completed_at=CASE WHEN $4 AND attempts<8 THEN NULL ELSE clock_timestamp() END,
+                    completed_at=CASE WHEN $4 AND attempts<$5 THEN NULL ELSE clock_timestamp() END,
                     last_error_code=$3
               WHERE id=$1 AND attempts=$2 AND status='claimed'",
-            &[&work.id, &work.attempt, &code, &retry],
+            &[&work.id, &work.attempt, &code, &retry, &MAX_EVALUATION_ATTEMPTS],
         )
         .await?;
     Ok(())
@@ -712,6 +732,19 @@ mod tests {
         process(&pool, current).await?;
         assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.rule_decision_result", &[]).await?.get::<_,i64>(0),1);
         assert!(claim(&pool).await?.is_none());
+        db.execute("UPDATE watch_tower.rule_evaluation_queue SET status='claimed',
+            attempts=$1,lease_until=now()-interval '1 second',completed_at=NULL
+            WHERE rule_id='good-result'", &[&MAX_EVALUATION_ATTEMPTS]).await?;
+        assert!(claim(&pool).await?.is_none());
+        let terminal = db.query_one("SELECT status,attempts,last_error_code,completed_at IS NOT NULL
+            FROM watch_tower.rule_evaluation_queue WHERE rule_id='good-result'", &[]).await?;
+        assert_eq!(terminal.get::<_,&str>(0),"failed");
+        assert_eq!(terminal.get::<_,i32>(1),MAX_EVALUATION_ATTEMPTS);
+        assert_eq!(terminal.get::<_,&str>(2),"rule_retry_exhausted");
+        assert!(terminal.get::<_,bool>(3));
+        let alerts=crate::store::list_followup_delivery_alerts(&pool,&json!({})).await?;
+        assert!(alerts["processing_alerts"].as_array().context("processing alerts")?.iter().any(|row|
+            row["rule_id"]=="good-result" && row["last_error_code"]=="rule_retry_exhausted"));
         Ok(())
     }
 

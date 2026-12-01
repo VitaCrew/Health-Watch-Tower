@@ -335,19 +335,20 @@ pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
     let rejection = |error: Rejection| error.into_error("event payload does not match its registered JSON Schema");
     admission::validate_contract(&*tx, event).await.map_err(rejection)?;
     let hash = admission::payload_hash(event)?;
-    if let Some(same) = admission::receipt_matches(&*tx, event, hash.as_ref()).await? {
-        if !same {
-            return Err(rejection(Rejection::Replay));
+    match admission::receipt_state(&*tx,event,hash.as_ref()).await? {
+        Some((false,_)) => return Err(rejection(Rejection::Replay)),
+        Some((true,true)) => {
+            tx.commit().await?;
+            return Ok(());
         }
-        tx.commit().await?;
-        return Ok(());
+        _ => {}
     }
     let linked_record_type = admission::validate_plan(&*tx, event).await.map_err(rejection)?;
+    admission::reserve_receipt(&*tx,event,hash.as_ref()).await.map_err(rejection)?;
     tx.execute(
-        "INSERT INTO watch_tower.ingest_event_key(subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload_hash,requested_plan_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
-          &event.schema_version,&event.occurred_at,&hash.as_ref(),&event.plan_id],
+        "UPDATE watch_tower.ingest_event_key SET persisted=true
+         WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key],
     ).await?;
     let inserted=tx.execute(
         "INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,schema_version,source_id,event_key,occurred_at,payload)
@@ -436,6 +437,15 @@ pub async fn purge_expired(pool: &Pool) -> Result<()> {
          DELETE FROM watch_tower.ingest_event_key k USING removed e
          WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key,k.occurred_at)=
                (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at)", &[],
+    ).await?;
+    tx.execute(
+        "WITH expired AS (
+             SELECT k.ctid FROM watch_tower.ingest_event_key k
+             JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
+             WHERE NOT k.persisted AND k.occurred_at<watch_tower.retention_cutoff(t.retention)
+             LIMIT 5000 FOR UPDATE OF k SKIP LOCKED
+         ) DELETE FROM watch_tower.ingest_event_key k USING expired e WHERE k.ctid=e.ctid",
+        &[],
     ).await?;
     tx.commit().await?;
     Ok(())

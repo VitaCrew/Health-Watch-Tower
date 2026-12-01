@@ -46,19 +46,63 @@ pub(crate) fn payload_hash(event: &Event) -> Result<digest::Digest, serde_json::
     Ok(digest::digest(&digest::SHA256, &serde_json::to_vec(&event.payload)?))
 }
 
+pub(crate) async fn reserve_receipts(
+    client: &impl tokio_postgres::GenericClient,
+    events: &[Event],
+) -> Result<(), Rejection> {
+    let mut ordered: Vec<_> = events.iter().collect();
+    ordered.sort_by_key(|event| (&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key));
+    for event in ordered {
+        let hash = payload_hash(event).map_err(|error| Rejection::Internal(error.into()))?;
+        reserve_receipt(client,event,hash.as_ref()).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn reserve_receipt(
+    client: &impl tokio_postgres::GenericClient,
+    event: &Event,
+    hash: &[u8],
+) -> Result<(), Rejection> {
+    let reserved = client.execute(
+        "INSERT INTO watch_tower.ingest_event_key AS k(subject_id,domain_id,kind,source_id,event_key,
+             schema_version,occurred_at,payload_hash,requested_plan_id,persisted)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false)
+         ON CONFLICT (subject_id,domain_id,kind,source_id,event_key) DO UPDATE
+            SET payload_hash=k.payload_hash
+         WHERE (k.schema_version,k.occurred_at,k.payload_hash)=
+               (excluded.schema_version,excluded.occurred_at,excluded.payload_hash)
+           AND k.requested_plan_id IS NOT DISTINCT FROM excluded.requested_plan_id",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
+          &event.schema_version,&event.occurred_at,&hash,&event.plan_id],
+    ).await.map_err(|error| Rejection::Internal(error.into()))?;
+    if reserved==0 {
+        return Err(Rejection::Replay);
+    }
+    Ok(())
+}
+
 pub(crate) async fn receipt_matches(
     client: &impl tokio_postgres::GenericClient,
     event: &Event,
     payload_hash: &[u8],
 ) -> Result<Option<bool>, tokio_postgres::Error> {
+    Ok(receipt_state(client,event,payload_hash).await?.map(|(same,_)| same))
+}
+
+pub(crate) async fn receipt_state(
+    client: &impl tokio_postgres::GenericClient,
+    event: &Event,
+    payload_hash: &[u8],
+) -> Result<Option<(bool,bool)>, tokio_postgres::Error> {
     Ok(client.query_opt(
         "SELECT schema_version=$6 AND occurred_at=$7 AND payload_hash=$8
-                AND requested_plan_id IS NOT DISTINCT FROM $9
+                AND requested_plan_id IS NOT DISTINCT FROM $9,persisted
          FROM watch_tower.ingest_event_key
          WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
         &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
           &event.schema_version,&event.occurred_at,&payload_hash,&event.plan_id],
-    ).await?.map(|row| row.get(0)))
+    ).await?.map(|row| (row.get(0),row.get(1))))
 }
 
 pub(crate) async fn validate(

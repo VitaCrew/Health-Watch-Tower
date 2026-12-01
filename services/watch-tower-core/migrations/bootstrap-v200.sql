@@ -818,21 +818,27 @@ LANGUAGE sql STABLE AS $$
         FROM watch_tower.state_machine_transition t
         WHERE (t.subject_id,t.domain_id,t.machine_id,t.entity_id)=(p_subject,p_domain,p_machine,p_entity)
           AND t.source_invalidated_at IS NULL
-    ), cutoffs AS (
-        SELECT (SELECT min(t.processed_at) FROM transitions t WHERE t.discarded) AS expiry,
-               CASE WHEN p_online THEN watch_tower.state_source_cutoff(p_subject,p_domain,p_machine,p_entity) END AS access
+    ), segments AS (
+        SELECT t.*,count(*) FILTER (WHERE t.applied AND NOT t.discarded AND NOT t.depends_on_previous_state)
+          OVER (ORDER BY t.processed_at,t.input_kind,t.kind,t.source_id,t.event_key) AS segment
+        FROM transitions t
+    ), expiries AS (
+        SELECT segment,min(processed_at) FILTER (WHERE discarded) AS expiry
+        FROM segments GROUP BY segment
     ), dependency AS (
-        SELECT c.*,EXISTS (
-            SELECT FROM transitions t
-            WHERE t.processed_at>=c.expiry AND t.applied AND t.depends_on_previous_state
+        SELECT e.*,EXISTS (
+            SELECT FROM segments t WHERE t.segment=e.segment
+              AND t.processed_at>=e.expiry AND t.applied AND t.depends_on_previous_state
         ) AS dependent
-        FROM cutoffs c
+        FROM expiries e
+    ), access AS (
+        SELECT CASE WHEN p_online THEN watch_tower.state_source_cutoff(p_subject,p_domain,p_machine,p_entity) END AS cutoff
     )
     SELECT t.input_kind,t.kind,t.source_id,t.event_key,
            CASE WHEN t.discarded OR (t.processed_at>=d.expiry AND (d.dependent OR NOT t.applied))
                 THEN 'state_input_invalidated' ELSE 'consent_revoked' END
-    FROM transitions t CROSS JOIN dependency d
-    WHERE t.discarded OR t.processed_at>=d.access
+    FROM segments t JOIN dependency d USING(segment) CROSS JOIN access a
+    WHERE t.discarded OR t.processed_at>=a.cutoff
        OR (t.processed_at>=d.expiry AND (d.dependent OR NOT t.applied));
 $$;
 
@@ -2153,7 +2159,7 @@ CREATE FUNCTION watch_tower.state_followup_invalid_reason(p_key text) RETURNS te
         JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
         WHERE (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key)=
               (f.subject_id,f.domain_id,f.kind,f.source_id,f.input_key)
-          AND e.occurred_at>=watch_tower.retention_cutoff(t.retention)
+          AND e.persisted AND e.occurred_at>=watch_tower.retention_cutoff(t.retention)
       ) THEN 'record_erased'
     END
     FROM watch_tower.state_rule_followup f
@@ -3074,7 +3080,8 @@ CREATE TABLE watch_tower.ingest_event_key (
     schema_version integer NOT NULL,
     occurred_at timestamp with time zone NOT NULL,
     payload_hash bytea NOT NULL,
-    requested_plan_id text
+    requested_plan_id text,
+    persisted boolean NOT NULL DEFAULT true
 );
 
 CREATE TABLE watch_tower.ingest_event_failure (

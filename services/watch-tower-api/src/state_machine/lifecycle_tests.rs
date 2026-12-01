@@ -835,7 +835,7 @@ async fn expired_input_invalidates_conditional_fixed_transitions() -> Result<()>
     let db = pool.get().await?;
     let (subject,domain) = ("fixed-transition-owner","fixed-transition");
     db.execute("INSERT INTO watch_tower.subject(id,timezone) VALUES ($1,'UTC')",&[&subject]).await?;
-    for kind in ["short","long"] {
+    for kind in ["short","long","reset","after"] {
         crate::ingest::register_type_mcp(&pool,&json!({
             "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":86400,"schema":{"type":"object"}
         }),"fixture").await?;
@@ -844,10 +844,18 @@ async fn expired_input_invalidates_conditional_fixed_transitions() -> Result<()>
         ("from-state",json!({"from_state":"armed","when_cel":"true"})),
         ("cel-guard",json!({"when_cel":"state == 'armed'"})),
         ("independent",json!({"when_cel":"true"})),
+        ("reset-chain",json!({"from_state":"armed","when_cel":"true"})),
     ] {
         let mut next=json!({"kind":"long","to_state":"done"});
         next.as_object_mut().unwrap().extend(condition.as_object().unwrap().clone());
-        let transitions=json!([{"kind":"short","when_cel":"true","to_state":"armed"},next]);
+        let mut transitions=vec![json!({"kind":"short","when_cel":"true","to_state":"armed"}),next];
+        if machine=="reset-chain" {
+            transitions.extend([
+                json!({"kind":"reset","when_cel":"true","to_state":"fresh"}),
+                json!({"kind":"after","from_state":"fresh","when_cel":"true","to_state":"final"}),
+            ]);
+        }
+        let transitions=json!(transitions);
         db.execute(
             "INSERT INTO watch_tower.state_machine_definition(domain_id,machine_id,version,entity_key_field,initial_state,transitions,registered_by)
              VALUES ($1,$2,1,'',$3,$4,'fixture')",
@@ -855,7 +863,7 @@ async fn expired_input_invalidates_conditional_fixed_transitions() -> Result<()>
         ).await?;
     }
     let now: chrono::DateTime<chrono::Utc> = db.query_one("SELECT now()",&[]).await?.get(0);
-    for (kind,occurred_at) in [("short",now-chrono::Duration::hours(2)),("long",now)] {
+    for (kind,occurred_at) in [("short",now-chrono::Duration::hours(2)),("long",now),("reset",now),("after",now)] {
         crate::jetstream::persist(&pool,&crate::jetstream::Event {
             subject_id:subject.into(),domain_id:domain.into(),kind:kind.into(),source_id:"fixture".into(),
             event_key:kind.into(),schema_version:1,occurred_at,plan_id:None,payload:json!({}),
@@ -874,10 +882,11 @@ async fn expired_input_invalidates_conditional_fixed_transitions() -> Result<()>
             assert_eq!(get_state(&pool,subject,&args(machine)).await?["state"],"initial");
         }
         assert_eq!(get_state(&pool,subject,&args("independent")).await?["state"],"done");
+        assert_eq!(get_state(&pool,subject,&args("reset-chain")).await?["state"],"final");
     }
     assert_eq!(db.query_one(
-        "SELECT array_agg(machine_id) FROM watch_tower.state_machine_transition WHERE domain_id=$1",
+        "SELECT array_agg(machine_id ORDER BY machine_id) FROM watch_tower.state_machine_transition WHERE domain_id=$1",
         &[&domain],
-    ).await?.get::<_,Vec<String>>(0),["independent"]);
+    ).await?.get::<_,Vec<String>>(0),["independent","reset-chain","reset-chain"]);
     Ok(())
 }
