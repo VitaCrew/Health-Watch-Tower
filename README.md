@@ -11,7 +11,7 @@
 [![GitHub Pages](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment/badge.svg?branch=gh-pages)](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-💡 [Get Started](#-quick-start)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Tower/)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;💬 [Issues](https://github.com/VitaCrew/Super-Tower/issues)
+🌐 [Website](https://vitacrew.github.io/Super-Tower/)&ensp;•&ensp;💡 [Get Started](#-quick-start)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Tower/docs/)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;💬 [Issues](https://github.com/VitaCrew/Super-Tower/issues)
 
 </div>
 
@@ -112,7 +112,7 @@ Use the [local startup guide](docs/runtime.md#local-startup) to configure `.env`
 
 ## Documentation
 
-[Super Tower Docs](https://vitacrew.github.io/Super-Tower/)
+[Super Tower Docs](https://vitacrew.github.io/Super-Tower/docs/)
 
 ## Contributing
 
