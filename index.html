@@ -377,13 +377,13 @@
     Object.assign(views, {
       clients: {
         title: 'External client connections', short: 'Client connections', type: 'architecture',
-        intro: 'Apps and agents connect through the gateway to MCP. Devices and collectors upload events and samples through the gateway and Bento.',
-        caption: 'HTTP uploads and optional MQTT streams converge on the same event and sample endpoints. Bento also handles optional provider sync through the managed records API.',
+        intro: 'Bento receives HTTP uploads and configured data streams. Apps and agents use MCP through the gateway.',
+        caption: 'HTTP uploads and configured protocol inputs feed the same event and sample endpoints. Provider sync uses the managed records API.',
         notes: [
           'MCP verifies the OIDC token and checks scopes, consent, and domain relationships for the linked subject before running record, plan, goal, event, or series tools.',
           'A registered source uploads allowed events or samples using its source token. The Compose gateway routes uploads through Bento, which returns the API response. The API queues events in JetStream and commits samples to PostgreSQL.',
-          'For another device protocol, configure a Bento stream or deploy a separate adapter that can receive it. Map the input to a registered event or sample schema and submit it with that source’s credentials. The API applies the same scope and validation checks.',
-          'Bento sends events to `/ingest/v1/events` and samples to `/ingest/v1/series` according to the MQTT topic. The single-source profile uses a source token. The scoped profile signs a credential for the topic binding and channel. The API checks the active source and allowed kinds.',
+          'For each device or data stream, configure a compatible Bento input or use an upstream adapter to send HTTP uploads. Map each item to a registered event or sample. Forward it with credentials for the identified source so the API can enforce its allowed kinds.',
+          'MQTT is one example. The bundled Compose profiles use Mosquitto. The single-source profile uses a source token, and the scoped profile signs a credential for the topic binding and channel. Both forward to the shared ingest endpoints.',
           'When provider sync is enabled, Bento polls external APIs. Webhook integrations verify the notification and fetch details from the API. Bento normalizes the response and uses its managed source token to reconcile and write its own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
           'File imports use separate converters and submission tools. They can submit records over user MCP or managed records HTTP, and samples over the source-authenticated series API.'
         ],
@@ -411,13 +411,12 @@
           nodes: [
             [40, 74, 192, 56, 'User MCP clients', 'Apps · agents · collectors', 'external'],
             [40, 178, 192, 56, 'HTTP sources', 'Devices · collectors · adapters', 'external'],
-            [40, 270, 192, 56, 'MQTT publishers', 'Device account · topic', 'external'],
+            [40, 270, 192, 56, 'Device & data streams', 'Publishers · telemetry feeds', 'external'],
             [40, 362, 192, 56, 'External services', 'APIs · webhooks', 'external'],
             [284, 74, 150, 56, 'MCP routing', 'OIDC user token'],
             [284, 178, 150, 56, 'Upload routing', 'Source token'],
-            [284, 270, 150, 56, 'Mosquitto', 'Optional MQTT broker'],
             [494, 178, 176, 56, 'HTTP upload', 'Preserves source token', 'focal'],
-            [494, 270, 176, 56, 'MQTT bridge', 'Source per topic', 'focal'],
+            [494, 270, 176, 56, 'Protocol input', 'Normalize · identify source', 'focal'],
             [494, 362, 176, 56, 'Provider sync', 'Optional · managed token', 'focal'],
             [728, 74, 194, 56, 'User MCP · /mcp', 'Records · plans · goals'],
             [728, 178, 194, 82, 'Shared HTTP intake', '/ingest/v1/events · /series'],
@@ -429,12 +428,12 @@
             [[[232, 206], [284, 206]], 'emphasis'],
             [[[434, 206], [494, 206]], 'emphasis'],
             [[[670, 206], [728, 206]], 'emphasis'],
-            [[[232, 298], [284, 298]]],
-            [[[434, 298], [494, 298]]],
+            [[[232, 298], [494, 298]]],
             [[[670, 298], [699, 298], [699, 240], [728, 240]]],
             [[[232, 390], [494, 390]]],
             [[[670, 390], [728, 390]]]
-          ]
+          ],
+          labels: [[363, 284, 'Direct or via a broker']]
         })
       },
       connection: {
