@@ -64,7 +64,7 @@ services:
     build:
       context: .
       dockerfile: services/bento/Dockerfile
-    profiles: ["mqtt", "mqtt-scoped", "sync", "telegraf"]
+    profiles: ["mqtt", "mqtt-scoped", "sync"]
     restart: unless-stopped
     environment:
       WATCH_TOWER_MQTT_USERNAME: ${WATCH_TOWER_MQTT_USERNAME:-watchtower}
@@ -73,7 +73,6 @@ services:
       WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_USERNAME:-watchtower-bridge}
       WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD: ${WATCH_TOWER_SCOPED_MQTT_BRIDGE_PASSWORD:-}
       WATCH_TOWER_MQTT_BRIDGE_TOKEN: ${WATCH_TOWER_MQTT_BRIDGE_TOKEN:-}
-      WATCH_TOWER_TELEGRAF_INTAKE: ${WATCH_TOWER_TELEGRAF_INTAKE:-0}
       WATCH_TOWER_HEVY_SYNC: ${WATCH_TOWER_HEVY_SYNC:-0}
       WATCH_TOWER_HEVY_API_KEY: ${WATCH_TOWER_HEVY_API_KEY:-}
       WATCH_TOWER_HEVY_ACCOUNT_ID: ${WATCH_TOWER_HEVY_ACCOUNT_ID:-}

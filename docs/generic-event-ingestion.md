@@ -68,6 +68,11 @@ Then send events with that source token. The event body has no subject or source
 
 `POST /ingest/v1/events` validates source authorization, type, schema and timestamp, then returns `202` only after JetStream confirms the message is durably admitted. The JetStream consumer commits the event to TimescaleDB and acknowledges it afterward. Delivery is at least once; the receipt compares the original schema version, timestamp, payload and requested plan. Replaying an identical event leaves the current Timetable completion unchanged. Event storage failures that terminate delivery appear under `processing_alerts` in the operator's `get_followup_delivery_alerts` tool. The local Compose NATS service is single-node, so its persistent volume protects against process restarts but does not provide node-loss replication.
 
+The same endpoint accepts `{"events":[…]}` with one to 500 events for a single
+authenticated source. It validates the entire batch before publishing any
+events and responds with the accepted count. Retry with the original event
+keys, timestamps, schema versions, payloads, and plan links.
+
 Register the temperature type before allowing a sensor source to send it:
 
 ```json
@@ -180,33 +185,6 @@ Start the deployment with `docker compose --profile mqtt up -d`. Devices publish
 ```
 
 Bento posts each event to the source-authenticated HTTP intake with the nested JSON intact. MQTT uses a persistent broker session and Bento keeps pending deliveries in SQLite. The source credential maps the gateway to a single Watch Tower subject and its registered type allowlist.
-
-## Send Telegraf batches through Bento
-
-Set `WATCH_TOWER_TELEGRAF_INTAKE=1` in `.env` and start Bento with
-`docker compose --profile telegraf up -d --build`. Point the Telegraf HTTP
-output to Bento's `/telegraf` endpoint, published on loopback port 4195 by
-default. Use JSON batch output (`use_batch_format = true`), millisecond
-timestamps (`json_timestamp_units = "1ms"`), and the registered source token
-in the `Authorization: Bearer …` header.
-
-- **Events.** A `{"metrics":[…]}` request becomes one `{"events":[…]}` batch
-  at `POST /ingest/v1/events`. Each metric keeps its `event_key`,
-  `schema_version`, occurrence time, `fields` payload, and optional
-  `plan_id`. The event kind comes from `tags.kind` or the metric name.
-  The API validates every event before publishing any. An identical retry
-  keeps existing event keys and cannot duplicate stored events.
-- **Time series.** Set `X-Watch-Tower-Series-Kind` to a registered series
-  kind to send the batch to `POST /ingest/v1/series`. Each metric must
-  provide a stable `tags.sample_key` or `tags.event_key`. The metric fields
-  become its sample value. A custom sender may also set `series_kind` and
-  `request_key` in the JSON envelope. Without an explicit request key,
-  Bento derives it from the normalized batch so identical retries reuse it.
-
-Bento forwards the source credential for both paths. Super Tower checks
-the active source, allowed kinds, and schema. Bento relays API error status
-codes and only acknowledges a batch after the shared API accepts it. Retry
-transient failures with the same batch.
 
 ## Sync Hevy with Bento
 
