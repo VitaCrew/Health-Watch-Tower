@@ -377,14 +377,14 @@
     Object.assign(views, {
       clients: {
         title: 'External client connections', short: 'Client connections', type: 'architecture',
-        intro: 'Apps connect over MCP. Devices and collectors can submit registered events and samples over HTTP. Protocol adapters translate other inputs to the same contract.',
-        caption: 'Bento bridges MQTT to the shared HTTP intake. Added adapters can use the same API with a registered schema and source credential. Bento sync uses the managed records API.',
+        intro: 'Bento receives HTTP uploads and configured data streams. Apps and agents use MCP through the gateway.',
+        caption: 'HTTP uploads and configured protocol inputs feed the same event and sample endpoints. Provider sync uses the managed records API.',
         notes: [
           'MCP verifies the OIDC token and checks scopes, consent, and domain relationships for the linked subject before running record, plan, goal, event, or series tools.',
-          'A registered source uses its token to submit allowed events or samples. HTTP event intake requires NATS and queues events in JetStream. Time-series samples go directly to PostgreSQL.',
-          'For another device protocol, configure a Bento stream or deploy a separate adapter that can receive it. Map the input to a registered event or sample schema and submit it with that source’s credentials. The API applies the same scope and validation checks.',
-          'Bento sends events to `/ingest/v1/events` and samples to `/ingest/v1/series` according to the MQTT topic. The single-source profile uses a source token. The scoped profile signs a credential for the topic binding and channel. The API checks the active source and allowed kinds.',
-          'With the `sync` profile, Bento polls configured external APIs. Webhook integrations verify the notification and fetch details from the API. Bento normalizes the response and uses its managed source token to reconcile and write its own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
+          'A registered source uploads allowed events or samples using its source token. The Compose gateway routes uploads through Bento, which returns the API response. The API queues events in JetStream and commits samples to PostgreSQL.',
+          'For each device or data stream, configure a compatible Bento input or use an upstream adapter to send HTTP uploads. Map each item to a registered event or sample. Forward it with credentials for the identified source so the API can enforce its allowed kinds.',
+          'MQTT is one example. The bundled Compose profiles use Mosquitto. The single-source profile uses a source token, and the scoped profile signs a credential for the topic binding and channel. Both forward to the shared ingest endpoints.',
+          'When provider sync is enabled, Bento polls external APIs. Webhook integrations verify the notification and fetch details from the API. Bento normalizes the response and uses its managed source token to reconcile and write its own records through `/ingest/v1/connections/records/query` and `/ingest/v1/connections/records/write`.',
           'File imports use separate converters and submission tools. They can submit records over user MCP or managed records HTTP, and samples over the source-authenticated series API.'
         ],
         sources: [
@@ -401,39 +401,44 @@
         ],
         related: ['connection', 'identity', 'ingestion'],
         draw: () => graph('clients', {
-          height: 508,
-          zones: [[22, 26, 243, 452, 'External inputs'], [704, 26, 234, 452, 'Super Tower API']],
+          height: 460,
+          zones: [
+            [22, 26, 228, 408, 'External inputs'],
+            [270, 26, 178, 218, 'NGINX gateway'],
+            [480, 138, 204, 296, 'Bento'],
+            [712, 26, 226, 408, 'Super Tower API']
+          ],
           nodes: [
-            [42, 79, 203, 56, 'User MCP clients', 'Apps · agents · collectors', 'external'],
-            [42, 174, 203, 56, 'Devices & gateways', 'Events · samples over HTTP', 'external'],
-            [42, 250, 203, 52, 'Other protocols', 'Requires an added adapter', 'external'],
-            [42, 328, 203, 52, 'MQTT publishers', 'Device account · topic', 'external'],
-            [42, 409, 203, 52, 'External service', 'API · webhook', 'external'],
-            [395, 250, 170, 52, 'Protocol adapter', 'Map to registered schema', 'external'],
-            [417, 328, 131, 133, 'Bento', 'MQTT · sync', 'focal'],
-            [724, 79, 194, 56, 'User MCP · /mcp', 'Queries · records · plans · goals'],
-            [724, 174, 194, 70, 'Shared HTTP intake', '/ingest/v1/events · /series'],
-            [724, 409, 194, 52, 'Managed records', '/connections/records/…']
+            [40, 74, 192, 56, 'User MCP clients', 'Apps · agents · collectors', 'external'],
+            [40, 178, 192, 56, 'HTTP sources', 'Devices · collectors · adapters', 'external'],
+            [40, 270, 192, 56, 'Device & data streams', 'Publishers · telemetry feeds', 'external'],
+            [40, 362, 192, 56, 'External services', 'APIs · webhooks', 'external'],
+            [284, 74, 150, 56, 'MCP routing', 'OIDC user token'],
+            [284, 178, 150, 56, 'Upload routing', 'Source token'],
+            [494, 178, 176, 56, 'HTTP upload', 'Preserves source token', 'focal'],
+            [494, 270, 176, 56, 'Protocol input', 'Normalize · identify source', 'focal'],
+            [494, 362, 176, 56, 'Provider sync', 'Optional · managed token', 'focal'],
+            [728, 74, 194, 56, 'User MCP · /mcp', 'Records · plans · goals'],
+            [728, 178, 194, 82, 'Shared HTTP intake', '/ingest/v1/events · /series'],
+            [728, 362, 194, 56, 'Managed records', '/connections/records/…']
           ],
           paths: [
-            [[[245, 107], [724, 107]]],
-            [[[245, 202], [724, 202]]],
-            [[[245, 276], [395, 276]], 'return'],
-            [[[565, 276], [656, 276], [656, 220], [724, 220]], 'return'],
-            [[[245, 354], [417, 354]]],
-            [[[548, 354], [687, 354], [687, 235], [724, 235]]],
-            [[[245, 435], [417, 435]], 'emphasis'],
-            [[[548, 435], [724, 435]], 'emphasis']
+            [[[232, 102], [284, 102]]],
+            [[[434, 102], [728, 102]]],
+            [[[232, 206], [284, 206]], 'emphasis'],
+            [[[434, 206], [494, 206]], 'emphasis'],
+            [[[670, 206], [728, 206]], 'emphasis'],
+            [[[232, 298], [494, 298]]],
+            [[[670, 298], [699, 298], [699, 240], [728, 240]]],
+            [[[232, 390], [494, 390]]],
+            [[[670, 390], [728, 390]]]
           ],
-          labels: [[484, 93, 'OIDC user token'], [484, 188, 'Source token'],
-            [610, 263, 'Source token'],
-            [331, 340, 'MQTT via Mosquitto'], [619, 340, 'Source credential'],
-            [331, 421, 'API response · webhook'], [636, 421, 'Managed source token']]
+          labels: [[363, 284, 'Direct or via a broker']]
         })
       },
       connection: {
         title: 'Source onboarding', short: 'Source onboarding', type: 'sequence',
-        intro: 'A user defines the permitted scope. A device or collector exchanges a single-use code for its source token and any requested broker credentials.',
+        intro: 'A user defines the permitted scope. A device or collector exchanges a single-use code for a source token that applies to its registered events and samples.',
         caption: 'The code is valid for ten minutes. The API verifies the issuing identity and write consent, then consumes the code once it has issued the requested credentials.',
         notes: [
           'Set the domain, source ID, permitted kinds, and mode in `begin_data_connection`. With `mqtt: true`, the recipient also receives the broker address, account, and allowed topics when claiming the connection.',
@@ -453,7 +458,7 @@
           [1, 0, 'Single-use claim code', 'return'],
           [0, 2, 'Share code with device or collector'],
           [2, 1, 'POST /ingest/v1/connections/claim'],
-          [1, 2, 'Source token · optional broker credentials and topics', 'emphasis']
+          [1, 2, 'Source token · MQTT credentials if requested', 'emphasis']
         ])
       },
       identity: {
@@ -483,24 +488,32 @@
       },
       ingestion: {
         title: 'Event ingestion and storage', short: 'Event ingestion', type: 'data-flow',
-        intro: 'Validate events from MCP, direct HTTP, or a protocol adapter, then queue them in JetStream for storage.',
-        caption: 'Direct clients and adapters can submit a single event or a batch to `/ingest/v1/events`. Retries reuse the original event keys.',
-        notes: ['MCP checks the authenticated user and domain write access. Source-authenticated HTTP resolves the subject, domain, source ID, and allowed kinds. Adapters follow the same checks.', 'The HTTP intake validates the entire batch against registered schemas and plan links before publishing. The writer rechecks linked events before committing.', 'The event writer commits the receipt, event, and any applicable plan link and state transition in one transaction. A separate API stores time-series samples.'],
+        intro: 'Bento forwards HTTP uploads and configured data streams to the shared event endpoint. User MCP calls enter through the MCP endpoint.',
+        caption: 'Super Tower validates events, queues them in JetStream, and acknowledges delivery after the writer commits to PostgreSQL.',
+        notes: [
+          'The gateway routes HTTP event uploads through Bento. Configured Bento inputs normalize other protocols and attach credentials for the identified source. Both use `/ingest/v1/events`.',
+          'MCP checks user identity and domain write access. The HTTP event endpoint checks the source, subject, domain, and allowed event kinds before accepting the payload.',
+          'The HTTP endpoint accepts one event or a batch and validates schemas and plan links before publishing. Retry with the original event keys. The writer rechecks linked events and commits the receipt, event, and any applicable plan link and state transition together.',
+          'Time-series samples use `/ingest/v1/series` and are written to PostgreSQL during the request.'
+        ],
         sources: [ingestion, stateMachines, runtime],
-        related: ['delivery', 'identity', 'series'],
+        related: ['clients', 'delivery', 'identity', 'series'],
         draw: () => graph('ingestion', {
-          height: 350,
-          zones: [[28, 28, 288, 292, 'Input paths'], [336, 28, 596, 292, 'Super Tower · event processing']],
-          nodes: [[48, 76, 244, 56, 'AI client', 'MCP · write_data_event', 'external'],
-            [48, 160, 244, 56, 'Direct HTTP', 'Source token · /ingest/v1/events', 'external'],
-            [48, 244, 244, 56, 'Adapter via HTTP', 'For example, MQTT via Bento', 'external'],
-            [360, 116, 150, 104, 'Validate input', 'Schema · plan link'],
-            [544, 116, 148, 104, 'JetStream', 'File-backed buffer', 'focal'],
-            [728, 116, 180, 104, 'Event writer', 'PostgreSQL transaction', 'store']],
-          paths: [[[[292, 104], [324, 104], [324, 148], [360, 148]]], [[[292, 188], [360, 188]]],
-            [[[292, 272], [324, 272], [324, 204], [360, 204]]], [[[510, 168], [544, 168]], 'emphasis'], [[[692, 168], [728, 168]], 'emphasis'],
-            [[[818, 220], [818, 264], [619, 264], [619, 220]], 'return']],
-          labels: [[718, 253, 'ACK after commit']]
+          height: 348,
+          zones: [[22, 26, 200, 296, 'Event sources'], [454, 26, 484, 296, 'Super Tower · event processing']],
+          nodes: [[36, 74, 172, 56, 'MCP client', 'write_data_event', 'external'],
+            [36, 164, 172, 56, 'HTTP uploads', 'Through the gateway', 'external'],
+            [36, 250, 172, 56, 'Data streams', 'Configured protocols', 'external'],
+            [264, 164, 152, 142, 'Bento', 'Forward or normalize', 'focal'],
+            [472, 132, 142, 128, 'Validate event', 'Access · schema · plan'],
+            [646, 164, 114, 64, 'JetStream', 'Durable queue', 'focal'],
+            [792, 164, 128, 64, 'Event writer', 'PostgreSQL', 'store']],
+          paths: [[[[208, 102], [440, 102], [440, 157], [472, 157]]],
+            [[[208, 192], [264, 192]]], [[[208, 278], [264, 278]]],
+            [[[416, 235], [472, 235]], 'emphasis'], [[[614, 196], [646, 196]], 'emphasis'],
+            [[[760, 196], [792, 196]], 'emphasis'],
+            [[[856, 228], [856, 288], [703, 288], [703, 228]], 'return']],
+          labels: [[333, 88, '/mcp', 'label tech'], [776, 276, 'ACK after commit']]
         })
       },
       access: {
@@ -591,14 +604,15 @@
       },
       series: {
         title: 'Writing and querying time series', short: 'Series', type: 'sequence',
-        intro: 'Store timestamped samples in one series store and query by time range and source.',
-        caption: 'This example shows writes and queries for samples. Reads apply the current permissions of the connected source.',
-        notes: ['Register the series and its sample schema. The API validates and stores batches.', 'Query by time range and optional `source_id`. Connector samples carry available provenance.'],
+        intro: 'Sources submit timestamped samples through Bento. Authorized MCP clients can also write samples and query by time range and source.',
+        caption: 'The API checks access and the registered sample schema, then writes the batch to PostgreSQL.',
+        notes: ['The gateway sends HTTP sample uploads through Bento. Configured protocol inputs normalize samples and attach the matching source credentials. Both use `/ingest/v1/series`.', 'Authorized MCP tools can write directly through the API and query by time range and optional `source_id`. Connector samples carry available provenance.'],
         sources: [['generic-event-ingestion.md#send-samples-over-http', 'Series writes and queries'], runtime],
-        draw: () => sequence('series', [['AI client', 'MCP'], ['Super Tower', 'Access · sample schema'], ['Series store', 'PostgreSQL']], [
-          [0, 1, 'write_data_series'], [1, 2, 'Store validated batch', 'emphasis'], [1, 0, 'Write receipt', 'return'],
-          [0, 1, 'get_data_series'], [1, 2, 'Query by time and source'], [2, 1, 'Stored samples', 'return'],
-          [1, 0, 'Return samples and provenance', 'return emphasis']])
+        related: ['clients', 'ingestion'],
+        draw: () => sequence('series', [['Data source', 'HTTP · configured protocols'], ['Bento', 'Forward or normalize'], ['Super Tower API', 'Access · sample schema'], ['Series store', 'PostgreSQL'], ['MCP client', 'User access']], [
+          [0, 1, 'Submit samples'], [1, 2, '/ingest/v1/series'], [2, 3, 'Store batch', 'emphasis'],
+          [4, 2, 'get_data_series'], [2, 3, 'Read samples'], [3, 2, 'Samples', 'return'],
+          [2, 4, 'Samples and provenance', 'return emphasis']])
       },
       connector: {
         title: 'State transitions and journal replay', short: 'State', type: 'data-flow',
@@ -667,20 +681,22 @@
         caption: 'The core is linked into the API. NATS JetStream and PostgreSQL run as separate services.',
         notes: [
           '`watch-tower-api` runs HTTP, MCP, authorization, Timetable, and the event writer. `watch-tower-core` provides schemas, contracts, state machines, and journaling.',
-          'Direct record and series requests use PostgreSQL. Registered events enter JetStream and the API writer consumes them.'
+          'Bento forwards uploaded events and samples to the API. The API stores records and samples in PostgreSQL and publishes validated events to JetStream for the writer.'
         ],
         sources: [['../services/watch-tower-api/src/main.rs', 'API and writer startup'], ['../services/watch-tower-core/README.md', 'Shared core contracts'], runtime],
         related: ['deployment', 'delivery', 'identity'],
         draw: () => graph('components', {
           height: 390,
           zones: [[244, 24, 418, 330, 'API process · Rust']],
-          nodes: [[34, 75, 160, 58, 'External client', 'MCP · HTTP', 'external'],
+          nodes: [[34, 75, 160, 58, 'Apps and agents', 'Via the gateway', 'external'],
+            [34, 166, 160, 58, 'Bento', 'Events · samples', 'external'],
             [276, 75, 180, 58, 'Super Tower API', 'Access · reads · writes', 'focal'],
             [276, 224, 180, 62, 'Shared core', 'Contracts · schemas · CEL'],
             [480, 224, 150, 62, 'Event writer', 'Background task'],
             [738, 75, 184, 58, 'JetStream', 'Registered events'],
             [738, 224, 184, 62, 'PostgreSQL', 'TimescaleDB', 'store']],
           paths: [[[[194, 104], [276, 104]]],
+            [[[194, 195], [230, 195], [230, 119], [276, 119]]],
             [[[456, 90], [738, 90]], 'emphasis'],
             [[[366, 133], [366, 224]], 'return'],
             [[[456, 121], [468, 121], [468, 324], [830, 324], [830, 286]]],
@@ -691,23 +707,26 @@
       },
       deployment: {
         title: 'Standalone Docker Compose deployment', short: 'Deployment', type: 'deployment',
-        intro: 'The API, JetStream, and database run on one host in a Compose network. Optional profiles enable MQTT and external synchronization.',
-        caption: 'The default Compose stack publishes the Super Tower API on host loopback. OIDC and OpenFGA are configured externally.',
-        notes: ['The default API address is `127.0.0.1:17842`. The database and JetStream are reachable on the Compose network.', 'MQTT profiles run Mosquitto and Bento. The same Bento service can poll external APIs and receive webhooks with the `sync` profile.'],
+        intro: 'The gateway, Bento, API, JetStream, and database run on one host in a Compose network.',
+        caption: 'The gateway exposes MCP and HTTP on host loopback. Bento handles uploads and configured streams. OIDC and OpenFGA are configured externally.',
+        notes: ['The default address is `127.0.0.1:17842`. The gateway sends event and sample uploads through Bento and other routes to the API.', 'A configured Bento stream can receive data directly or through a broker. The optional Compose MQTT profiles use Mosquitto. Provider sync uses configured polling or webhook streams.'],
         sources: [['../compose.yaml', 'Compose service definitions'], runtime, ingestion],
         draw: () => graph('deployment', {
           height: 364,
-          zones: [[248, 28, 680, 308, 'Docker Compose · private network'], [582, 196, 320, 116, 'Optional intake and sync profiles', 'optional']],
+          zones: [[248, 28, 680, 308, 'Docker Compose · private network']],
           nodes: [[36, 74, 176, 56, 'Local clients', 'Host loopback', 'external'],
-            [270, 74, 236, 56, 'Super Tower API', 'health-watch-tower:local', 'focal'],
-            [644, 58, 228, 52, 'DB', 'TimescaleDB 2.31.2 · PG 17', 'store'],
-            [644, 126, 228, 52, 'JetStream', 'NATS 2.12.15'],
-            [598, 232, 138, 60, 'Bento', 'MQTT · sync'], [756, 232, 130, 60, 'Mosquitto', 'MQTT profile']],
-          paths: [[[[212, 102], [270, 102]], 'emphasis'], [[[506, 92], [574, 92], [574, 84], [644, 84]]],
-            [[[506, 115], [554, 115], [554, 152], [644, 152]]], [[[756, 262], [736, 262]], 'return'],
-            [[[598, 262], [390, 262], [390, 130]], 'return']],
-          labels: [[240, 87, '17842', 'label tech'], [602, 72, '5432', 'label tech'], [598, 141, '4222', 'label tech'],
-            [495, 248, 'HTTP intake · record sync']]
+            [270, 74, 146, 56, 'Gateway', 'NGINX'],
+            [480, 74, 150, 56, 'Super Tower API', 'Rust', 'focal'],
+            [704, 58, 174, 52, 'DB', 'TimescaleDB · PG 17', 'store'],
+            [704, 126, 174, 52, 'JetStream', 'NATS'],
+            [480, 232, 150, 60, 'Bento', 'Uploads · streams · sync'],
+            [36, 252, 176, 56, 'Configured inputs', 'Sources · brokers · APIs', 'external']],
+          paths: [[[[212, 102], [270, 102]], 'emphasis'],
+            [[[416, 102], [480, 102]]], [[[630, 92], [668, 92], [668, 84], [704, 84]]],
+            [[[630, 115], [668, 115], [668, 152], [704, 152]]],
+            [[[343, 130], [343, 246], [480, 246]], 'emphasis'],
+            [[[212, 280], [480, 280]]], [[[555, 232], [555, 130]]]],
+          labels: [[240, 87, '17842', 'label tech'], [403, 232, 'HTTP uploads']]
         })
       }
     });
@@ -768,13 +787,14 @@
         title: 'Wearable sync and activity queries', short: 'Wearables', type: 'sequence', example: 'Steps and workout sessions',
         intro: 'An external collector normalizes wearable measurements and activities to shared time series and records.',
         caption: 'An AI agent starts a source connection. The collector fetches authorized data on a schedule that depends on the provider and device.',
-        notes: ['The user grants the required provider permissions. The collector preserves upstream IDs and versions.', 'The diagram shows the responsibilities of the ingestion path. See the README for verification coverage from device connection through background sync.'],
+        notes: ['The user grants the required provider permissions. The collector preserves upstream IDs and versions.', 'In Compose, HTTP sample uploads go through Bento to the series endpoint. Record operations use authorized MCP or the managed records API for a managed source. See the README for verification coverage from device connection through background sync.'],
         sources: [['../example/wearable-activity.md', 'Wearable activity example'], ['../collectors/http-intake/README.md', 'External collector'], ingestion],
         related: ['clients', 'series', 'access'],
         draw: () => sequence('wearable', [['AI agent', 'User request'], ['Super Tower', 'Shared intake · queries'], ['External collector', 'Auth · normalization'], ['External provider', 'Wearable data']], [
           [0, 1, 'Begin connection over MCP'], [1, 0, 'Single-use claim code', 'return'], [0, 2, 'Share code with collector'],
           [2, 1, 'Exchange code for source token'], [2, 3, 'Fetch authorized data'], [3, 2, 'Source records and measurements', 'return'],
-          [2, 1, 'Submit normalized data'], [0, 1, 'Query activity by period'], [1, 0, 'Stored records and samples', 'return emphasis']])
+          [2, 1, 'Upload samples via Bento'], [2, 1, 'Submit authorized records'],
+          [0, 1, 'Query activity by period'], [1, 0, 'Stored records and samples', 'return emphasis']])
       },
       study: {
         title: 'Study records and weekly goals', short: 'Study and habits', type: 'flowchart', example: 'Focus time and goal evaluation',

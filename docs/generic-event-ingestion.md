@@ -56,6 +56,8 @@ A collector using `managed` mode can use its source token with `POST /ingest/v1/
 
 Then send events with that source token. The event body has no subject or source fields; Watch Tower takes both from the credential mapping.
 
+In the default Compose deployment, send `POST /ingest/v1/events` and `POST /ingest/v1/series` to the same origin as `/mcp` (loopback port 17842 by default). The gateway routes these uploads through Bento. Bento forwards the source bearer, request body, and media type to Watch Tower and returns its status, response body, and content type. Watch Tower validates source permissions and payloads. An upstream connection failure returns `502`. Retry with the original event or request key.
+
 ```json
 {
   "kind": "room.temperature",
@@ -66,7 +68,7 @@ Then send events with that source token. The event body has no subject or source
 }
 ```
 
-`POST /ingest/v1/events` validates source authorization, type, schema and timestamp, then returns `202` only after JetStream confirms the message is durably admitted. The JetStream consumer commits the event to TimescaleDB and acknowledges it afterward. Delivery is at least once; the receipt compares the original schema version, timestamp, payload and requested plan. Replaying an identical event leaves the current Timetable completion unchanged. Event storage failures that terminate delivery appear under `processing_alerts` in the operator's `get_followup_delivery_alerts` tool. The local Compose NATS service is single-node, so its persistent volume protects against process restarts but does not provide node-loss replication.
+`POST /ingest/v1/events` validates source authorization, type, schema and timestamp, then returns `202` only after JetStream confirms the message is durably admitted. The JetStream consumer commits the event to TimescaleDB and acknowledges it afterward. Delivery is at least once; the receipt compares the original schema version, timestamp, payload and requested plan. Replaying an identical event leaves the current Timetable completion unchanged. Batch requests use the same HTTP intake. Before publishing a batch, Watch Tower checks for conflicting event keys within the request and against stored receipts, and checks whether new events target the same plan. Event storage failures that terminate delivery appear under `processing_alerts` in the operator's `get_followup_delivery_alerts` tool. The local Compose NATS service is single-node, so its persistent volume protects against process restarts but does not provide node-loss replication.
 
 The same endpoint accepts `{"events":[…]}` with one to 500 events for a single
 authenticated source. It validates the entire batch before publishing any
@@ -125,7 +127,13 @@ Collectors that use both source-token HTTP and OAuth MCP credentials can verify 
 
 External runtimes send events or samples through the existing HTTP endpoints and use their authorized MCP bearer for records. Bento uses the managed connection routes for record reconciliation and writes. Those routes are scoped to permitted record types and to records created by that source. Use `get_data_connection` to inspect the connection and `revoke_data_connection` to stop subsequent source requests. On reconnect after a revoke, use the same identity and source ID to preserve record lineage.
 
-## MQTT devices through Mosquitto and Bento
+## Configure Bento inputs
+
+Configure a Bento stream with an input that supports the source protocol. The input can receive directly from the source or through a broker. An upstream adapter can also convert the payload and use the gateway's HTTP upload path.
+
+Map messages to registered events or samples, preserve their stable keys for retries, and forward them to `/ingest/v1/events` or `/ingest/v1/series` with credentials for the identified source. Watch Tower applies the source's permitted kinds and schema checks. The bundled MQTT profiles below show one way to configure this flow.
+
+### MQTT devices through Mosquitto and Bento
 
 The optional `mqtt-scoped` profile uses a Mosquitto instance and a
 Bento bridge that preserve the published topic and the original JSON
@@ -156,7 +164,7 @@ state so pending deliveries and existing publisher bindings survive the upgrade.
 The smoke test covers delivery across API downtime and a Bento restart,
 replay deduplication, and source revocation.
 
-Run the MQTT, Hevy, and Liftosaur integration test from the repository root with local Docker and a
+Run the HTTP uploads, MQTT, Hevy, and Liftosaur integration test from the repository root with local Docker and a
 native Watch Tower build. The harness creates disposable containers and uses
 fixture identities and generated credentials.
 
@@ -190,7 +198,7 @@ Bento posts each event to the source-authenticated HTTP intake with the nested J
 
 1. Register a record type with an object payload and an item schema. The workout payload has `resource_type`, `title`, and `provenance`. Set items include `exercise`, `exercise_index`, `set_index`, and `set_type`, with measurements such as `reps` and `weight_kg` when Hevy provides them.
 2. Use `begin_data_connection` in `managed` mode with that record type. Claim the connection, then set the returned token, domain, source ID, and record type in the `WATCH_TOWER_HEVY_*` variables in [the environment template](../.env.example).
-3. Set `WATCH_TOWER_HEVY_SYNC=1`, the authorized Hevy personal API key, and the matching Hevy account ID. The default polling interval is five minutes. Run `docker compose --profile sync up -d --build`, or include `--profile mqtt-scoped` in the same command to enable MQTT too.
+3. Set `WATCH_TOWER_HEVY_SYNC=1`, the authorized Hevy personal API key, and the matching Hevy account ID. The default polling interval is five minutes. Run `docker compose up -d --build`, or include `--profile mqtt-scoped` in the same command to enable MQTT too.
 4. To receive webhooks, configure the Hevy app and authorize the same account. Set `WATCH_TOWER_HEVY_WEBHOOK_SECRET` to the app signing secret and proxy only HTTPS POSTs for `/webhooks/hevy` to Bento's loopback port 4195. [Hevy authentication and webhooks](https://developers.hevy.com/authentication)
 
 Hevy sends a webhook when it creates a workout. Bento verifies the signature and account, enqueues the workout ID on its persistent volume, and fetches the details through the Hevy API. Scheduled runs read the last seven days of changes and apply new, edited, and deleted workouts using stable source identities. Keep the Bento volume across redeployments so pending deliveries and upstream deletions survive restarts. The current pipeline uses one configured Hevy account. Additional providers can use separate Bento stream configurations with the same Watch Tower HTTP endpoints. The integration test uses a fixture implementing the Hevy API contract.
