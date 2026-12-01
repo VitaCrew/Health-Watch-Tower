@@ -31,7 +31,9 @@ impl Tool {
     pub(super) fn domain(definition: Value) -> Option<Self> {
         let policy = match definition["name"].as_str()? {
             "list_data_types" => Policy::TypeRegistry,
-            "get_data_events"
+            "describe_data_type"
+            | "get_data_source_overview"
+            | "get_data_events"
             | "get_data_records"
             | "get_data_series"
             | "get_data_habits"

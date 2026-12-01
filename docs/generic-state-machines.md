@@ -111,6 +111,8 @@ Record-source consent revocation follows the same state dependency policy. A val
 
 Rule evaluation, state application, and result delivery retry transient failures up to eight total attempts. Processing alerts report `failure_reason` for the terminal outcome, such as `rule_retry_exhausted`, and `last_error_code` for the latest recorded error. A terminal state application failure rolls back the revision's changes, records the failure, and lets the next revision proceed. Affected state reads use the latest valid transition.
 
+Rule evaluation, replay, and result delivery require the current record to be visible and both the current and input revision timestamps to be within retention. State application uses the same retention check and still processes eligible deletion revisions.
+
 Machine definitions are scoped by subject and domain. Registration requires active read and write consent. The follow-up queue rechecks the consent, rule version, and source revision before delivery. Watch Tower creates the request and the connected Workflow worker executes it. Use `evaluate_data_habit` from a client or scheduler for closed-period evaluations.
 
 External collectors submit normalized events or records. Register a machine for the corresponding kinds and use `get_state_machine_state` to read its current state. The server applies the registered transitions, and collectors manage upstream permissions and credentials.

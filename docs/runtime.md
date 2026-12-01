@@ -38,6 +38,8 @@ Set `result_cel` when staging or publishing a rule. The expression reads the rec
 
 An external AI agent or worker claims queued follow-ups and executes the Workflow. If it starts a run, it links the run to the request and sends `heartbeat_followup_workflow` before the heartbeat lease expires. The default lease is five minutes. Its configured range is one minute to one hour. A heartbeat extends the lease and leaves the response deadline supplied by the Workflow intact.
 
+Claiming a follow-up, linking its run, and renewing its heartbeat all require the follow-up to remain valid. An expired input or revoked consent stops renewal immediately. The cancellation path records the same reason for the worker.
+
 `get_followup_delivery_alerts` reports pending deliveries, missed deadlines, interrupted runs, and cancellation requests. If a source correction requires a Workflow cancellation, the worker stops the run, handles any required compensation, and reports the outcome with `ack_followup_cancellation`.
 
 ## Local startup

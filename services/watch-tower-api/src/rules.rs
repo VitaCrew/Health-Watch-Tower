@@ -332,14 +332,9 @@ pub async fn replay(database_url: &str, input: &[u8]) -> Result<Value> {
     let (model, model_sha256, record_types) = load_rule(&pool, &request.domain_id, &request.rule_id, &request.version).await?;
     let client = pool.get().await?;
     let row=client.query_opt(
-        "SELECT h.snapshot FROM watch_tower.record_revision h
-         JOIN watch_tower.record r ON (r.subject_id,r.domain_id,r.id)=(h.subject_id,h.domain_id,h.record_id)
-         JOIN watch_tower.subject subject ON subject.id=r.subject_id AND subject.lifecycle_state='active'
-         JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
+        "SELECT h.snapshot FROM watch_tower.retained_record_revision h
          WHERE (h.subject_id,h.domain_id,h.record_id,h.revision)=($1,$2,$3,$4)
-           AND r.record_type=ANY($5) AND r.erasure_requested_at IS NULL
-           AND watch_tower.retention_allows(r.occurred_at,t.retention)
-           AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,r.payload)",
+           AND h.record_type=ANY($5)",
         &[&request.subject_id,&domain,&request.record_id,&request.revision,&record_types],
     ).await?.context("requested immutable record revision is unavailable")?;
     let snapshot: Value = row.get(0);
@@ -450,10 +445,8 @@ async fn evaluate_work(policy_pool: &Pool, work: &Work) -> Result<()> {
         "SELECT q.status,r.result_cel,v.snapshot,r.model_sha256
          FROM watch_tower.rule_evaluation_queue q
          JOIN watch_tower.rule_release r ON (r.domain_id,r.rule_id,r.version)=(q.domain_id,q.rule_id,q.rule_version)
-         LEFT JOIN watch_tower.retained_record input ON (input.subject_id,input.domain_id,input.id,input.revision)=
-             (q.subject_id,q.domain_id,q.record_id,q.record_revision)
-         LEFT JOIN watch_tower.record_revision v ON (v.subject_id,v.domain_id,v.record_id,v.revision)=
-             (input.subject_id,input.domain_id,input.id,input.revision)
+         LEFT JOIN watch_tower.retained_record_revision v ON (v.subject_id,v.domain_id,v.record_id,v.revision)=
+             (q.subject_id,q.domain_id,q.record_id,q.record_revision) AND v.revision=v.current_revision
          WHERE q.id=$1 AND q.attempts=$2",
         &[&work.id,&work.attempt],
     ).await?;
@@ -529,10 +522,11 @@ async fn evaluate_work(policy_pool: &Pool, work: &Work) -> Result<()> {
         &[&work.subject_id,&work.domain_id,&work.record_id],
     ).await?;
     let current = tx.query_opt(
-        "SELECT r.status,p.revision
+        "SELECT r.status,p.current_revision
          FROM watch_tower.rule_evaluation_queue q
          JOIN watch_tower.rule_release r ON (r.domain_id,r.rule_id,r.version)=(q.domain_id,q.rule_id,q.rule_version)
-         JOIN watch_tower.retained_record p ON (p.subject_id,p.domain_id,p.id)=(q.subject_id,q.domain_id,q.record_id)
+         JOIN watch_tower.retained_record_revision p ON (p.subject_id,p.domain_id,p.record_id,p.revision)=
+             (q.subject_id,q.domain_id,q.record_id,q.record_revision)
          WHERE q.id=$1 FOR SHARE OF r",
         &[&work.id],
     ).await?;
@@ -1072,12 +1066,19 @@ mod tests {
             &[&subject,&existing],
         ).await?;
         assert_eq!(marked,1);
+        let running_key: String = db.query_one(
+            "SELECT idempotency_key FROM watch_tower.followup_request
+             WHERE subject_id=$1 AND record_id=$2 AND workflow_run_id='fixture-run'",
+            &[&subject,&existing],
+        ).await?.get(0);
+        assert!(crate::store::heartbeat_followup_workflow(&pool,&running_key,"fixture-run").await?);
         insert_note("feed-b","pending").await?;
         insert_note("feed-a","permitted").await?;
         db.execute(
             "UPDATE public.rule_source_grant SET allowed=false WHERE (subject_id,source_id)=($1,'feed-b')",
             &[&subject],
         ).await?;
+        assert!(!crate::store::heartbeat_followup_workflow(&pool,&running_key,"fixture-run").await?);
         assert_eq!(machine_state("source-consent").await?,json!(["prefix"]));
         assert_eq!(machine_state("source-independent").await?,json!(["prefix","derived","after-reset"]));
         assert_eq!(machine_state("source-reset").await?,json!(["reset","after-reset"]));

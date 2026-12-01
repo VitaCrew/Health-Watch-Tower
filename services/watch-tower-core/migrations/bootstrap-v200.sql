@@ -185,6 +185,12 @@ CREATE FUNCTION watch_tower.ingestion_time_allows(
            AND p_last<=p_reference+interval '5 minutes';
 $$;
 
+CREATE FUNCTION watch_tower.record_revision_retained(
+    p_current_at timestamptz,p_revision_at timestamptz,p_retention interval
+) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT watch_tower.retention_allows(least(p_current_at,p_revision_at),p_retention);
+$$;
+
 CREATE FUNCTION watch_tower.record_overlap_candidate(
     a watch_tower.record,b watch_tower.record,p_deduplicate boolean,p_retention interval,p_enforce_retention boolean
 ) RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -242,16 +248,16 @@ $$;
 CREATE FUNCTION watch_tower.cancel_invalid_goal_followups(p_subject text DEFAULT NULL::text, p_client text DEFAULT NULL::text) RETURNS bigint
     LANGUAGE sql
     AS $$
-    SELECT coalesce(sum(watch_tower.cancel_goal_followup(
-        e.subject_id,e.domain_id,e.id,e.revision,'consent_revoked')),0)::bigint
-    FROM watch_tower.goal_period_evaluation e WHERE e.missed
+    SELECT count(*) FILTER (WHERE watch_tower.cancel_followup(f.id,invalid.reason,NULL,false))
+    FROM watch_tower.goal_period_evaluation e
+    JOIN watch_tower.followup_request f
+      ON (f.subject_id,f.domain_id,f.record_id,f.record_revision)=(e.subject_id,e.domain_id,e.id,e.revision)
+    CROSS JOIN LATERAL (SELECT watch_tower.followup_invalid_reason(f.idempotency_key) AS reason) invalid
+    WHERE e.missed AND f.reason_code='goal_missed'
       AND (p_subject IS NULL OR e.subject_id=p_subject)
       AND (p_client IS NULL OR e.consent_client_id=p_client)
-      AND EXISTS (SELECT FROM watch_tower.followup_request f
-          WHERE f.subject_id=e.subject_id AND f.domain_id=e.domain_id AND f.record_id=e.id
-            AND f.record_revision=e.revision AND f.reason_code='goal_missed'
-            AND f.dispatch_state IN ('pending','dispatching','dispatched'))
-      AND NOT watch_tower.goal_followup_consent_active(e.subject_id,e.domain_id,e.id,e.revision);
+      AND f.dispatch_state IN ('pending','dispatching','dispatched')
+      AND invalid.reason IS NOT NULL;
 $$;
 
 
@@ -264,7 +270,7 @@ CREATE FUNCTION watch_tower.cancel_invalid_state_followups() RETURNS bigint
     AS $$
     WITH invalid AS MATERIALIZED (
         SELECT request.id,request.superseded_by_revision,
-               watch_tower.input_followup_invalid_reason(request.idempotency_key) AS reason
+               watch_tower.followup_invalid_reason(request.idempotency_key) AS reason
           FROM watch_tower.followup_request request
          WHERE request.dispatch_state IN ('pending','dispatching','dispatched','finished')
            AND ((watch_tower.record_source_is_connector_owned(request.domain_id,request.record_id) AND request.reason_code<>'goal_missed')
@@ -1103,13 +1109,18 @@ $$;
 
 
 --
--- Name: input_followup_invalid_reason(text); Type: FUNCTION; Schema: watch_tower; Owner: -
+-- Name: followup_invalid_reason(text); Type: FUNCTION; Schema: watch_tower; Owner: -
 --
 
-CREATE FUNCTION watch_tower.input_followup_invalid_reason(p_key text) RETURNS text
+CREATE FUNCTION watch_tower.followup_invalid_reason(p_key text) RETURNS text
     LANGUAGE sql STABLE
     AS $$
-    SELECT coalesce(watch_tower.state_followup_invalid_reason(p_key),(
+    SELECT coalesce((
+        SELECT 'consent_revoked' FROM watch_tower.followup_request request
+        WHERE request.idempotency_key=p_key AND request.reason_code='goal_missed'
+          AND NOT watch_tower.goal_followup_consent_active(
+              request.subject_id,request.domain_id,request.record_id,request.record_revision)
+    ),watch_tower.state_followup_invalid_reason(p_key),(
         SELECT CASE
             WHEN s.lifecycle_state IS DISTINCT FROM 'active' THEN 'record_erased'
             WHEN NOT coalesce(read_grant.active AND read_grant.grant_id=f.read_grant,false)
@@ -2269,7 +2280,7 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
         SELECT FROM watch_tower.record r
         JOIN watch_tower.timetable_record_type i ON (i.domain_id,i.id)=(r.domain_id,r.record_type)
         WHERE (r.subject_id,r.domain_id,r.id)=(t.subject_id,t.domain_id,t.origin_record_id)
-          AND NOT watch_tower.retention_allows(least(t.occurred_at,r.occurred_at),i.retention)
+          AND NOT watch_tower.record_revision_retained(r.occurred_at,t.occurred_at,i.retention)
     ) END;
 $$;
 
@@ -4224,6 +4235,13 @@ SELECT r.* FROM watch_tower.readable_record r
 JOIN watch_tower.subject subject ON subject.id=r.subject_id AND subject.lifecycle_state='active'
 JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
 WHERE watch_tower.retention_allows(r.occurred_at,t.retention);
+
+CREATE VIEW watch_tower.retained_record_revision AS
+SELECT h.subject_id,h.domain_id,h.record_id,h.revision,h.snapshot,r.revision AS current_revision,r.record_type
+FROM watch_tower.retained_record r
+JOIN watch_tower.record_revision h ON (h.subject_id,h.domain_id,h.record_id)=(r.subject_id,r.domain_id,r.id)
+JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
+WHERE watch_tower.record_revision_retained(r.occurred_at,(h.snapshot->>'occurred_at')::timestamptz,t.retention);
 
 CREATE VIEW watch_tower.retained_ingest_event AS
 SELECT e.* FROM watch_tower.ingest_event e

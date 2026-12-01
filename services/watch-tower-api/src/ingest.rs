@@ -692,8 +692,7 @@ pub async fn write_mcp_event(pool: &Pool, subject: &str, args: &Value) -> Result
     let tx = db.transaction().await?;
     anyhow::ensure!(crate::store::lock_active_subject(&*tx,subject).await?, "subject is unavailable");
     let rejection = |error: Rejection| error.into_error("payload does not match registered JSON Schema");
-    admission::validate(&*tx, &event).await.map_err(rejection)?;
-    admission::reserve_receipts(&*tx, std::slice::from_ref(&event)).await.map_err(rejection)?;
+    admission::admit(&tx, std::slice::from_ref(&event)).await.map_err(rejection)?;
     tx.commit().await?;
     drop(db);
     let stream = crate::jetstream::enqueue(&event).await?;
@@ -1084,14 +1083,7 @@ async fn ingest_event(
         };
         events.push(event);
     }
-    let validation = if batch {
-        admission::validate_batch(&*tx, &events).await
-    } else {
-        admission::validate(&*tx, &events[0]).await.map(|_| ())
-    };
-    validation.map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
-
-    admission::reserve_receipts(&*tx,&events).await
+    admission::admit(&tx,&events).await
         .map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
     // A retry can publish the same reservation after interrupted publication.
     tx.commit().await.map_err(internal)?;

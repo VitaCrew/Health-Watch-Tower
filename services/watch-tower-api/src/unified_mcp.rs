@@ -1,4 +1,5 @@
 mod tool_policy;
+mod data_management;
 
 use std::sync::Arc;
 
@@ -161,6 +162,7 @@ pub async fn handle(
             crate::ingest::mcp_tools()
                 .into_iter()
                 .chain(crate::state_machine::tools())
+                .chain(data_management::tools())
                 .chain(std::iter::once(overlap_review_tool()))
                 .filter_map(Tool::domain),
         )
@@ -265,7 +267,11 @@ pub async fn handle(
                 let source_hash = crate::ingest::mcp_source_hash(&headers)?;
                 anyhow::ensure!(source_hash.is_none() || matches!(name, "get_data_records" | "write_data_record"),
                     "record source tokens apply only to record calls");
-                if name == "list_data_types" {
+                if name == "describe_data_type" {
+                    data_management::describe_type(&policy_pool, &domain_arguments).await
+                } else if name == "get_data_source_overview" {
+                    data_management::source_overview(&policy_pool, &subject_id, &domain_arguments).await
+                } else if name == "list_data_types" {
                     let requested = domain_arguments["domain_id"].as_str().filter(|domain| !domain.is_empty());
                     if let Some(domain) = requested {
                         crate::ingest::list_types(&policy_pool, Some(domain)).await

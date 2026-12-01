@@ -287,7 +287,7 @@ pub async fn submit_record_followup(
         ).await?;
     }
     anyhow::ensure!(tx.query_one(
-        "SELECT watch_tower.input_followup_invalid_reason($1) IS NULL",
+        "SELECT watch_tower.followup_invalid_reason($1) IS NULL",
         &[&result["idempotency_key"].as_str()],
     ).await?.get::<_,bool>(0), "follow-up key refers to an outdated request");
     tx.commit().await?;
@@ -393,9 +393,7 @@ pub async fn refresh_claimed_followup_assignees(
            lease_owner=CASE WHEN jsonb_array_length($3)=0 THEN NULL ELSE lease_owner END, \
            lease_until=CASE WHEN jsonb_array_length($3)=0 THEN NULL ELSE lease_until END \
          WHERE idempotency_key=$1 AND lease_owner=$2 AND dispatch_state='dispatching' AND lease_until > now()
-           AND (reason_code<>'goal_missed'
-             OR watch_tower.goal_followup_consent_active(subject_id,domain_id,record_id,record_revision))
-           AND watch_tower.input_followup_invalid_reason(idempotency_key) IS NULL",
+           AND watch_tower.followup_invalid_reason(idempotency_key) IS NULL",
         &[&idempotency_key, &worker_id, &value],
     ).await?;
     Ok(updated == 1)
@@ -408,9 +406,7 @@ pub async fn claim_followups(pool: &Pool, worker_id: &str, limit: i64) -> Result
         "WITH picked AS (\
            SELECT id FROM watch_tower.followup_request \
            WHERE (dispatch_state = 'pending' OR (dispatch_state = 'dispatching' AND lease_until < now())) \
-             AND (reason_code<>'goal_missed'
-               OR watch_tower.goal_followup_consent_active(subject_id,domain_id,record_id,record_revision)) \
-             AND watch_tower.input_followup_invalid_reason(idempotency_key) IS NULL \
+             AND watch_tower.followup_invalid_reason(idempotency_key) IS NULL \
            ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED\
          ) UPDATE watch_tower.followup_request f \
            SET dispatch_state = 'dispatching', lease_owner = $2, lease_until = now() + interval '5 minutes' \
@@ -464,9 +460,7 @@ pub async fn bind_followup_workflow(
          workflow_id=$4, workflow_run_id=$5, task_key=$6, dispatched_at=now(), workflow_deadline_at=$7, workflow_deadline_alerted_at=NULL, \
          workflow_heartbeat_deadline_at=now()+(SELECT heartbeat_timeout FROM watch_tower.workflow_delivery_policy WHERE singleton),workflow_heartbeat_alerted_at=NULL \
          WHERE idempotency_key=$1 AND lease_owner=$2 AND dispatch_state='dispatching' AND lease_until > now()
-           AND (reason_code<>'goal_missed'
-             OR watch_tower.goal_followup_consent_active(subject_id,domain_id,record_id,record_revision))
-           AND watch_tower.input_followup_invalid_reason(idempotency_key) IS NULL",
+           AND watch_tower.followup_invalid_reason(idempotency_key) IS NULL",
         &[&idempotency_key, &worker_id, &workflow.assignee_id, &workflow.workflow_id, &workflow.run_id, &workflow.task_key, &workflow.deadline_at],
     ).await?;
     Ok(updated == 1)
@@ -488,7 +482,8 @@ pub async fn heartbeat_followup_workflow(
                FROM watch_tower.workflow_delivery_policy p
               WHERE p.singleton AND f.idempotency_key=$1 AND f.workflow_run_id=$2
                 AND f.dispatch_state='dispatched' AND f.workflow_finished_at IS NULL
-                AND f.cancellation_requested_at IS NULL",
+                AND f.cancellation_requested_at IS NULL
+                AND watch_tower.followup_invalid_reason(f.idempotency_key) IS NULL",
             &[&idempotency_key, &workflow_run_id],
         )
         .await?

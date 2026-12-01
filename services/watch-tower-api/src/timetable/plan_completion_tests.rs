@@ -397,7 +397,7 @@ async fn expired_plan_event_releases_registration_slot_before_cleanup() -> Resul
     };
     let original = event("old",old);
     crate::jetstream::persist(&pool,&original).await?;
-    let db = pool.get().await?;
+    let mut db = pool.get().await?;
     db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1",&[&domain]).await?;
     let state = db.query_one("SELECT state FROM watch_tower.timetable_plan_completion WHERE plan_id=$1",&[&id]).await?;
     assert_eq!(state.get::<_,&str>(0),"planned");
@@ -413,7 +413,9 @@ async fn expired_plan_event_releases_registration_slot_before_cleanup() -> Resul
     crate::jetstream::persist(&pool,winner).await?;
     assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.ingest_event WHERE domain_id=$1",&[&domain]).await?.get::<_,i64>(0),2);
     db.execute("UPDATE watch_tower.ingest_type SET retention='1 day' WHERE domain_id=$1",&[&domain]).await?;
-    assert!(crate::ingest::admission::validate(&**db,&original).await.is_ok());
+    let tx = db.transaction().await?;
+    assert!(crate::ingest::admission::admit(&tx,std::slice::from_ref(&original)).await.is_ok());
+    tx.commit().await?;
     crate::jetstream::persist(&pool,&original).await?;
     let mut changed = original.clone();
     changed.plan_id = None;

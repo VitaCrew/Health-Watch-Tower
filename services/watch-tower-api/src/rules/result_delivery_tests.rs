@@ -249,6 +249,41 @@ async fn expired_records_are_unavailable_to_queries_and_rule_consumers_before_cl
         ),
         (2, 1, 0, 1)
     );
+    db.execute(
+        "INSERT INTO watch_tower.state_machine_definition(
+            domain_id,machine_id,version,entity_key_field,initial_state,transitions,registered_by)
+         VALUES ($1,'revision-retention',1,'','{}'::jsonb,$2,'fixture')",
+        &[&domain,&json!([
+            {"kind":"reading","input_kind":"record","record_operation":"created","when_cel":"true","to_state":"created"},
+            {"kind":"reading","input_kind":"record","record_operation":"corrected","when_cel":"true","to_state":"corrected"}
+        ])],
+    ).await?;
+    db.query_one(
+        "SELECT revision FROM watch_tower.apply_record_change($1,$2,$3,1,now(),NULL,NULL,$4,false,'fixture')",
+        &[&account,&domain,&record,&json!({"count":2})],
+    ).await?;
+    crate::state_machine::process_record_queue(&pool).await?;
+    assert_eq!(db.query_one(
+        "SELECT array_agg(event_key ORDER BY event_key) FROM watch_tower.state_machine_transition
+         WHERE (subject_id,domain_id,machine_id)=($1,$2,'revision-retention')",
+        &[&account,&domain],
+    ).await?.get::<_,Vec<String>>(0),[format!("{record}:2")]);
+    while let Some(work) = super::claim(&pool).await? {
+        super::process(&pool,work).await?;
+    }
+    let replay = |revision| serde_json::to_vec(&json!({
+        "domain_id":domain,"rule_id":"check","version":"first","subject_id":account,
+        "record_id":record,"revision":revision
+    }));
+    assert!(super::replay(url,&replay(1)?).await.is_err());
+    assert_eq!(super::replay(url,&replay(2)?).await?["recorded_result"]["count"],2);
+    crate::rule_projection::project_pending(&pool).await?;
+    assert_eq!(db.query_one(
+        "SELECT array_agg(d.record_revision ORDER BY d.record_revision)
+         FROM watch_tower.rule_result_delivery w JOIN watch_tower.rule_decision_result d USING(decision_id)
+         WHERE w.status='delivered' AND d.record_id=$1",
+        &[&record],
+    ).await?.get::<_,Vec<i64>>(0),[2]);
     Ok(())
 }
 

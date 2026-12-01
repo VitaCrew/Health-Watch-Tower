@@ -786,13 +786,19 @@ async fn expired_event_rewinds_calculated_state_without_replaying_side_effects()
         "UPDATE watch_tower.followup_request SET dispatch_state='dispatched',workflow_run_id='running'
          WHERE idempotency_key=$1",&[&key],
     ).await?;
+    assert!(crate::store::heartbeat_followup_workflow(&pool,&key,"running").await?);
     db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1 AND kind='expiring'",&[&domain]).await?;
     assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],2);
     assert_eq!(get_state(&pool,subject,&fallback).await?["state"]["total"],0);
     let invalid: String = db.query_one(
-        "SELECT watch_tower.input_followup_invalid_reason($1)", &[&key],
+        "SELECT watch_tower.followup_invalid_reason($1)", &[&key],
     ).await?.get(0);
     assert_eq!(invalid,"state_input_invalidated");
+    assert!(!crate::store::heartbeat_followup_workflow(&pool,&key,"running").await?);
+    assert!(db.query_one(
+        "SELECT dispatch_state='dispatched' AND cancellation_requested_at IS NULL
+         FROM watch_tower.followup_request WHERE idempotency_key=$1",&[&key],
+    ).await?.get::<_,bool>(0));
 
     crate::jetstream::persist(&pool,&event("new","retained","mixed",3,now)).await?;
     assert_eq!(get_state(&pool,subject,&mixed).await?["state"]["total"],5);

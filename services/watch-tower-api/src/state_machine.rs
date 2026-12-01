@@ -740,9 +740,8 @@ async fn process_record_revision(
                      COALESCE((h.snapshot->>'occurred_at')::timestamptz,r.occurred_at),
                      r.record_type,h.operation,r.erasure_requested_at IS NOT NULL,
                      previous.snapshot->'payload',
-                     watch_tower.retention_allows(r.occurred_at,t.retention)
-                       AND watch_tower.retention_allows(
-                         coalesce((h.snapshot->>'occurred_at')::timestamptz,r.occurred_at),t.retention)
+                     watch_tower.record_revision_retained(
+                         r.occurred_at,(h.snapshot->>'occurred_at')::timestamptz,t.retention)
                FROM watch_tower.record_rule_queue q
                JOIN watch_tower.record_revision h
                  ON (h.subject_id,h.domain_id,h.record_id,h.revision)=(q.subject_id,q.domain_id,q.record_id,q.revision)

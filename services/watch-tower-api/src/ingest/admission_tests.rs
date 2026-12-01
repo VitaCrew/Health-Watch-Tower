@@ -483,12 +483,26 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         payload:json!({"minutes":30}),plan_id:Some(plan_id.into()),
     };
     crate::jetstream::persist(&pool,&original).await?;
+    let original_body = serde_json::to_value(&original)?;
+    let mut original_upload = event("retained-replay",json!(30));
+    original_upload["occurred_at"] = json!(old);
+    original_upload["plan_id"] = json!(plan_id);
+    let send_original = |body: Value| http.post(format!("{url}/events")).bearer_auth(token).json(&body).send();
     db.execute("UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id=$1",&[&subject]).await?;
+    let sequence_before_expired = stream.info().await?.state.last_sequence;
+    let expired = write_mcp_event(&pool,&subject,&original_body).await.expect_err("expired replay");
+    assert_eq!(expired.downcast_ref::<admission::RejectedEvent>().context("typed rejection")?.code,
+        "event_timestamp_outside_window");
+    assert_eq!(send_original(original_upload.clone()).await?.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(send_original(json!({"events":[original_upload]})).await?.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(stream.info().await?.state.last_sequence,sequence_before_expired);
     let replacement = Event { event_key:"retained-replacement".into(), occurred_at, ..original.clone() };
     crate::jetstream::persist(&pool,&replacement).await?;
     db.execute("UPDATE watch_tower.ingest_type SET retention='1 day' WHERE domain_id=$1",&[&subject]).await?;
-    let queued = write_mcp_event(&pool,&subject,&serde_json::to_value(&original)?).await?;
+    let queued = write_mcp_event(&pool,&subject,&original_body).await?;
     assert_eq!(queued["status"],"queued");
+    assert_eq!(send_original(original_upload.clone()).await?.status(),StatusCode::ACCEPTED);
+    assert_eq!(send_original(json!({"events":[original_upload]})).await?.status(),StatusCode::ACCEPTED);
     let replay_sequence = stream.info().await?.state.last_sequence;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while consumer.info().await?.ack_floor.stream_sequence < replay_sequence {
@@ -556,8 +570,15 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     let reserved_sequence = stream.info().await?.state.last_sequence;
     let second = http_batch(vec![event("pending-conflict",json!(2)),event("unpublished",json!(3))]).send().await?;
     assert_eq!(second.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(http_event("pending-conflict",json!(2)).send().await?.status(),StatusCode::UNPROCESSABLE_ENTITY);
+    let conflict = write_mcp_event(&pool,&subject,&mcp_event("pending-conflict",json!(2))).await
+        .expect_err("MCP must reject a conflicting event before publication");
+    assert_eq!(conflict.downcast_ref::<admission::RejectedEvent>().context("typed rejection")?.code,
+        "event_replay_conflict");
     assert_eq!(stream.info().await?.state.last_sequence,reserved_sequence);
     assert_eq!(http_batch(vec![event("pending-conflict",json!(1))]).send().await?.status(),StatusCode::ACCEPTED);
+    assert_eq!(http_event("pending-conflict",json!(1)).send().await?.status(),StatusCode::ACCEPTED);
+    write_mcp_event(&pool,&subject,&mcp_event("pending-conflict",json!(1))).await?;
     assert!(db.query_one("SELECT NOT persisted FROM watch_tower.ingest_event_key
         WHERE subject_id=$1 AND event_key='pending-conflict'",&[&subject]).await?.get::<_,bool>(0));
     hold.commit().await?;

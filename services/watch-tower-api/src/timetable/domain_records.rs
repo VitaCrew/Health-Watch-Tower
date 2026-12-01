@@ -923,7 +923,7 @@ mod tests {
         }))?).await.expect_err("a registered connector owns the source");
         assert!(retained.to_string().contains("source owner's erasure workflow"));
         assert_eq!(db.query_one(
-            "SELECT watch_tower.input_followup_invalid_reason('managed-source-followup')", &[],
+            "SELECT watch_tower.followup_invalid_reason('managed-source-followup')", &[],
         ).await?.get::<_,&str>(0),"record_erased");
         assert_eq!(purge_expired(&pool).await?, 2);
         let waiting = db

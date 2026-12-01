@@ -23,15 +23,12 @@ pub async fn project_pending(pool: &Pool) -> Result<()> {
              FROM watch_tower.rule_decision_result d
              JOIN watch_tower.rule_release r ON (r.domain_id,r.rule_id,r.version)=
                     (d.domain_id,d.rule_id,d.rule_version)
-             JOIN watch_tower.record input ON (input.subject_id,input.domain_id,input.id)=
-                    (d.subject_id,d.domain_id,d.record_id)
-             JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(input.domain_id,input.record_type)
+             JOIN watch_tower.retained_record_revision input ON (input.subject_id,input.domain_id,input.record_id,input.revision)=
+                    (d.subject_id,d.domain_id,d.record_id,d.record_revision)
              JOIN watch_tower.rule_result_consumer c ON c.id=r.result_consumer
-             JOIN watch_tower.subject subject ON subject.id=d.subject_id AND subject.lifecycle_state='active'
              LEFT JOIN watch_tower.rule_result_delivery work
                ON (work.decision_id,work.consumer_id)=(d.decision_id,c.id)
-             WHERE d.status<>'redacted' AND input.deleted_at IS NULL AND input.erasure_requested_at IS NULL
-               AND watch_tower.retention_allows(input.occurred_at,t.retention)
+             WHERE d.status<>'redacted'
                AND NOT (d.decision_id=ANY($1))
                AND (work.decision_id IS NULL OR work.status='waiting'
                     OR (work.status='retry' AND work.available_at<=now()))
@@ -131,9 +128,6 @@ async fn deliver(
         .query_opt(
             "SELECT 1 FROM watch_tower.record locked
              WHERE (subject_id,domain_id,id)=($1,$2,$3)
-               AND EXISTS (SELECT FROM watch_tower.retained_record eligible
-                   WHERE (eligible.subject_id,eligible.domain_id,eligible.id)=
-                       (locked.subject_id,locked.domain_id,locked.id))
              FOR SHARE OF locked",
             &[&subject, &domain, &record],
         )
@@ -145,6 +139,8 @@ async fn deliver(
     let Some(decision) = tx.query_opt(
         "SELECT to_jsonb(d),c.handler::oid,d.record_revision FROM watch_tower.rule_decision_result d
          JOIN watch_tower.rule_result_consumer c ON c.id=$2
+         JOIN watch_tower.retained_record_revision input ON (input.subject_id,input.domain_id,input.record_id,input.revision)=
+                    (d.subject_id,d.domain_id,d.record_id,d.record_revision)
          WHERE d.decision_id=$1 AND d.status<>'redacted'
          FOR UPDATE OF d",
         &[&id,&consumer],

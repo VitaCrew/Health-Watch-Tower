@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use ring::digest;
 use serde_json::Value;
@@ -46,19 +46,6 @@ pub(crate) fn payload_hash(event: &Event) -> Result<digest::Digest, serde_json::
     Ok(digest::digest(&digest::SHA256, &serde_json::to_vec(&event.payload)?))
 }
 
-pub(crate) async fn reserve_receipts(
-    client: &impl tokio_postgres::GenericClient,
-    events: &[Event],
-) -> Result<(), Rejection> {
-    let mut ordered: Vec<_> = events.iter().collect();
-    ordered.sort_by_key(|event| (&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key));
-    for event in ordered {
-        let hash = payload_hash(event).map_err(|error| Rejection::Internal(error.into()))?;
-        reserve_receipt(client,event,hash.as_ref()).await?;
-    }
-    Ok(())
-}
-
 pub(crate) async fn reserve_receipt(
     client: &impl tokio_postgres::GenericClient,
     event: &Event,
@@ -80,14 +67,6 @@ pub(crate) async fn reserve_receipt(
         return Err(Rejection::Replay);
     }
     Ok(())
-}
-
-pub(crate) async fn receipt_matches(
-    client: &impl tokio_postgres::GenericClient,
-    event: &Event,
-    payload_hash: &[u8],
-) -> Result<Option<bool>, tokio_postgres::Error> {
-    Ok(receipt_state(client,event,payload_hash).await?.map(|(same,_)| same))
 }
 
 pub(crate) async fn record_storage_failure(
@@ -165,31 +144,13 @@ pub(crate) async fn receipt_state(
     ).await?.map(|row| (row.get(0),row.get(1))))
 }
 
-pub(crate) async fn validate(
-    client: &impl tokio_postgres::GenericClient,
-    event: &Event,
-) -> Result<Option<String>, Rejection> {
-    validate_contract(client, event).await?;
-    if event.plan_id.is_some() {
-        let hash = payload_hash(event).map_err(|error| Rejection::Internal(error.into()))?;
-        match receipt_matches(client, event, hash.as_ref()).await
-            .map_err(|error| Rejection::Internal(error.into()))?
-        {
-            Some(true) => return Ok(None),
-            Some(false) => return Err(Rejection::Replay),
-            None => {}
-        }
-    }
-    validate_plan(client, event).await
-}
-
-pub(crate) async fn validate_batch(
-    client: &impl tokio_postgres::GenericClient,
-    batch: &[Event],
+pub(crate) async fn admit(
+    tx: &tokio_postgres::Transaction<'_>,
+    events: &[Event],
 ) -> Result<(), Rejection> {
-    let mut seen = HashMap::<_, (&Event, digest::Digest)>::new();
+    let mut seen = BTreeMap::<_, (&Event, digest::Digest)>::new();
     let mut new_plans = BTreeMap::new();
-    for event in batch {
+    for event in events {
         let key = (&event.subject_id, &event.domain_id, &event.kind, &event.source_id, &event.event_key);
         let hash = payload_hash(event).map_err(|error| Rejection::Internal(error.into()))?;
         if let Some((first, first_hash)) = seen.get(&key) {
@@ -201,12 +162,12 @@ pub(crate) async fn validate_batch(
             continue;
         }
 
-        validate_contract(client, event).await?;
-        match receipt_matches(client, event, hash.as_ref()).await
+        validate_contract(tx, event).await?;
+        match receipt_state(tx, event, hash.as_ref()).await
             .map_err(|error| Rejection::Internal(error.into()))?
         {
-            Some(false) => return Err(Rejection::Replay),
-            Some(true) => {}
+            Some((false, _)) => return Err(Rejection::Replay),
+            Some((true, _)) => {}
             None => {
                 if let Some(plan) = &event.plan_id {
                     if new_plans.insert((&event.subject_id, &event.domain_id, plan), event).is_some() {
@@ -220,7 +181,11 @@ pub(crate) async fn validate_batch(
 
     // Plan checks lock rows. Take those locks in a stable order across batches.
     for event in new_plans.into_values() {
-        validate_plan(client, event).await?;
+        validate_plan(tx, event).await?;
+    }
+    // Reserve distinct keys in a stable order after taking the plan locks.
+    for (event, hash) in seen.into_values() {
+        reserve_receipt(tx, event, hash.as_ref()).await?;
     }
     Ok(())
 }
