@@ -86,7 +86,18 @@ h1, h2 { font-weight: 690; letter-spacing: -.04em; text-wrap: balance; }
   border-radius: 11px;
   background: radial-gradient(ellipse at 50% 42%, #423365, #201833 72%);
 }
-.tower-visual { position: relative; height: clamp(265px, 26vw, 368px); pointer-events: none; }
+.tower-visual { position: relative; container-type: size; height: clamp(265px, 26vw, 368px); pointer-events: none; }
+.tower-render { position: absolute; inset: 0; }
+.tower-render[data-ready=false] { visibility: hidden; }
+.tower-poster {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  /* The capture includes 1.75× overscan. Match FitCamera's 6.65 × 3.65 frame. */
+  width: min(175cqw, 318.8356cqh);
+  max-width: none;
+  transform: translate(-50%, -50%);
+}
 .tower-labels {
   position: absolute;
   inset: auto 0 13px;

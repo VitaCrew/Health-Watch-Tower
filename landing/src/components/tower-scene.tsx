@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { Line, RoundedBox } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { CurvePath, LineCurve3, OrthographicCamera, Vector3, type Mesh, type Vector3Tuple } from "three";
@@ -35,6 +35,18 @@ function FitCamera() {
     invalidate();
   }, [camera, size.height, size.width, invalidate]);
 
+  return null;
+}
+
+function ReportFirstFrame({ onFirstFrame }: { onFirstFrame: () => void }) {
+  const afterFrame = useRef<number | null>(null);
+  useFrame(() => {
+    // React Three Fiber invokes useFrame before drawing the scene.
+    afterFrame.current ??= requestAnimationFrame(onFirstFrame);
+  });
+  useEffect(() => () => {
+    if (afterFrame.current !== null) cancelAnimationFrame(afterFrame.current);
+  }, []);
   return null;
 }
 
@@ -131,9 +143,9 @@ function Endpoints() {
   );
 }
 
-type Props = { phase: FlowPhase; reducedMotion: boolean; fallback: ReactNode };
+type Props = { phase: FlowPhase; reducedMotion: boolean; fallback: ReactNode; onFirstFrame: () => void };
 
-export default function TowerScene({ phase, reducedMotion, fallback }: Props) {
+export default function TowerScene({ phase, reducedMotion, fallback, onFirstFrame }: Props) {
   return (
     <Canvas
       orthographic
@@ -144,6 +156,7 @@ export default function TowerScene({ phase, reducedMotion, fallback }: Props) {
       fallback={fallback}
     >
       <FitCamera />
+      <ReportFirstFrame onFirstFrame={onFirstFrame} />
       <ambientLight intensity={0.86} />
       <directionalLight position={[1, 4, 4]} intensity={2.05} color="#e1d6ff" />
       <directionalLight position={[-3, 2, -2]} intensity={1.0} color="#9f8adf" />

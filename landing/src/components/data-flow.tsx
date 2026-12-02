@@ -1,9 +1,10 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Boxes, Sparkles } from "lucide-react";
 import { MotionConfig, useReducedMotion } from "motion/react";
 import { AnimatedBeam } from "@/components/ui/animated-beam";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { phases, type FlowPhase } from "@/lib/data-flow";
+import connectPoster from "@/assets/tower-connect.webp";
 
 const TowerScene = lazy(() => import("@/components/tower-scene"));
 
@@ -55,9 +56,12 @@ function TowerFallback({ phase, reducedMotion }: { phase: FlowPhase; reducedMoti
 export function DataFlow() {
   const [phase, setPhase] = useState<FlowPhase>("connect");
   const [showScene, setShowScene] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion() ?? false;
   const fallback = <TowerFallback phase={phase} reducedMotion={reducedMotion} />;
+  const onFirstFrame = useCallback(() => setSceneReady(true), []);
 
   useEffect(() => {
     if (!stage.current) return;
@@ -82,13 +86,18 @@ export function DataFlow() {
       <Tabs value={phase} onValueChange={(value) => setPhase(value as FlowPhase)}>
         <div className="tower-stage" aria-hidden="true">
           <div className="tower-visual" ref={stage}>
-            {showScene ? (
-              <SceneBoundary fallback={fallback}>
-                <Suspense fallback={fallback}>
-                  <TowerScene phase={phase} reducedMotion={reducedMotion} fallback={fallback} />
-                </Suspense>
-              </SceneBoundary>
-            ) : fallback}
+            <SceneBoundary fallback={fallback}>
+              {showScene && (
+                <div className="tower-render" data-ready={sceneReady}>
+                  <Suspense fallback={null}>
+                    <TowerScene phase={phase} reducedMotion={reducedMotion} fallback={fallback} onFirstFrame={onFirstFrame} />
+                  </Suspense>
+                </div>
+              )}
+              {!sceneReady && (phase === "connect" && !posterFailed ? (
+                <img className="tower-poster" src={connectPoster} alt="" fetchPriority="high" onError={() => setPosterFailed(true)} />
+              ) : fallback)}
+            </SceneBoundary>
           </div>
           <div className="tower-labels"><span>Data sources</span><span>Super Tower</span><span>AI agents</span></div>
         </div>
