@@ -15,12 +15,7 @@
 }
 .nav-trigger:hover, .nav-trigger[aria-expanded=true] { color: var(--purple); background: #eee8f9; }
 @media (min-width: 761px) {
-  body:not(:has(.nav-trigger[aria-expanded=true])):has(#demo:target, #how-it-works:target) .nav-trigger[data-section=demo],
-  body:not(:has(.nav-trigger[aria-expanded=true])):has(#use-cases:target) .nav-trigger[data-section=use-cases],
-  body:not(:has(.nav-trigger[aria-expanded=true])):has(#quick-start:target) .nav-trigger[data-section=quick-start] {
-    color: var(--purple);
-    background: #eee8f9;
-  }
+  .nav-trigger[data-current=true] { color: var(--purple); background: #eee8f9; }
 }
 .nav-popover {
   position: absolute;

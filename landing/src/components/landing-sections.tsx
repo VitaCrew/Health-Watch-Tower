@@ -31,6 +31,7 @@ const menuGroups = [
 export function SiteHeader({ onCase }: { onCase: (id: Category) => void }) {
   const [open, setOpen] = useState("");
   const [mobile, setMobile] = useState(false);
+  const [anchor, setAnchor] = useState(() => window.location.hash);
   const root = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const activeButton = useRef<HTMLButtonElement | null>(null);
@@ -41,8 +42,13 @@ export function SiteHeader({ onCase }: { onCase: (id: Category) => void }) {
         setMobile(false);
       }
     };
+    const onHashChange = () => setAnchor(window.location.hash);
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("hashchange", onHashChange);
+    };
   }, []);
   const close = () => { setOpen(""); setMobile(false); };
   const chooseCase = (id: Category) => { onCase(id); close(); };
@@ -63,7 +69,7 @@ export function SiteHeader({ onCase }: { onCase: (id: Category) => void }) {
         <nav id="site-nav" aria-label="Main navigation" className={mobile ? "site-nav mobile-open" : "site-nav"}>
           {menuGroups.map(({name, title, summary, action, href, items}) => (
             <div className="nav-group" key={name}>
-              <button type="button" className="nav-trigger" data-section={href.slice(1)} aria-expanded={open === name} onClick={(event) => {
+              <button type="button" className="nav-trigger" data-current={!open && (anchor === href || (name === "Features" && anchor === "#how-it-works"))} aria-expanded={open === name} onClick={(event) => {
                 activeButton.current = event.currentTarget;
                 setOpen(open === name ? "" : name);
               }}>{name}<ChevronDown size={16} /></button>

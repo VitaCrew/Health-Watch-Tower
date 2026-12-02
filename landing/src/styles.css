@@ -186,3 +186,7 @@ h2 { font-size: clamp(2.15rem, 4.2vw, 4rem); line-height: 1.045; }
   :root { scroll-padding-top: 63px; }
   .wrap { width: calc(100% - 36px); }
 }
+@media (min-width: 375px) and (max-width: 420px) {
+  .hero-actions { gap: 9px; }
+  .hero-actions :is(.primary, .secondary) { min-height: 42px; padding-inline: 10px; gap: 5px; font-size: .8125rem; }
+}
