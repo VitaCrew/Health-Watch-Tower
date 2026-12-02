@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowRight, ArrowUpRight, Check, ChevronDown, Copy, LockKeyhole, Menu, Plus, Search, Sparkles, Target, Terminal, X, Boxes } from "lucide-react";
+import { AppWindow, ArrowRight, ArrowUpRight, Cable, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FileText, LockKeyhole, Menu, Plus, Search, Sparkle, Target, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { categories, examples, type Category } from "@/lib/use-cases";
@@ -11,19 +11,20 @@ const mcp = source + "docs/generic-event-ingestion.md#connect-an-ai-agent";
 const access = source + "docs/data-and-permissions.md";
 const logo = docs + "assets/super-tower-logo.png";
 const marks = { record: Plus, query: Search, plan: Target, access: LockKeyhole };
+const caseLabel = (id: Category) => categories.find(([value]) => value === id)?.[1];
 const menuGroups = [
-  { name: "Features", title: "Explore the platform", href: "#demo", items: [
-    { title: "Data flow", text: "Connect, structure, store, and reuse data.", href: "#demo" },
-    { title: "Connections & permissions", text: "See how sources and agents access your server.", href: "#how-it-works" },
-    { title: "Data types", text: "Register records, events, and time series.", href: source + "docs/generic-event-ingestion.md#register-a-type" },
+  { name: "Features", title: "Explore the platform", summary: "See how Super Tower connects and stores your data.", action: "Explore the data flow", href: "#demo", items: [
+    { title: "Data flow", icon: Sparkle, text: "Connect, structure, store, and reuse data.", href: "#demo" },
+    { title: "Connections & permissions", icon: LockKeyhole, text: "See how sources and agents access your server.", href: "#how-it-works" },
+    { title: "Data types", icon: AppWindow, text: "Register records, events, and time series.", href: source + "docs/generic-event-ingestion.md#register-a-type" },
   ] },
-  { name: "Use cases", title: "Explore use cases", href: "#use-cases", items: examples.map(({id, title, summary}) =>
-    ({title, text: summary, href: "#use-cases", example: id})) },
-  { name: "Resources", title: "Set up Super Tower", href: "#quick-start", items: [
-    { title: "Quick Start", text: "Run the server and verify the gateway.", href: "#quick-start" },
-    { title: "MCP connection guide", text: "Authorize and connect an AI client.", href: mcp },
-    { title: "Architecture docs", text: "Explore the system and its interfaces.", href: docs },
-    { title: "GitHub", text: "Browse the source and report issues.", href: repo },
+  { name: "Use cases", title: "Explore use cases", summary: "See how people can record, query, and use data with their AI.", action: "View all examples", href: "#use-cases", items: examples.map(({id, summary}) =>
+    ({title: caseLabel(id), icon: marks[id], text: summary, href: "#use-cases", example: id})) },
+  { name: "Resources", title: "Set up Super Tower", summary: "Install the server and connect your tools.", action: "Open the Quick Start", href: "#quick-start", items: [
+    { title: "Quick Start", icon: TerminalSquare, text: "Run the server and verify the gateway.", href: "#quick-start" },
+    { title: "MCP connection guide", icon: Cable, text: "Authorize and connect an AI client.", href: mcp },
+    { title: "Architecture docs", icon: FileText, text: "Explore the system and its interfaces.", href: docs },
+    { title: "GitHub", icon: ArrowUpRight, text: "Browse the source and report issues.", href: repo },
   ] },
 ] as const;
 
@@ -58,25 +59,28 @@ export function SiteHeader({ onCase }: { onCase: (id: Category) => void }) {
         <Button ref={menuButton} className="mobile-nav-trigger" variant="outline" size="icon" aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile} aria-controls="site-nav" onClick={() => {
           setMobile(!mobile);
           setOpen("");
-        }}>{mobile ? <X /> : <Menu />}</Button>
+        }}><Menu aria-hidden="true" /></Button>
         <nav id="site-nav" aria-label="Main navigation" className={mobile ? "site-nav mobile-open" : "site-nav"}>
-          {menuGroups.map(({name, title, href, items}) => (
+          {menuGroups.map(({name, title, summary, action, href, items}) => (
             <div className="nav-group" key={name}>
-              <button type="button" className="nav-trigger" aria-expanded={open === name} onClick={(event) => {
+              <button type="button" className="nav-trigger" data-section={href.slice(1)} aria-expanded={open === name} onClick={(event) => {
                 activeButton.current = event.currentTarget;
                 setOpen(open === name ? "" : name);
               }}>{name}<ChevronDown size={16} /></button>
               {open === name && <div className="nav-popover">
                 <a className="nav-highlight" href={href} onClick={name === "Use cases" ? () => chooseCase("all") : close}>
-                  <strong>{title}</strong><span>{name === "Use cases" ? "Find a task and see its result." : "See how Super Tower works."}</span><ArrowRight size={18} />
+                  <strong>{title}</strong><span>{summary}</span><span className="nav-highlight-action">{action}<ArrowRight size={16} /></span>
                 </a>
                 <div className="nav-links">
-                  {items.map(item => <a href={item.href} key={item.title} onClick={"example" in item ? () => chooseCase(item.example) : close}><strong>{item.title}</strong><small>{item.text}</small></a>)}
+                  {items.map(item => <a href={item.href} key={item.title} onClick={"example" in item ? () => chooseCase(item.example) : close}>
+                    <span className="menu-icon"><item.icon size={17} aria-hidden="true" /></span>
+                    <span><strong>{item.title}</strong><small>{item.text}</small></span>
+                  </a>)}
                 </div>
               </div>}
             </div>
           ))}
-          <Button asChild className="primary mobile-self-host"><a href="#quick-start" onClick={close}>Self-host <ArrowRight /></a></Button>
+          <Button asChild className="primary mobile-self-host"><a href="#quick-start" onClick={close}>Self-host <ArrowUpRight /></a></Button>
         </nav>
         <Button asChild className="primary desktop-self-host"><a href="#quick-start">Self-host <ArrowUpRight /></a></Button>
       </div>
@@ -108,7 +112,7 @@ export function UseCases({ category, selected, onCategory, onSelect }: {
 }) {
   const filtered = category === "all" ? examples : examples.filter((item) => item.id === category);
 
-  return <section className="wrap landing-section" id="use-cases" aria-labelledby="cases-title">
+  return <section className="landing-section" id="use-cases" aria-labelledby="cases-title"><div className="wrap">
     <h2 id="cases-title">Explore what you can do.</h2>
     <p className="section-lead">See what your AI can save, retrieve, and update in Super Tower.</p>
     <div className="case-filters" role="group" aria-label="Filter use cases">
@@ -121,11 +125,11 @@ export function UseCases({ category, selected, onCategory, onSelect }: {
         return <Fragment key={example.id}>
           <article className="case-row" data-selected={expanded}>
             <span className="feature-icon"><Icon size={21} aria-hidden="true" /></span>
-            <div><small>{categories.find(([id]) => id === example.id)?.[1]}</small><h3>{example.title}</h3><p>{example.summary}</p></div>
-            <Button size="sm" variant={expanded ? "default" : "outline"} aria-expanded={expanded} aria-controls={"example-" + example.id} aria-label={(expanded ? "Hide example: " : "See example: ") + example.title} onClick={() => onSelect(expanded ? null : example.id)}>{expanded ? "Hide example" : "See example"}<ArrowRight /></Button>
+            <div><small>{caseLabel(example.id)}</small><h3>{example.title}</h3><p>{example.summary}</p></div>
+            <Button size="sm" variant={expanded ? "default" : "outline"} aria-expanded={expanded} aria-controls={"example-" + example.id} aria-label={(expanded ? "Viewing, hide example: " : "See example: ") + example.title} onClick={() => onSelect(expanded ? null : example.id)}>{expanded ? "Viewing" : "See example"}<ArrowRight /></Button>
           </article>
           <section className="sample-panel" hidden={!expanded} id={"example-" + example.id} aria-label={example.title + " preview"}>
-            <div className="dark-panel-head"><strong>{example.title}</strong><span>Sample data</span></div>
+            <div className="dark-panel-head"><strong>{"preview" in example ? example.preview : example.title}</strong><span>Sample data</span></div>
             <div className="sample-body">
               <div className="sample-prompt"><strong>Ask your AI</strong><p>{example.prompt}</p></div>
               <div className="sample-result">
@@ -143,7 +147,7 @@ export function UseCases({ category, selected, onCategory, onSelect }: {
         </Fragment>;
       })}
     </div>
-  </section>;
+  </div></section>;
 }
 
 const quickSteps = [
@@ -153,7 +157,10 @@ const quickSteps = [
 ] as const;
 
 function CodeBlock({ title, text }: { title: string; text: string }) {
-  return <div className="command-group"><div><strong>{title}</strong><CopyButton label="Copy" text={text} /></div><pre><code>{text}</code></pre></div>;
+  return <div className="command-group">
+    <div><strong>{title}</strong><CopyButton label="Copy" text={text} /></div>
+    <pre><code>{text.split("\n").map(line => <span className="command-line" key={line}>{line}</span>)}</code></pre>
+  </div>;
 }
 
 export function QuickStart() {
@@ -170,7 +177,7 @@ export function QuickStart() {
         </TabsTrigger>)}
       </TabsList>
       <TabsContent value="0" className="setup-panel">
-        <div className="dark-panel-head"><strong><Terminal size={19} />Start the server</strong><span>Docker Compose</span></div>
+        <div className="dark-panel-head"><strong><TerminalSquare size={19} />Start the server</strong><span>Docker Compose</span></div>
         <div className="setup-body">
           <CodeBlock title="Get the project" text={"git clone https://github.com/VitaCrew/Super-Tower.git\ncd Super-Tower\ncp .env.example .env"} />
           <p>Set a database password and distinct service tokens in <code>.env</code> before starting.</p>
@@ -185,11 +192,11 @@ export function QuickStart() {
         </div>
       </TabsContent>
       <TabsContent value="1" className="setup-panel">
-        <div className="dark-panel-head"><strong><Terminal size={19} />Check the gateway</strong></div>
+        <div className="dark-panel-head"><strong><TerminalSquare size={19} />Check the gateway</strong></div>
         <div className="setup-body"><CodeBlock title="Check the local HTTP endpoint" text="curl --fail http://127.0.0.1:17842/healthz" /><p>A successful response confirms the gateway is reachable.</p></div>
       </TabsContent>
       <TabsContent value="2" className="setup-panel">
-        <div className="dark-panel-head"><strong><Terminal size={19} />Connect an AI agent</strong><span>MCP</span></div>
+        <div className="dark-panel-head"><strong><TerminalSquare size={19} />Connect an AI agent</strong><span>MCP</span></div>
         <div className="setup-body"><p>Configure the user identity, domain access, and client consent. Then connect your MCP client and use the walkthrough to write and read back your first record.</p><a href={source + "docs/first-record.md"}>First-record walkthrough <ArrowUpRight size={16} /></a></div>
       </TabsContent>
     </Tabs>
@@ -204,28 +211,28 @@ const permissions = [
 ] as const;
 
 export function Connections() {
-  return <section id="how-it-works" className="wrap landing-section" aria-labelledby="connect-title">
+  return <section id="how-it-works" className="landing-section" aria-labelledby="connect-title"><div className="wrap">
     <h2 id="connect-title">Connect your tools.<br />Control who can read and write.</h2>
     <p className="section-lead">AI agents and data sources connect to a Super Tower server you control.</p>
     <div className="connection-cards">
       <div className="connection-map">
         <h3>Two ways to connect</h3>
         <div className="route-map">
-          <div className="route-source"><Sparkles size={20} aria-hidden="true" /><div><strong>AI agents</strong><small>Read and write data</small></div></div>
-          <div className="route-path"><span>MCP</span><span aria-label="Bidirectional">↔</span></div>
+          <div className="route-source"><Sparkle size={20} aria-hidden="true" /><div><strong>AI agents</strong><small>Read and write data</small></div></div>
+          <div className="route-path" role="img" aria-label="MCP, bidirectional"><span>MCP</span><div aria-hidden="true"><ChevronLeft /><ChevronRight /></div></div>
           <div className="route-target"><img src={logo} width="62" height="62" alt="" /><strong>Super Tower</strong><small>Your server</small></div>
-          <div className="route-source"><Boxes size={20} aria-hidden="true" /><div><strong>Apps &amp; devices</strong><small>Send events and samples</small></div></div>
-          <div className="route-path"><span>HTTP ingest</span><span aria-label="To Super Tower">→</span></div>
+          <div className="route-source"><AppWindow size={20} aria-hidden="true" /><div><strong>Apps &amp; devices</strong><small>Send events and samples</small></div></div>
+          <div className="route-path" role="img" aria-label="HTTP ingest, to Super Tower"><span>HTTP ingest</span><div aria-hidden="true"><ChevronRight /></div></div>
         </div>
         <ul className="data-types"><li>Records</li><li>Events</li><li>Time series</li></ul>
       </div>
       <div className="permission-card">
         <div className="permission-head"><div><h3>Agent permissions</h3><p>One connected agent · Activity domain</p></div><span>Example</span></div>
         {permissions.map(([title,detail,status], index) => <div className="permission-row" key={title}>
-          <div><strong>{title}</strong><p>{detail}</p></div><span className={"permission-status permission-" + index}>{status}</span>
+          <div><strong>{title}</strong><p>{detail}</p></div><span className={"permission-status permission-" + index}>{index === 0 && <Check size={13} aria-hidden="true" />}{status}</span>
         </div>)}
         <a href={access}>View the access model <ArrowUpRight size={16} /></a>
       </div>
     </div>
-  </section>;
+  </div></section>;
 }

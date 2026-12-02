@@ -7,7 +7,7 @@ export type Category = (typeof categories)[number][0];
 export const examples = [
   {
     id: "record", title: "Save a record through AI",
-    summary: "Turn a request into a structured record and check that it was saved.",
+    summary: "Ask an agent to structure and save the data you give it.",
     prompt: "Using my configured reading session type, record a 25-minute session today. Then read it back and confirm what was saved.",
     result: "Saved reading session", columns: ["Record", "Value", "Status"],
     rows: [["Reading session", "25 min", "Saved and read back"]],
@@ -18,7 +18,7 @@ export const examples = [
     id: "query", title: "Compare two weeks of sleep records",
     summary: "See what changed and which dates are missing.",
     prompt: "Compare the last 7 days of my sleep records with the 7 days before that. Tell me if any dates are missing.",
-    result: "Weekly sleep comparison", detail: "Average per recorded night", highlight: "+22 min", columns: ["Period", "Average", "Recorded"],
+    preview: "Compare two weeks of records", result: "Weekly sleep comparison", detail: "Average per recorded night", highlight: "+22 min", columns: ["Period", "Average", "Recorded"],
     rows: [["Latest 7 days", "7h 24m", "6 of 7 nights"], ["Previous 7 days", "7h 02m", "7 of 7 nights"]],
     note: "One night is missing from the latest period.",
     guide: "example/sleep-review.md",
