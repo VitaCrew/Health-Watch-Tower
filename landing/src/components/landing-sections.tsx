@@ -227,7 +227,7 @@ export function Connections() {
           <div className="route-source"><Sparkle size={20} aria-hidden="true" /><div><strong>AI agents</strong><small>Read and write data</small></div></div>
           <div className="route-path" role="img" aria-label="MCP, bidirectional"><span>MCP</span><div aria-hidden="true"><ChevronLeft /><ChevronRight /></div></div>
           <div className="route-target"><img src={logo} width="62" height="62" alt="" /><strong>Super Tower</strong><small>Your server</small></div>
-          <div className="route-source"><AppWindow size={20} aria-hidden="true" /><div><strong>Apps &amp; devices</strong><small>Send events and samples</small></div></div>
+          <div className="route-source"><AppWindow size={20} aria-hidden="true" /><div><strong>Apps &amp; devices</strong><small>Send events and time series</small></div></div>
           <div className="route-path" role="img" aria-label="HTTP ingest, to Super Tower"><span>HTTP ingest</span><div aria-hidden="true"><ChevronRight /></div></div>
         </div>
         <ul className="data-types"><li>Records</li><li>Events</li><li>Time series</li></ul>
