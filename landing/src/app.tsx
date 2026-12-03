@@ -24,7 +24,7 @@ export function App() {
       <main id="main" tabIndex={-1}>
         <section className="wrap hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <h1 id="hero-title">Track your data on <em>your own server.</em></h1>
+            <h1 id="hero-title">Life goes on. <em>Your AI can catch up</em></h1>
             <p>Connect AI agents over MCP. Collect data from apps and devices over HTTP. Use those records to track plans and goals.</p>
             <div className="hero-actions">
               <Button asChild className="primary"><a href="#quick-start">Open the Quick Start <ArrowRight aria-hidden="true" /></a></Button>
