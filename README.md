@@ -4,7 +4,7 @@
 
 # Super Tower
 
-### A self-hosted data tracker for AI agents, apps, and devices
+### Life goes on. Your AI can catch up
 
 Connect AI agents over MCP and send data from your own apps and devices over HTTP. Keep records, plans, and goals on a server you control.
 
