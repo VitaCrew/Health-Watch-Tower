@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="canonical" href="https://vitacrew.github.io/Super-Tower/docs/">
+  <link rel="canonical" href="https://vitacrew.github.io/Super-Planet/docs/">
   <meta name="description" content="How Super Planet handles MCP access, HTTP ingestion, records, plans, and goals on a self-hosted server.">
   <meta name="color-scheme" content="dark">
   <link rel="icon" type="image/png" href="assets/super-planet-logo.png">
@@ -203,7 +203,7 @@
   </div>
   <noscript>
     <p>Super Planet accepts agent requests over MCP and source-authenticated events and samples over HTTP. PostgreSQL stores records, plans, and goals, and NATS JetStream buffers event intake.</p>
-    <p><a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/first-record.md">Write and read your first MCP record</a></p>
+    <p><a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-record.md">Write and read your first MCP record</a></p>
   </noscript>
   <script>
     'use strict';
@@ -909,7 +909,7 @@
       if (location.protocol === 'file:') return path;
       const sourcePath = new URL(path, 'https://example.invalid/docs/');
       const target = sourcePath.pathname.endsWith('/') ? 'tree' : 'blob';
-      return `https://github.com/VitaCrew/Super-Tower/${target}/main${sourcePath.pathname}${sourcePath.hash}`;
+      return `https://github.com/VitaCrew/Super-Planet/${target}/main${sourcePath.pathname}${sourcePath.hash}`;
     }
 
     function detail(id) {
