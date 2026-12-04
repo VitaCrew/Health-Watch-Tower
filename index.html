@@ -1,34 +1,430 @@
 <!doctype html>
 <html lang="en" data-type="software">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="page-type" content="software" />
-    <meta name="site-kind" content="software" />
-    <meta name="description" content="Super Tower is an open-source, self-hosted data tracker. Connect AI agents over MCP and collect data from apps and devices over HTTP." />
-    <link rel="canonical" href="https://vitacrew.github.io/Super-Tower/" />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="Life goes on. Your AI can catch up" />
-    <meta name="twitter:title" content="Life goes on. Your AI can catch up" />
-    <meta property="og:description" content="Connect AI agents over MCP and collect data from apps and devices over HTTP." />
-    <meta property="og:url" content="https://vitacrew.github.io/Super-Tower/" />
-    <meta property="og:image" content="https://vitacrew.github.io/Super-Tower/docs/assets/super-tower-logo.png" />
-    <meta name="theme-color" content="#f8f7f3" />
-    <title>Life goes on. Your AI can catch up</title>
-    <link rel="icon" href="./docs/assets/super-tower-logo.png" />
-    <script type="module" crossorigin src="/Super-Tower/assets/index-ZW0FxPmm.js"></script>
-    <link rel="stylesheet" crossorigin href="/Super-Tower/assets/index-BtBTG-22.css">
-  </head>
-  <body>
-    <div id="root">
-      <main class="wrap hero">
-        <div class="hero-copy">
-          <h1>Life goes on. <em>Your AI can catch up</em></h1>
-          <p>Super Tower is an open-source data tracker. Connect AI agents over MCP and send events or samples from apps and devices over HTTP.</p>
-          <p><a href="https://github.com/VitaCrew/Super-Tower#quick-start">Open the Quick Start</a></p>
-          <p><a href="./docs/">Read the architecture documentation</a></p>
-        </div>
-      </main>
+<head>
+<meta charset="utf-8">
+<!-- Responsive mobile viewport configuration: enforces 1:1 initial scaling without artificial zooming -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<link rel="canonical" href="https://vitacrew.github.io/Super-Tower/">
+<title>Life goes on. Your AI can catch up</title>
+<meta name="description" content="Bring your calendar, apps, and devices into one timeline your AI can read. Super Tower is open source and runs on your own server.">
+<meta name="theme-color" content="#07080b">
+<!-- Open Graph social graph metadata: enriches link previews across messaging apps and social platforms -->
+<meta property="og:title" content="Life goes on. Your AI can catch up">
+<meta name="twitter:title" content="Life goes on. Your AI can catch up">
+<meta property="og:url" content="https://vitacrew.github.io/Super-Tower/">
+<meta property="og:image" content="https://vitacrew.github.io/Super-Tower/docs/assets/super-tower-logo.png">
+<meta property="og:description" content="Bring your calendar, apps, and devices into one timeline your AI can read. Super Tower is open source and runs on your own server.">
+<meta property="og:type" content="website">
+<link rel="icon" type="image/png" href="/Super-Tower/homepage/assets/super-tower-logo.png">
+<!-- Preconnect hints establish early socket, DNS, and TLS handshakes to font content delivery networks -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/Super-Tower/homepage/css/style.css">
+<link rel="stylesheet" href="/Super-Tower/homepage/css/tower-features.css">
+<script>document.documentElement.classList.add('js')</script>
+<!-- ES Module Import Map: resolves bare specifiers for Three.js and addons directly in native browser runtimes -->
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+  <script type="module" crossorigin src="/Super-Tower/assets/index-B5Qt9EMX.js"></script>
+</head>
+<body>
+
+<canvas id="gl" aria-hidden="true"></canvas>
+<div class="grain" aria-hidden="true"></div>
+
+<!-- ============ NAV ============ -->
+<!-- WAI-ARIA Landmark Header: encapsulates primary branding, navigation links, and call-to-action controls -->
+<header class="nav" id="nav">
+  <a href="#top" class="brand" aria-label="Super Tower home">
+    <img class="brand-mark" src="/Super-Tower/homepage/assets/super-tower-logo.png" width="38" height="38" alt="">
+    Super Tower
+  </a>
+  <nav class="nav-links" aria-label="Primary">
+    <a href="#platform">How it works</a>
+    <a href="#features">Features</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <div class="nav-cta">
+    <a href="https://github.com/VitaCrew/Super-Tower" class="link">GitHub</a>
+    <a href="#cta" class="btn btn-primary btn-sm magnetic">Get started</a>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- ============ HERO ============ -->
+<section class="hero" data-gl>
+  <div class="wrap hero-inner">
+    <div class="hero-copy">
+      <h1 class="display">Life goes on. <br><em>Your AI can <br>catch up.</em></h1>
+      <p class="lead" data-hero-fade>Your calendar, apps, and devices capture different parts of your day. Super Tower brings those records into one timeline your AI can read. Just ask, “How was my day?”</p>
+      <div class="hero-ctas" data-hero-fade>
+        <a href="#cta" class="btn btn-primary btn-lg magnetic">Get started
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
+      </div>
     </div>
-  </body>
+  </div>
+  <div class="scroll-cue" aria-hidden="true"><i></i>Scroll</div>
+</section>
+
+<!-- ============ DATA SOURCES ============ -->
+<section class="logos" id="data-sources" data-gl aria-labelledby="data-sources-title">
+  <h2 id="data-sources-title">Bring your apps and devices into Super Tower</h2>
+  <p>Sync through an external collector or turn a data export into records. <a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/generic-event-ingestion.md">Connection guide</a></p>
+  <div class="marquee" role="region" aria-label="Apps, devices, and their connection methods" tabindex="0">
+    <div class="marquee-track">
+      <ul class="marquee-set" role="list">
+        <li class="logo"><img src="/Super-Tower/homepage/assets/orbit/google-calendar.png" alt="Google Calendar"></li>
+        <li class="logo"><span class="logo-icon"><img class="logo-watch" src="/Super-Tower/homepage/assets/orbit/galaxy-watch8.png" alt="Galaxy Watch"></span></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/apple-watch.jpeg" alt="Apple Watch"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/orbit/smartthings.png" alt="SmartThings"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/orbit/spotify.jpeg" alt="Spotify"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/orbit/youtube.png" alt="YouTube"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/orbit/netflix.png" alt="Netflix"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/home-assistant.png" alt="Home Assistant"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/outlook.png" alt="Microsoft Outlook"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/gmail.png" alt="Gmail"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/google-sheets.png" alt="Google Sheets"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/notion.png" alt="Notion"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/slack.png" alt="Slack"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/github.png" alt="GitHub"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/samsung-health.png" alt="Samsung Health"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/pixel-watch.png" alt="Google Pixel Watch"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/fitbit.png" alt="Fitbit"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/garmin.png" alt="Garmin Connect"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/oura.png" alt="Oura"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/whoop.png" alt="WHOOP"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/withings.png" alt="Withings"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/orbit/google-home.png" alt="Google Home"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/google-nest.png" alt="Google Nest"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/data-sources/philips-hue.png" alt="Philips Hue"></li>
+        <li class="logo"><img src="/Super-Tower/homepage/assets/orbit/twitch.png" alt="Twitch"></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ MORPH (pinned 3D story) ============ -->
+<div id="demo"></div>
+<section class="morph" id="platform" data-gl>
+  <div class="wrap morph-inner">
+    <div class="stages">
+      <div class="stage stage-clients on" data-stage="0">
+        <span class="num">01 / Connect your AI</span>
+        <h3>Works with <em>your AI.</em></h3>
+        <p>Connect the AI you already use to your Super Tower timeline over MCP. <a class="client-guide" href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/first-record.md#authorize-one-client">MCP setup guide</a></p>
+        <ul class="client-grid" aria-label="AI clients">
+          <li class="client-card"><img src="/Super-Tower/homepage/assets/ai-clients/claude.svg" alt="" width="24" height="24"><b>Claude</b><a class="client-action" data-client-setup="Claude" aria-label="Set up Claude" aria-haspopup="dialog" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Set up <span aria-hidden="true">↗</span></a></li>
+          <li class="client-card"><img src="/Super-Tower/homepage/assets/ai-clients/chatgpt.webp" alt="" width="24" height="24"><b>ChatGPT</b><a class="client-action" data-client-setup="ChatGPT" aria-label="Set up ChatGPT" aria-haspopup="dialog" href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt">Set up <span aria-hidden="true">↗</span></a></li>
+          <li class="client-card"><img src="/Super-Tower/homepage/assets/ai-clients/cursor.svg" alt="" width="24" height="24"><b>Cursor</b><a class="client-action" data-client-setup="Cursor" aria-label="Set up Cursor" aria-haspopup="dialog" href="https://cursor.com/guides/coding-agent-mcp">Set up <span aria-hidden="true">↗</span></a></li>
+          <li class="client-card"><img src="/Super-Tower/homepage/assets/ai-clients/grok-bot.svg" alt="" width="24" height="24" data-tube-backdrop="light"><b>Grok Bot</b><a class="client-action" data-client-setup="Grok Bot" aria-label="Set up Grok Bot" aria-haspopup="dialog" href="https://docs.grok.com/grok-bot/mcp">Set up <span aria-hidden="true">↗</span></a></li>
+          <li class="client-card"><img src="/Super-Tower/homepage/assets/ai-clients/hermes.webp" alt="" width="24" height="24"><b>Hermes</b><button class="client-action" type="button" data-client-copy="Hermes" aria-label="Copy prompt for Hermes">Copy prompt</button></li>
+          <li class="client-card"><img src="/Super-Tower/homepage/assets/ai-clients/openclaw.svg" alt="" width="24" height="24"><b>OpenClaw</b><button class="client-action" type="button" data-client-copy="OpenClaw" aria-label="Copy prompt for OpenClaw">Copy prompt</button></li>
+        </ul>
+        <span class="client-status" role="status"></span>
+      </div>
+      <div class="stage stage-life" data-stage="1">
+        <span class="num">02 / Connect your life</span>
+        <h3>Your day, <em>in one place.</em></h3>
+        <p>Choose the apps and devices you use, then decide what belongs on your timeline, from sleep and meetings to what you watched or listened to.</p>
+        <button class="btn btn-primary" id="start-life-setup" type="button" aria-haspopup="dialog">Start setup <span aria-hidden="true">→</span></button>
+      </div>
+      <div class="stage stage-timeline" data-stage="2">
+        <span class="num">03 / Bring it together</span>
+        <h3>Every moment. <br><em>One timeline.</em></h3>
+        <p>Super Tower puts records from your connected apps and devices in time order, so your AI can see how your day unfolded.</p>
+        <div class="day-example">
+          <span class="day-label" id="sample-day-label">Sample day</span>
+          <ol class="day-timeline" aria-labelledby="sample-day-label">
+            <li><time datetime="07:15">07:15</time><img src="/Super-Tower/homepage/assets/data-sources/samsung-health.png" alt="" width="22" height="22"><span><b>Galaxy Watch sleep summary</b><small>Samsung Health</small></span></li>
+            <li><time datetime="09:30">09:30</time><img src="/Super-Tower/homepage/assets/orbit/google-calendar.png" alt="" width="22" height="22"><span><b>Team sync</b><small>Google Calendar</small></span></li>
+            <li><time datetime="18:10">18:10</time><img src="/Super-Tower/homepage/assets/orbit/smartthings.png" alt="" width="22" height="22"><span><b>Living room lights turned on</b><small>SmartThings</small></span></li>
+            <li><time datetime="20:45">20:45</time><img src="/Super-Tower/homepage/assets/orbit/spotify.jpeg" alt="" width="22" height="22"><span><b>Evening playlist</b><small>Spotify</small></span></li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="rail" aria-hidden="true"><span id="railNum">01</span><span class="rail-bar"><i id="railBar"></i></span><span>03</span></div>
+</section>
+
+<dialog class="client-dialog" id="client-setup" aria-labelledby="client-setup-title">
+  <form method="dialog"><button class="client-close" aria-label="Close setup" autofocus>×</button></form>
+  <h2 id="client-setup-title"></h2>
+  <p id="client-setup-instructions"></p>
+  <pre id="client-setup-code"><code></code></pre>
+  <textarea id="client-setup-prompt" aria-label="Connection prompt" readonly hidden></textarea>
+  <a class="client-guide" id="client-setup-docs" target="_blank" rel="noopener">Official setup guide <span aria-hidden="true">↗</span></a>
+</dialog>
+
+<dialog class="life-dialog" id="life-setup" aria-labelledby="life-setup-title" data-lenis-prevent>
+  <header class="life-header">
+    <span class="life-progress" id="life-progress"></span>
+    <form method="dialog"><button class="client-close" aria-label="Close onboarding">×</button></form>
+    <h2 id="life-setup-title" tabindex="-1"></h2>
+    <p id="life-description"></p>
+  </header>
+  <div class="life-content" id="life-content"></div>
+  <div class="life-copy-fallback" id="life-copy-fallback" hidden>
+    <label for="life-prompt">Setup prompt</label>
+    <textarea id="life-prompt" readonly></textarea>
+  </div>
+  <footer class="life-footer">
+    <button class="btn btn-ghost" id="life-back" type="button">Back</button>
+    <span id="life-status" role="status"></span>
+    <button class="btn btn-primary" id="life-next" type="button">Continue</button>
+  </footer>
+</dialog>
+
+<!-- ============ PROACTIVE CHECK-IN DEMO ============ -->
+<section class="proactive solid" id="proactive" aria-labelledby="proactive-title">
+  <div class="wrap">
+    <header class="sec-head split">
+      <h2 class="h2" id="proactive-title">Your AI can <em>check in first.</em></h2>
+      <p class="lead">Set a rule once. When your calendar and activity line up, your AI can reach out at the right moment.</p>
+    </header>
+    <div class="proactive-demo" id="proactive-demo">
+      <div class="proactive-layout">
+        <canvas class="proactive-routes" aria-hidden="true"></canvas>
+        <article class="proactive-panel" aria-labelledby="proactive-signals">
+          <h3 id="proactive-signals">Timeline inputs</h3>
+          <div class="proactive-signal" data-demo-calendar>
+            <div class="proactive-source"><img src="/Super-Tower/homepage/assets/orbit/google-calendar.png" width="22" height="22" alt=""><b>Google Calendar</b><span>Event</span></div>
+            <p data-demo-calendar-event>Waiting for the meeting to end</p>
+            <small data-demo-next-event></small>
+          </div>
+          <div class="proactive-signal" data-demo-watch>
+            <div class="proactive-source"><img src="/Super-Tower/homepage/assets/data-sources/samsung-health.png" width="22" height="22" alt=""><b>Galaxy Watch</b><span>Stream</span></div>
+            <div class="proactive-samples" data-demo-samples aria-hidden="true"></div>
+            <p data-demo-watch-summary>Waiting for watch samples</p>
+          </div>
+        </article>
+        <article class="proactive-panel proactive-machine" aria-labelledby="proactive-machine-title">
+          <h3 id="proactive-machine-title">Super Tower <span>State machine</span></h3>
+          <div class="proactive-merge" data-demo-merge data-arrivals="0">
+            <span class="proactive-junction" aria-hidden="true"></span>
+            <span class="proactive-merge-lights" aria-hidden="true"><i></i><i></i></span>
+            <span data-demo-merged>0 of 2 signals received</span>
+          </div>
+          <ol class="proactive-states" aria-label="State transitions">
+            <li data-demo-state="waiting">Meeting in progress</li>
+            <li data-demo-state="free">Free window</li>
+            <li data-demo-state="queued">Check-in queued</li>
+          </ol>
+          <div class="proactive-rule" aria-label="Walk check-in rule">
+            <span>Walk check-in rule</span>
+            <p><b data-demo-free>—</b> free <small>Needs 20 min</small></p>
+            <p><b data-demo-steps>—</b> in the past hour <small>Under 100 steps</small></p>
+            <div data-demo-rule-result>Waiting for both signals</div>
+          </div>
+        </article>
+        <article class="proactive-panel proactive-phone-panel" aria-label="Claude check-in">
+          <div class="proactive-phone">
+            <span class="proactive-push-receiver" aria-hidden="true"></span>
+            <div class="proactive-phone-screen">
+              <div class="proactive-phone-status" aria-hidden="true"><i></i><i></i><i></i></div>
+              <time class="proactive-lock-clock" datetime="18:05" aria-label="Phone time 18:05">18:05</time>
+              <div class="proactive-notification" data-demo-push hidden>
+                <div class="proactive-notification-header"><img class="proactive-push-icon" src="/Super-Tower/homepage/assets/ai-clients/claude.svg" alt="" width="16" height="16"><b>Claude</b><time data-demo-notification-time></time></div>
+                <strong>Walk reminder</strong>
+                <p data-demo-message></p>
+              </div>
+            </div>
+          </div>
+          <span class="proactive-announcement" data-demo-announcement role="status"></span>
+        </article>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SUPER TOWER FEATURES ============ -->
+<section class="tower-features solid" id="features" aria-labelledby="tower-features-heading">
+  <div class="wrap">
+    <div class="tf-intro"><h2 id="tower-features-heading">When data changes,<br><em>your AI catches up.</em></h2><p>Correct a record, and Super Tower recalculates your progress and can cancel a running follow-up.</p></div>
+    <article class="tf-panel tf-feature" data-correction-stage="cancelled" aria-labelledby="correction-title">
+      <header class="tf-feature-head">
+        <h3 id="correction-title">One correction, two changes</h3>
+        <span class="tf-type">Study · Weekly goal</span>
+      </header>
+      <div class="tf-flow">
+        <div class="tf-flow-record">
+          <p class="tf-label">Study record</p>
+          <p class="tf-big-change">
+            <span class="tf-previous">20<small data-correction-until="record" hidden> min</small></span>
+            <span class="tf-arrow" aria-label="corrected to" data-correction-from="record">→</span>
+            <span class="tf-current" data-correction-from="record">45<small> min</small></span>
+          </p>
+          <p class="tf-help" data-correction-until="record" hidden>Original record</p>
+          <p class="tf-help" data-correction-from="record">Record corrected</p>
+        </div>
+        <div class="tf-flow-goal">
+          <p class="tf-label">Goal status</p>
+          <div class="tf-goal-meter">
+            <div class="tf-ring" aria-hidden="true"><span data-correction-until="goal" hidden>20</span><span data-correction-from="goal">✓</span></div>
+            <div>
+              <strong data-correction-until="goal" hidden>Goal not met</strong>
+              <strong data-correction-from="goal">Goal met</strong>
+              <p class="tf-good">30-minute target</p>
+            </div>
+          </div>
+          <p class="tf-help" data-correction-until="goal" hidden>Based on 20 minutes of study</p>
+          <p class="tf-help" data-correction-from="goal">Recalculated from the corrected record</p>
+        </div>
+        <div class="tf-flow-followup">
+          <p class="tf-label">Follow-up</p>
+          <div class="tf-work-status">
+            <strong data-correction-until="cancelled" hidden>Running</strong>
+            <div class="tf-older" data-correction-from="cancelled">Was running</div>
+            <div data-correction-from="cancelled"><strong>Cancelled</strong><p class="tf-confirmed">Worker confirmed</p></div>
+          </div>
+        </div>
+      </div>
+      <p class="tf-announcement" role="status"></p>
+    </article>
+    <div class="tf-rows">
+      <article class="tf-panel tf-body-card tf-cover">
+        <h3 class="tf-card-title">A gap isn’t zero.</h3>
+        <p class="tf-desc">Know when a source was checked before judging a goal.</p>
+        <div class="tf-cover-example">
+          <div class="tf-cover-row"><div><strong>Sync complete</strong><small>No activity found in the interval</small></div><span class="tf-cover-number">0</span></div>
+          <div class="tf-cover-row"><div><strong>Sync unconfirmed</strong><small>Activity hasn’t been established</small></div><span class="tf-cover-unknown">Decision paused</span></div>
+        </div>
+      </article>
+      <article class="tf-panel tf-files">
+        <div class="tf-file-copy"><h3 class="tf-card-title">Open the original.</h3><p class="tf-desc">Find files attached to a record revision and retrieve the original.</p><div class="tf-file-tags" aria-label="Example original file types"><span>GLB</span><span>MP4</span><span>PDF</span></div></div>
+        <div class="tf-image"><img src="/Super-Tower/homepage/assets/super-tower-originals.png" alt="Illustration of a titanium model, a photographic frame, and a technical drawing" loading="lazy" decoding="async"></div>
+      </article>
+    </div>
+    <div class="tf-detail-cards">
+      <article class="tf-panel tf-body-card tf-answer">
+        <h3 class="tf-card-title">Answers backed by records</h3>
+        <p class="tf-desc">Example answer from an AI connected over MCP.</p>
+        <p class="tf-question">Did I take the walk I planned?</p>
+        <p class="tf-reply">Yes. Your <strong>18:10 walk plan</strong> is linked to the <strong>10-minute walk</strong> your watch recorded at <strong>18:13</strong>.</p>
+        <div class="tf-record-list"><strong>Linked records</strong><div class="tf-record"><time datetime="18:10">18:10</time><span>Planned walk</span><span class="tf-origin">Timetable</span></div><div class="tf-record"><time datetime="18:13">18:13</time><span>Recorded walk · 10 min</span><span class="tf-origin">Galaxy Watch</span></div></div>
+      </article>
+      <article class="tf-panel tf-body-card">
+        <h3 class="tf-card-title">Choose what each AI can access</h3>
+        <p class="tf-desc">Grant read or write access by domain.</p>
+        <div class="tf-access-list"><strong>Example access for a connected AI</strong><div class="tf-permission"><span>Schedule</span><span>Read</span></div><div class="tf-permission"><span>Activity</span><span>Read</span></div><div class="tf-permission"><span>Journal</span><span>Not granted</span></div></div>
+        <p class="tf-host"><strong>Run it on your own server.</strong> Keep your records there and set retention by record type.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section class="faq solid alt" id="faq" aria-labelledby="faq-title">
+  <div class="wrap faq-grid">
+    <div class="sec-head">
+      <span class="eyebrow">FAQ</span>
+      <h2 class="h2" id="faq-title" data-split>Getting started with <em>Super Tower.</em></h2>
+      <p class="lead">Follow the <a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/first-record.md">setup guide</a> to connect your first AI and verify a record.</p>
+    </div>
+    <div class="qas">
+      <div class="qa open">
+        <button type="button" aria-expanded="true" aria-controls="faq-ai">Which AI clients can I connect?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-ai"><div><p>Connect an AI client that supports MCP, such as Claude, ChatGPT, or Cursor. Once authorized, it can work with your records, plans, and goals within the access you grant.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-sources">How do apps and devices send data?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-sources"><div><p>An app, device, or external collector sends normalized records, events, or time-series samples over authenticated HTTP. You can also use an adapter to import data from supported file exports.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-access">What can a connected AI access?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-access"><div><p>You grant read or write access to each AI client by domain. For example, you can let an AI read your activity while keeping your journal outside its access. Revoking a grant blocks future requests that use it.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-hosting">Where does my data live?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-hosting"><div><p>Super Tower is self-hosted. Run it with Docker Compose on infrastructure you control, and set a retention period for each record type. Remote AI clients connect through your HTTPS endpoint.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-followups">Can my AI check in before I ask?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-followups"><div><p>Yes, with a connected workflow or agent that can act on follow-up requests. Super Tower evaluates rules when events arrive or records change and queues a follow-up when a rule matches. The workflow or agent handles delivery.</p></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FINAL CTA ============ -->
+<section class="cta" id="cta" data-gl aria-labelledby="cta-title">
+  <div class="wrap cta-inner" id="quick-start">
+    <h2 id="cta-title" data-split>Give your AI <br><em>a timeline.</em></h2>
+    <p class="lead" data-reveal-one>Run Super Tower on your own server. Connect an AI over MCP and try writing and reading your first record.</p>
+    <div class="cta-ctas" data-reveal>
+      <a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/first-record.md" class="btn btn-primary btn-lg magnetic">Follow the setup guide
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
+      <a href="https://github.com/VitaCrew/Super-Tower" class="btn btn-ghost btn-lg">View on GitHub</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<!-- ============ FOOTER ============ -->
+<footer class="footer">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div>
+        <a href="#top" class="brand"><img class="brand-mark" src="/Super-Tower/homepage/assets/super-tower-logo.png" width="38" height="38" alt="">Super Tower</a>
+        <p>An open-source, self-hosted timeline for the apps, devices, and AI you use.</p>
+      </div>
+      <div>
+        <h3>Explore</h3>
+        <ul>
+          <li><a href="#platform">Connect your AI</a></li>
+          <li><a href="#data-sources">Apps and devices</a></li>
+          <li><a href="#proactive">AI follow-ups</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Get started</h3>
+        <ul>
+          <li><a href="https://github.com/VitaCrew/Super-Tower#installation">Self-hosting guide</a></li>
+          <li><a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/first-record.md">First MCP record</a></li>
+          <li><a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/generic-event-ingestion.md">Connect a data source</a></li>
+          <li><a href="https://vitacrew.github.io/Super-Tower/docs/">Architecture docs</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Data control</h3>
+        <ul>
+          <li><a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/data-and-permissions.md">Access and permissions</a></li>
+          <li><a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/privacy-erasure-and-backup-restore.md">Data deletion and backups</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Open source</h3>
+        <ul>
+          <li><a href="https://github.com/VitaCrew/Super-Tower">GitHub</a></li>
+          <li><a href="https://github.com/VitaCrew/Super-Tower/issues">Issues</a></li>
+          <li><a href="https://github.com/VitaCrew/Super-Tower#contributing">Contribute</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="wordmark" aria-hidden="true">Super Tower</div>
+  <div class="wrap legal"><span>© 2026 Super Tower contributors</span><a href="https://github.com/VitaCrew/Super-Tower/blob/main/LICENSE">Project license · GPL-3.0</a></div>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/gsap.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/ScrollTrigger.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/SplitText.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lenis@1.3.4/dist/lenis.min.js"></script>
+<script type="module" src="/Super-Tower/homepage/js/scene.js"></script>
+<script type="module" src="/Super-Tower/homepage/js/life-setup.js"></script>
+<script type="module" src="/Super-Tower/homepage/js/proactive-demo.js"></script>
+<script type="module" src="/Super-Tower/homepage/js/correction-demo.js"></script>
+<script src="/Super-Tower/homepage/js/main.js"></script>
+</body>
 </html>
