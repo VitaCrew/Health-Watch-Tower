@@ -933,6 +933,33 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
+    async fn schema_verification_rejects_missing_objects_and_modified_checksums() -> Result<()> {
+        let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+        let pool = connect(fixture.url()).await?;
+        let mut db = pool.get().await?;
+        watch_tower_core::database::verify_database(&mut db).await?;
+
+        db.batch_execute("DROP INDEX watch_tower.record_file_variant_expiry")
+            .await?;
+        let error = watch_tower_core::database::verify_database(&mut db)
+            .await
+            .expect_err("verify-only mode must detect a missing index");
+        assert!(error.to_string().contains("record-file-transfers verification failed"), "{error:#}");
+
+        db.execute(
+            "UPDATE watch_tower.schema_change_ledger SET sql_sha256=repeat('0',64)
+             WHERE id='20261204-record-file-transfers'",
+            &[],
+        ).await?;
+        let error = watch_tower_core::database::initialize_database(&mut db)
+            .await
+            .expect_err("apply mode must reject a modified checksum");
+        assert!(error.to_string().contains("record-file-transfers SQL checksum changed"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database in TIMETABLE_TEST_DATABASE_URL"]
     async fn concurrent_instances_bootstrap_the_same_schema() -> Result<()> {
         let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
         let url = fixture.url().to_owned();

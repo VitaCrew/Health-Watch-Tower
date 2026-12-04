@@ -53,15 +53,8 @@ pub(crate) async fn enrich(
         .filter_map(|item| item["source_id"].as_str())
         .collect::<Vec<_>>();
     let rows=db.query("SELECT p.source_id,p.storage,p.type_id, p.max_age_seconds, p.effective_at, now(),
-      CASE p.storage
-       WHEN 'event' THEN (SELECT max(e.occurred_at) FROM watch_tower.retained_ingest_event e
-         WHERE (e.subject_id,e.domain_id,e.source_id,e.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id))
-       WHEN 'series' THEN (SELECT max(s.occurred_at) FROM watch_tower.series_read s
-         WHERE (s.subject_id,s.domain_id,s.source_id,s.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id))
-       ELSE (SELECT max(r.occurred_at) FROM watch_tower.record_source_erasure_identity i
-          JOIN watch_tower.retained_record r ON (r.subject_id,r.domain_id,r.id)=(i.subject_id,i.domain_id,i.record_id)
-          WHERE (i.subject_id,i.domain_id,i.registered_source_id,r.record_type)=(p.subject_id,p.domain_id,p.source_id,p.type_id)
-             AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL) END AS observed,
+      (SELECT observed_at FROM watch_tower.source_retained_activity(
+           p.subject_id,p.domain_id,p.source_id,p.storage,p.type_id)) AS observed,
       CASE p.storage
        WHEN 'event' THEN (SELECT max(w.window_end) FROM watch_tower.source_sync_window w
          WHERE (w.subject_id,w.domain_id,w.source_id,w.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id))

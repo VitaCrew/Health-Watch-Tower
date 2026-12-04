@@ -154,17 +154,15 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
                 (SELECT max(queued_at) FROM watch_tower.ingest_event_key k
                  WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id))
                 END,
-            'last_stored_at', CASE t.storage
-                WHEN 'event' THEN (SELECT max(received_at) FROM watch_tower.retained_ingest_event e
-                    WHERE (e.subject_id,e.domain_id,e.source_id,e.kind)=($1,$2,t.source_id,t.type_id))
-                WHEN 'series' THEN (SELECT max(recorded_at) FROM watch_tower.series_read b
-                    WHERE (b.subject_id,b.domain_id,b.source_id,b.kind)=($1,$2,t.source_id,t.type_id))
-                WHEN 'record' THEN (SELECT max(r.updated_at)
-                    FROM watch_tower.record_source_erasure_identity i
-                    JOIN watch_tower.retained_record r USING (subject_id,domain_id)
-                    WHERE r.id=i.record_id
-                        AND (i.subject_id,i.domain_id,i.registered_source_id,r.record_type)=($1,$2,t.source_id,t.type_id))
-                END,
+            'last_stored_at',a.stored_at,
+            'awaiting_event_storage',t.storage='event' AND EXISTS(
+                SELECT FROM watch_tower.ingest_event_key k
+                WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)
+                  AND NOT k.persisted AND k.queued_at IS NOT NULL AND k.storage_failed_at IS NULL
+                  AND NOT EXISTS(SELECT FROM watch_tower.event_quality_decision q
+                    WHERE (q.subject_id,q.domain_id,q.kind,q.source_id,q.event_key)=
+                          (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)
+                      AND q.state IN ('held','rejected'))),
             'last_event_storage_failure_at',CASE WHEN t.storage='event' THEN
                 (SELECT max(storage_failed_at) FROM watch_tower.ingest_event_key k
                  WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id))
@@ -173,12 +171,14 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
                 (SELECT count(*) FROM watch_tower.event_quality_decision q
                  WHERE (q.subject_id,q.domain_id,q.source_id,q.kind)=($1,$2,t.source_id,t.type_id)
                    AND q.state='held' AND q.expires_at>now()) END,
-            'last_source_request_failure',(SELECT jsonb_build_object(
-                'at',f.failed_at,'http_status',f.http_status,'reason_code',f.reason_code,'impact',f.impact)
-                FROM watch_tower.ingest_source_failure f
-                WHERE (f.subject_id,f.domain_id,f.source_id,f.storage,f.type_id)=($1,$2,t.source_id,t.storage,t.type_id))
+            'last_source_request_failure',CASE WHEN f.failed_at IS NOT NULL THEN jsonb_build_object(
+                'at',f.failed_at,'http_status',f.http_status,'reason_code',f.reason_code,'impact',f.impact,
+                'since_last_store',a.stored_at IS NULL OR f.failed_at>=a.stored_at) END
         ) ORDER BY t.storage,t.type_id) FILTER(WHERE t.type_id IS NOT NULL),'[]'::jsonb)
         FROM page p LEFT JOIN types t USING(source_id) LEFT JOIN overlap o USING(storage,type_id)
+        LEFT JOIN LATERAL watch_tower.source_retained_activity($1,$2,t.source_id,t.storage,t.type_id) a ON true
+        LEFT JOIN watch_tower.ingest_source_failure f
+          ON (f.subject_id,f.domain_id,f.source_id,f.storage,f.type_id)=($1,$2,t.source_id,t.storage,t.type_id)
         GROUP BY p.source_id,p.mode,p.status ORDER BY p.source_id",
         &[&subject, &domain, &after],
     ).await?;
@@ -196,6 +196,33 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
         })
         .collect();
     crate::data_flow::enrich(&db,subject,domain,&mut items).await?;
+    for source in &mut items {
+        let active = source["status"] == "active";
+        if let Some(types) = source["types"].as_array_mut() {
+            for entry in types {
+                let status = if !active {
+                    "connection_inactive"
+                } else if !entry["last_event_storage_failure_at"].is_null() {
+                    "storage_failed"
+                } else if entry["event_quality_held_count"].as_u64().unwrap_or_default() > 0 {
+                    "quality_review_pending"
+                } else if entry["last_source_request_failure"]["since_last_store"] == true {
+                    "source_request_failed"
+                } else if entry["awaiting_event_storage"] == true {
+                    "awaiting_storage"
+                } else if let Some(status) = entry["freshness"]["status"].as_str() {
+                    status
+                } else if !entry["last_stored_at"].is_null() {
+                    "storage_observed"
+                } else if !entry["last_confirmed_sync_window_end"].is_null() {
+                    "coverage_observed"
+                } else {
+                    "no_storage_evidence"
+                };
+                entry["diagnosis"] = json!({"status": status});
+            }
+        }
+    }
     let next = if more {
         items.last().map(|item| &item["source_id"])
     } else {
@@ -327,6 +354,7 @@ async fn data_contract_and_source_evidence_follow_writes_and_retention() -> Resu
     assert_eq!(before["items"][0]["status"], "active");
     assert!(before["items"][0]["types"][0]["last_stored_at"].is_string());
     assert!(before["items"][0]["types"][1]["last_stored_at"].is_string());
+    assert_eq!(before["items"][0]["types"][0]["diagnosis"]["status"], "storage_observed");
     db.batch_execute(
         "UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id='catalog-test';
          UPDATE watch_tower.timetable_record_type SET retention='1 hour' WHERE domain_id='catalog-test';",
@@ -334,6 +362,7 @@ async fn data_contract_and_source_evidence_follow_writes_and_retention() -> Resu
     let after = source_overview(&pool, subject, &query).await?;
     assert!(after["items"][0]["types"][0]["last_stored_at"].is_null());
     assert!(after["items"][0]["types"][1]["last_stored_at"].is_null());
+    assert_eq!(after["items"][0]["types"][0]["diagnosis"]["status"], "no_storage_evidence");
     assert!(db
         .query_one(
             "SELECT EXISTS(SELECT FROM watch_tower.ingest_event WHERE domain_id=$1)
