@@ -191,7 +191,7 @@ pub(super) async fn read_document(
         }
         .into(),
         allowed,
-        consent_version: consent.map(|grant| grant.version),
+        consent_version: consent.as_ref().map(|grant| grant.version),
     };
     let audit = crate::store::begin_audit(access.pool, &event, &access.principal.client_id).await?;
     let result = async {
@@ -213,7 +213,12 @@ pub(super) async fn read_document(
         let mut db = access.pool.get().await?;
         let tx = db.build_transaction().read_only(true)
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).start().await?;
-        if crate::sharing::restriction(&*tx, subject, &access.principal.client_id, domain).await?.is_some() {
+        let Some(grant) = consent.as_ref() else { return Ok(None) };
+        let client = &access.principal.client_id;
+        let consent_current = crate::sharing::read_consent_is_current(
+            &tx, subject, client, domain, Some(&grant.grant_id),
+        ).await?;
+        if !consent_current || crate::sharing::restriction(&*tx, subject, client, domain).await?.is_some() {
             return Ok(None);
         }
         let row = tx.query_opt(
