@@ -595,6 +595,22 @@ async fn original_files_follow_record_revisions_permissions_and_erasure() -> Res
     }))?).await?;
     assert_eq!(erased_model["pending_files"], 1, "{erased_model}");
 
+    let wait_for_block = |pid: i32| {
+        let db = &db;
+        tokio::time::timeout(Duration::from_secs(5), async move {
+            loop {
+                let waiting: bool = db.query_one(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity a WHERE a.datname=current_database()
+                        AND $1=ANY(pg_blocking_pids(a.pid)))",
+                    &[&pid],
+                ).await?.get(0);
+                if waiting {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
     let mut policy_db = pool.get().await?;
     let policy = policy_db.transaction().await?;
     let policy_pid: i32 = policy.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
@@ -614,19 +630,7 @@ async fn original_files_follow_record_revisions_permissions_and_erasure() -> Res
         "sha256":hex(digest::digest(&digest::SHA256,&pdf).as_ref())
     }));
     let reservation = tokio::spawn(request.send());
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let waiting: bool = db.query_one(
-                "SELECT EXISTS(SELECT FROM pg_stat_activity a WHERE a.datname=current_database()
-                    AND $1=ANY(pg_blocking_pids(a.pid)))",
-                &[&policy_pid],
-            ).await?.get(0);
-            if waiting {
-                return Ok::<(), anyhow::Error>(());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }).await??;
+    wait_for_block(policy_pid).await??;
     policy.commit().await?;
     assert_eq!(reservation.await??.status(), StatusCode::FORBIDDEN);
     assert_eq!(http.get(format!("{base}{first_link}")).bearer_auth(&read_token).send().await?.status(),
@@ -634,11 +638,18 @@ async fn original_files_follow_record_revisions_permissions_and_erasure() -> Res
     db.execute("DELETE FROM watch_tower.data_sharing_policy WHERE (subject_id,domain_id,client_id)=($1,$2,$3)",
         &[&subject,&domain,&client]).await?;
 
-    db.execute(
+    let revoke = policy_db.transaction().await?;
+    revoke.batch_execute("LOCK TABLE watch_tower.mcp_audit IN ACCESS EXCLUSIVE MODE").await?;
+    let revoke_pid: i32 = revoke.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+    let download = tokio::spawn(http.get(format!("{base}{first_link}")).bearer_auth(&read_token).send());
+    wait_for_block(revoke_pid).await??;
+    revoke.execute(
         "UPDATE watch_tower.consent_grant SET revoked_at=now() WHERE grant_id='files-read'",
         &[],
     )
     .await?;
+    revoke.commit().await?;
+    assert_eq!(download.await??.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         http.get(format!("{base}{first_link}"))
             .bearer_auth(&read_token)

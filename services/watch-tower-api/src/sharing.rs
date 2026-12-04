@@ -141,6 +141,20 @@ pub(crate) async fn lock_unrestricted(
     Ok(())
 }
 
+pub(crate) async fn read_consent_is_current(
+    tx: &tokio_postgres::Transaction<'_>,
+    subject: &str,
+    client: &str,
+    domain: &str,
+    expected_grant: Option<&str>,
+) -> Result<bool> {
+    Ok(tx.query_one(
+        "SELECT EXISTS (SELECT FROM watch_tower.domain_grant($1,$2,$3,'records.read')
+          WHERE active AND ($4::text IS NULL OR grant_id=$4))",
+        &[&subject,&client,&domain,&expected_grant],
+    ).await?.get(0))
+}
+
 pub(crate) async fn read(
     pool: &Pool,
     subject: &str,
@@ -171,6 +185,8 @@ async fn read_shared(
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .start().await?;
     tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
+    ensure!(read_consent_is_current(&tx, subject, client, domain, None).await?,
+        "shared record read consent is unavailable");
     let row = tx
         .query_opt(
             "SELECT policy->$4,policy_version FROM watch_tower.data_sharing_policy
@@ -307,6 +323,8 @@ async fn shared_reads_use_one_policy_and_record_snapshot() -> Result<()> {
     let observer = pool.get().await?;
     observer.batch_execute(
         "INSERT INTO watch_tower.subject(id,timezone) VALUES('shared-subject','UTC');
+         INSERT INTO watch_tower.consent_grant(grant_id,subject_id,client_id,scope,version,granted_by_identity)
+           VALUES('shared-read','shared-subject','recipient','shared-domain.read',1,'fixture');
          INSERT INTO watch_tower.timetable_record_type(domain_id,id,record_schema,retention)
            VALUES('shared-domain','reading','{}','1 day');
          INSERT INTO watch_tower.record(subject_id,domain_id,record_type,occurred_at,payload)
@@ -346,6 +364,10 @@ async fn shared_reads_use_one_policy_and_record_snapshot() -> Result<()> {
     assert_eq!(query.await??["records"], json!([{"payload":{"minutes":10}}]));
     let fresh = read(&pool,"shared-subject","recipient","read_shared_records",&args,&Default::default()).await?;
     assert_eq!(fresh["records"], json!([{"payload":{}}]));
+    observer.execute("UPDATE watch_tower.consent_grant SET revoked_at=now() WHERE grant_id='shared-read'", &[]).await?;
+    let error = read(&pool,"shared-subject","recipient","read_shared_records",&args,&Default::default()).await
+        .expect_err("a sharing policy cannot grant access after read consent is revoked");
+    assert_eq!(error.to_string(), "shared record read consent is unavailable");
     Ok(())
 }
 
