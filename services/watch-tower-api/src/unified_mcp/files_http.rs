@@ -94,6 +94,7 @@ impl UploadAccess {
         );
         match &self.grant {
             WriteGrant::Oidc { client, grant } => {
+                crate::sharing::lock_unrestricted(tx, &self.subject, client, domain).await?;
                 store::lock_domain_consent(
                     tx,
                     &self.subject,

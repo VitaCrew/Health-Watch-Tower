@@ -56,6 +56,7 @@ pub(super) async fn restore_attachments(
     let tx = db.transaction().await?;
     ensure!(store::lock_active_subject(&*tx, subject).await?, "subject is unavailable");
     crate::timetable::goal_followups::lock_domain(&tx, subject, domain).await?;
+    crate::sharing::lock_unrestricted(&tx, subject, client, domain).await?;
     store::lock_domain_consent(&tx, subject, client, domain, "records.write", Some(&grant.grant_id)).await?;
     store::lock_domain_consent(&tx, subject, client, domain, "records.read", None).await?;
     ensure!(store::lock_record_source_access(&tx, subject, domain, record).await?, "record is unavailable");
@@ -212,6 +213,9 @@ pub(super) async fn read_document(
         let mut db = access.pool.get().await?;
         let tx = db.build_transaction().read_only(true)
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).start().await?;
+        if crate::sharing::restriction(&*tx, subject, &access.principal.client_id, domain).await?.is_some() {
+            return Ok(None);
+        }
         let row = tx.query_opt(
             "SELECT snapshot->'payload',snapshot->>'occurred_at',changed_at
                FROM watch_tower.visible_record_revision($1,$2,$3,$4,$5)",

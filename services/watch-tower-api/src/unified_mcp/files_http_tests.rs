@@ -594,6 +594,46 @@ async fn original_files_follow_record_revisions_permissions_and_erasure() -> Res
         "confirmation":format!("ERASE {subject}/{domain}/{model_record_id}")
     }))?).await?;
     assert_eq!(erased_model["pending_files"], 1, "{erased_model}");
+
+    let mut policy_db = pool.get().await?;
+    let policy = policy_db.transaction().await?;
+    let policy_pid: i32 = policy.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+    policy.query_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+            jsonb_build_array('data-sharing-policy',$1::text,$2::text,$3::text)::text,0))",
+        &[&subject, &domain, &client],
+    ).await?;
+    policy.execute(
+        "INSERT INTO watch_tower.data_sharing_policy(subject_id,domain_id,client_id,policy)
+         VALUES ($1,$2,$3,'{}')",
+        &[&subject, &domain, &client],
+    ).await?;
+    let request = http.post(&reserve_url).bearer_auth(&token).json(&json!({
+        "record_type":kind,"request_key":"during-policy-change","filename":"inspection.pdf",
+        "media_type":"application/pdf","byte_count":pdf.len(),
+        "sha256":hex(digest::digest(&digest::SHA256,&pdf).as_ref())
+    }));
+    let reservation = tokio::spawn(request.send());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = db.query_one(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity a WHERE a.datname=current_database()
+                    AND $1=ANY(pg_blocking_pids(a.pid)))",
+                &[&policy_pid],
+            ).await?.get(0);
+            if waiting {
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await??;
+    policy.commit().await?;
+    assert_eq!(reservation.await??.status(), StatusCode::FORBIDDEN);
+    assert_eq!(http.get(format!("{base}{first_link}")).bearer_auth(&read_token).send().await?.status(),
+        StatusCode::NOT_FOUND);
+    db.execute("DELETE FROM watch_tower.data_sharing_policy WHERE (subject_id,domain_id,client_id)=($1,$2,$3)",
+        &[&subject,&domain,&client]).await?;
+
     db.execute(
         "UPDATE watch_tower.consent_grant SET revoked_at=now() WHERE grant_id='files-read'",
         &[],
