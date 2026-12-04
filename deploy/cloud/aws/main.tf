@@ -145,7 +145,7 @@ resource "aws_secretsmanager_secret" "settings" {
 }
 
 resource "aws_kms_key" "backup" {
-  description         = "Super Tower ${var.customer} backups"
+  description         = "Super Planet ${var.customer} backups"
   enable_key_rotation = true
 }
 

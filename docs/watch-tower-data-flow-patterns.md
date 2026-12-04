@@ -1,8 +1,8 @@
-# Watch Tower 데이터 흐름
+# Super Planet 데이터 흐름
 
 ## 수집 순서와 최신성
 
-- 관리형 레코드 쓰기는 원천이 보장하는 증가 순서를 `source_order: {"upstream_id":"row-42","position":123}`로 전달할 수 있다. Watch Tower는 사용자·도메인·소스·원천 키별 최신 순서를 원자적으로 저장한다. 이전 순서는 `ignored_stale`, 같은 순서와 같은 변경은 `replayed_position`을 반환한다. 같은 순서에 다른 내용을 보내면 충돌한다. 아직 매핑되지 않은 레코드의 원천 삭제는 `delete_record`에 레코드 ID 없이 순서 정보로 전달할 수 있다. 해당 원천 키에 순서를 사용하기 시작하면 이후 수집기 쓰기에도 순서 정보가 필요하다. 원천 순서를 보장할 수 없는 경우 기존 경로를 사용한다.
+- 관리형 레코드 쓰기는 원천이 보장하는 증가 순서를 `source_order: {"upstream_id":"row-42","position":123}`로 전달할 수 있다. Super Planet는 사용자·도메인·소스·원천 키별 최신 순서를 원자적으로 저장한다. 이전 순서는 `ignored_stale`, 같은 순서와 같은 변경은 `replayed_position`을 반환한다. 같은 순서에 다른 내용을 보내면 충돌한다. 아직 매핑되지 않은 레코드의 원천 삭제는 `delete_record`에 레코드 ID 없이 순서 정보로 전달할 수 있다. 해당 원천 키에 순서를 사용하기 시작하면 이후 수집기 쓰기에도 순서 정보가 필요하다. 원천 순서를 보장할 수 없는 경우 기존 경로를 사용한다.
 - `set_source_freshness`는 운영자 권한으로 사용자·도메인·소스·저장 종류·자료 유형별 `max_age_seconds`를 지정한다. `null`은 기준을 비활성화한다. `get_data_source_overview`에서 설정된 유형의 최신성을 평가한다. `covered_without_recent_observation`은 최근 구간에 수집 완료 증거가 있을 때, `awaiting_storage`는 이벤트 브로커 확인 뒤 저장이 대기 중일 때 반환한다. 저장된 데이터와 구간 증거가 없으면 설정 직후 `warming_up`을 거쳐 `source_delayed`로 바뀐다.
 - 백필 동시성은 기존 소스별 한도를 사용하면서 JetStream 수신 지연과 DB 저장 시간을 반영한다. 같은 API 프로세스에서 수신 대기 5초 이상, DB 저장 250ms 이상 또는 재시도 가능한 저장 오류가 누적되면 백필 상한이 2개에서 1개가 된다. 빠른 저장이 이어지면 2개로 회복한다. `/readyz`에서 `backfill_concurrency`를 확인할 수 있다.
 

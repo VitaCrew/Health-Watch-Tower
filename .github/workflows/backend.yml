@@ -1,4 +1,4 @@
-name: Watch Tower backend
+name: Super Planet backend
 
 on:
   pull_request:

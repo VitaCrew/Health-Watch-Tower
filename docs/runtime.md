@@ -1,12 +1,12 @@
-# Watch Tower runtime
+# Super Planet runtime
 
 The gateway exposes `/mcp` and runs shared ingestion, rule evaluation, and retention. Standalone and OpenHuman Compose deployments use the same `health-watch-tower:local` image tag and maintain separate PostgreSQL databases.
 
 The standalone Compose database uses the PostgreSQL 17 TimescaleDB image. Registered events are stored in a time-partitioned hypertable. A file-backed JetStream stream buffers MCP and device HTTP events. The PostgreSQL writer acknowledges each message after its database transaction commits. The seven-day and 10-GiB stream limits are single-node deployment defaults. [Event ingestion and source credentials](generic-event-ingestion.md)
 
-Watch Tower owns identity bindings, consent, access checks, records and series, plan and habit progress, CEL evaluation, and the follow-up queue. The AI agent or Workflow worker owns scheduling external checks and executing delivered workflows. Provider adapters retain source validation, provenance, and provider permissions. Data types and domain rules are registered through the shared tools.
+Super Planet owns identity bindings, consent, access checks, records and series, plan and habit progress, CEL evaluation, and the follow-up queue. The AI agent or Workflow worker owns scheduling external checks and executing delivered workflows. Provider adapters retain source validation, provenance, and provider permissions. Data types and domain rules are registered through the shared tools.
 
-The gateway installs schema version 200 in a transaction protected by an advisory lock. The follow-on change ledger records the SQL SHA-256 and verification time for tracked migrations. Startup verifies named relations, triggers, indexes and constraints. A checksum mismatch or missing required object stops initialization with the change ID and diagnostic. Use a fresh PostgreSQL database or one initialized with the current schema. Records, revisions, plans, and plan responses use shared Watch Tower tables. Source collectors keep their own credentials and job state. AI agents can normalize external resources such as FHIR into registered records through MCP.
+The gateway installs schema version 200 in a transaction protected by an advisory lock. The follow-on change ledger records the SQL SHA-256 and verification time for tracked migrations. Startup verifies named relations, triggers, indexes and constraints. A checksum mismatch or missing required object stops initialization with the change ID and diagnostic. Use a fresh PostgreSQL database or one initialized with the current schema. Records, revisions, plans, and plan responses use shared Super Planet tables. Source collectors keep their own credentials and job state. AI agents can normalize external resources such as FHIR into registered records through MCP.
 
 The production installer starts with an empty subject registry and empty record, event, series, follow-up role, and state machine registries. Integration tests load their fixtures explicitly.
 
@@ -28,7 +28,7 @@ For a plan that accepts one confirmation, a matching retry inside the response w
 
 Deleting a record clears the current payload and creates a deletion revision with an empty payload. Previous revisions remain subject to the same retention and erasure policy. External collectors own the lifecycle of their upstream data.
 
-Watch Tower retains record revisions, rule decisions, and replay metadata in its shared ledgers. Read a registered machine with `get_state_machine_state` by supplying its domain and machine ID. State visibility follows the current source permissions.
+Super Planet retains record revisions, rule decisions, and replay metadata in its shared ledgers. Read a registered machine with `get_state_machine_state` by supplying its domain and machine ID. State visibility follows the current source permissions.
 
 The `stage-rule`, `publish-rule`, `simulate-rule`, and `replay-rule-decision` operator commands require `domain_id`, `rule_id`, and `version`. A release applies to its registered record types in that domain. Set `result_consumer` when staging and publishing if a registered projection should receive decisions. Simulation and replay leave the follow-up queue unchanged.
 
@@ -54,7 +54,7 @@ curl --fail http://127.0.0.1:17842/healthz
 docker compose down
 ```
 
-The Compose gateway publishes the existing loopback port, configurable with `WATCH_TOWER_HOST_PORT`. It forwards MCP and HTTP requests directly to the Watch Tower API. Keep any existing HTTPS reverse proxy pointed at the same Compose port. Personal-record operations require a resolved identity link, consent, and OpenFGA authorization. Clients authenticate with OIDC. Link each identity using its issuer, OIDC client ID, and subject claim. The private control bearer can dispatch queued follow-ups.
+The Compose gateway publishes the existing loopback port, configurable with `WATCH_TOWER_HOST_PORT`. It forwards MCP and HTTP requests directly to the Super Planet API. Keep any existing HTTPS reverse proxy pointed at the same Compose port. Personal-record operations require a resolved identity link, consent, and OpenFGA authorization. Clients authenticate with OIDC. Link each identity using its issuer, OIDC client ID, and subject claim. The private control bearer can dispatch queued follow-ups.
 
 Source agents and collectors manage provider credentials and send normalized data. The gateway exposes shared MCP record, event, and series tools and authenticated HTTP event and series intake.
 
@@ -76,6 +76,6 @@ database. Set `WATCH_TOWER_NATS_URL` to the disposable broker.
 cargo test --locked --manifest-path services/watch-tower-api/Cargo.toml -- --include-ignored
 ```
 
-Vita connects over HTTP/MCP without a Watch Tower database connection. For integration configuration, see [vita-monorepo](https://github.com/VitaCrew/vita-monorepo).
+Vita connects over HTTP/MCP without a Super Planet database connection. For integration configuration, see [vita-monorepo](https://github.com/VitaCrew/vita-monorepo).
 
 The runtime snapshot originates from [Avatar Agent at the migration baseline](https://github.com/munsunouk/avatar-agent/tree/7a7ff53554766cdbf4e8ef7202f049b76cc744b6/openhuman-runtime/services). The runtime's source distribution includes its inherited GPLv3 license file.

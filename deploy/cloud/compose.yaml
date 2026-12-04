@@ -65,7 +65,7 @@ services:
       - ../../services/watch-tower-api/openfga/model.fga:/cloud/model.fga:ro
 
   watch-tower-migrate:
-    image: ${WT_CLOUD_IMAGE:?Set a Watch Tower image}
+    image: ${WT_CLOUD_IMAGE:?Set a Super Planet image}
     command: ["migrate-database"]
     environment:
       WATCH_TOWER_DATABASE_URL_FILE: /run/secrets/migrator-url
@@ -76,7 +76,7 @@ services:
         condition: service_healthy
 
   watch-tower-api:
-    image: ${WT_CLOUD_IMAGE:?Set a Watch Tower image}
+    image: ${WT_CLOUD_IMAGE:?Set a Super Planet image}
     restart: unless-stopped
     stop_grace_period: 45s
     depends_on:

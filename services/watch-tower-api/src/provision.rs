@@ -641,7 +641,7 @@ async fn erase_subject_transaction(
     let Some(subject) = subject else {
         let erased: bool = tx.query_one("SELECT EXISTS(SELECT FROM watch_tower.erased_subject WHERE subject_hash=$1)",
             &[&subject_hash]).await?.get(0);
-        ensure!(erased, "subject does not exist in the Watch Tower identity store");
+        ensure!(erased, "subject does not exist in the Super Planet identity store");
         let mut result = json!({"erased":true,"already_absent":true,"subject_hash":subject_hash});
         crate::record_files::report_pending(&mut result, crate::record_files::pending(&tx, Some(&subject_hash), None).await?);
         tx.commit().await?;
@@ -1039,11 +1039,11 @@ async fn change_role(
     let domain = request.domain.as_str();
     ensure!(
         !domain.is_empty() && domain.len() <= 64 && domain.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte,b'_'|b'-')),
-        "invalid Watch Tower domain"
+        "invalid Super Planet domain"
     );
     ensure!(
         valid_token(&request.actor_identity, 255),
-        "invalid Watch Tower role change"
+        "invalid Super Planet role change"
     );
     let api_url = reqwest::Url::parse(&env::var("OPENFGA_API_URL").context("set OPENFGA_API_URL")?)
         .context("OPENFGA_API_URL must be an absolute URL")?;
@@ -1077,7 +1077,7 @@ async fn change_role(
             "follow-up role is not registered for this domain"
         );
     } else {
-        ensure!(matches!(request.role.as_str(), "reader" | "writer"), "invalid Watch Tower access role");
+        ensure!(matches!(request.role.as_str(), "reader" | "writer"), "invalid Super Planet access role");
     }
     let row = tx
         .query_opt(
@@ -1090,7 +1090,7 @@ async fn change_role(
             ],
         )
         .await?
-        .context("role subject has no active Watch Tower identity link")?;
+        .context("role subject has no active Super Planet identity link")?;
     let subject_id: String = row.get(0);
     let audit_id: i64 = tx
         .query_one(
@@ -1313,7 +1313,7 @@ async fn provision(database_url: &str, request: ProvisionRequest) -> Result<serd
         &[&request.subject_id, &request.timezone],
     )
     .await
-    .context("provisioning Watch Tower subject")?;
+    .context("provisioning Super Planet subject")?;
     let lifecycle_state: String = tx
         .query_one(
             "SELECT lifecycle_state FROM watch_tower.subject WHERE id=$1 FOR UPDATE",
@@ -1345,7 +1345,7 @@ async fn provision(database_url: &str, request: ProvisionRequest) -> Result<serd
         ],
     )
     .await
-    .context("linking external identity to Watch Tower subject")?;
+    .context("linking external identity to Super Planet subject")?;
     tx.execute(
         "INSERT INTO watch_tower.external_subject_binding
             (subject_id,binding_type,authority,external_id,confirmed_by,confirmed_at)
@@ -1356,7 +1356,7 @@ async fn provision(database_url: &str, request: ProvisionRequest) -> Result<serd
          ON CONFLICT (subject_id,binding_type,authority) DO UPDATE
          SET external_id=EXCLUDED.external_id,confirmed_at=EXCLUDED.confirmed_at,revoked_at=NULL",
         &[&request.issuer,&request.client_id,&request.external_subject,&external_bindings],
-    ).await.context("linking external accounts to Watch Tower identity")?;
+    ).await.context("linking external accounts to Super Planet identity")?;
 
     for scope in &request.consent_scopes {
         let grant_id = format!("provision:{}:{scope}", request.operation_id);

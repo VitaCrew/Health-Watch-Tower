@@ -1,6 +1,6 @@
 # Privacy erasure and backup restore
 
-Health Watch Tower can erase a subject from its live PostgreSQL database and
+Super Planet can erase a subject from its live PostgreSQL database and
 remove its OpenFGA relationships. The result lists removed registered source connections in `source_connections_removed`. A pre-erasure database backup can still
 contain the old records. The erasure manifest carries only SHA-256 subject and
 record hashes; these are still pseudonymous personal data and must be protected.
@@ -8,7 +8,7 @@ record hashes; these are still pseudonymous personal data and must be protected.
 The `erase-record` command requires the subject, domain, and record identifiers.
 It marks the record pending, requests cancellation of linked AI Agent Workflows,
 and supersedes queued rule evaluations in one transaction. While cleanup is
-pending, Watch Tower blocks ordinary MCP reads and writes for that subject in
+pending, Super Planet blocks ordinary MCP reads and writes for that subject in
 the affected domain. Workflow delivery alerts and cancellation acknowledgements
 remain available. If the command returns `erased:false`, check
 `get_followup_delivery_alerts`, stop the affected Workflow, complete its data
@@ -17,10 +17,10 @@ the temporary hold. The result lists registered projections that changed in
 `updated_consumers`.
 
 Registered integration handlers capture source references before deletion. When
-a handler is linked to a state machine, Watch Tower redacts and replays that
+a handler is linked to a state machine, Super Planet redacts and replays that
 machine before cleaning up the captured references in the same transaction.
 
-Watch Tower stores a record hash tombstone when erasure is requested, including
+Super Planet stores a record hash tombstone when erasure is requested, including
 while Workflow cancellation is pending. Each record fingerprint includes its
 domain, so the manifest affects the intended record even when another domain
 uses the same ID.
@@ -28,7 +28,7 @@ uses the same ID.
 ## Capture the manifest
 
 After subject or personal-record erasure requests, securely export the
-tombstone list and store it outside the Watch Tower database backups. Use an access-controlled,
+tombstone list and store it outside the Super Planet database backups. Use an access-controlled,
 encrypted location and retain it only as long as needed to prevent deleted
 subjects from being restored:
 
@@ -45,7 +45,7 @@ pending Workflow ACK is not lost from the restore record.
 Keep the restored API inaccessible to users and AI Agents until all steps are
 complete:
 
-1. Restore a PostgreSQL backup with the current Watch Tower schema and connect the local services needed to reach OpenFGA. Keep MCP ingress unavailable.
+1. Restore a PostgreSQL backup with the current Super Planet schema and connect the local services needed to reach OpenFGA. Keep MCP ingress unavailable.
 2. Provide the saved manifest to `reapply-erasure-manifest`:
 
    ```powershell
@@ -55,7 +55,7 @@ complete:
    ```
 
 3. For each result with `awaiting_workflow_cancellation`, stop or compensate
-   the listed AI Agent Workflows, acknowledge them through the Watch Tower MCP
+   the listed AI Agent Workflows, acknowledge them through the Super Planet MCP
    tool, and reapply the manifest until each result reports `erased:true`.
 4. Export the resulting manifest again and replace the protected copy before
    enabling MCP ingress.

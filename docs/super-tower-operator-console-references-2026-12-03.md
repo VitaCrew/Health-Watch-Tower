@@ -1,6 +1,6 @@
-# Super Tower 운영 관리 화면 레퍼런스
+# Super Planet 운영 관리 화면 레퍼런스
 
-2026-12-03 · 공식 문서와 문서에 실린 화면, Super Tower의 현재 작업 트리 기준
+2026-12-03 · 공식 문서와 문서에 실린 화면, Super Planet의 현재 작업 트리 기준
 
 ## 추천 조합
 
@@ -10,7 +10,7 @@
 
 ## 제품별로 참조할 화면
 
-| 운영 작업 | 공식 화면에서 확인한 기능 | Super Tower에 가져올 요소 | 공식 자료 |
+| 운영 작업 | 공식 화면에서 확인한 기능 | Super Planet에 가져올 요소 | 공식 자료 |
 | --- | --- | --- | --- |
 | 대응할 문제 고르기 | **Home Assistant → Settings → System → Repairs**. 대응이 필요한 항목을 표시하고 항목별로 조치 방법을 안내한다. | 첫 화면에 저장 지연·종료 실패·취소 확인 대기 등을 띄운다. 제목은 관측된 증상, 본문은 영향 범위와 마지막으로 확인된 시각, 버튼은 해당 상세 링크로 구성한다. | [Repairs](https://www.home-assistant.io/integrations/repairs/) |
 | 외부 소스 상태 확인 | **Airbyte → Connection status → Connection timeline**. 연결별 최신 결과와 과거 이력을 확인하고, 개별 실행으로 들어가 처리 건수·시도 이력을 본다. | 소스 행에서 상태·최근 접수·최근 저장·최근 오류를 보이고, 상세에서 자료 유형과 추적 이력을 확인한다. 외부 푸시 소스의 예정 전송 시각은 근거가 있을 때 표시한다. | [Connection status](https://docs.airbyte.com/platform/cloud/managing-airbyte-cloud/review-connection-status) · [Connection timeline](https://docs.airbyte.com/platform/cloud/managing-airbyte-cloud/review-connection-timeline) |
@@ -50,4 +50,4 @@
 
 상태 이름은 색과 함께 텍스트로 표시한다. 각 상세에는 상태의 근거, 마지막 확인 시각, 다음 행동을 먼저 보여준다. 역할과 데이터 범위는 서버에서 검사한다. 자료 유형에 따라 접수·저장·커버리지 증거의 형식이 다르므로 같은 상태 전이를 모든 소스에 강제할 필요는 없다.
 
-경쟁 제품의 기능 근거는 공식 문서와 공개 화면이다. Super Tower의 기능 근거는 현재 작업 트리의 코드와 문서다. 적용 순서와 화면 구성은 이 자료를 기반으로 한 제안이다. 계정으로 로그인해 동작을 실측하거나 사용자 테스트를 진행한 범위는 없다.
+경쟁 제품의 기능 근거는 공식 문서와 공개 화면이다. Super Planet의 기능 근거는 현재 작업 트리의 코드와 문서다. 적용 순서와 화면 구성은 이 자료를 기반으로 한 제안이다. 계정으로 로그인해 동작을 실측하거나 사용자 테스트를 진행한 범위는 없다.

@@ -10,7 +10,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use watch_tower_core::policy::{AuditEvent, ConsentGrant, ExternalIdentity};
 
 pub(crate) fn database_pool(url: &str) -> Result<Pool> {
-    let mut config: tokio_postgres::Config = url.parse().context("invalid Watch Tower database URL")?;
+    let mut config: tokio_postgres::Config = url.parse().context("invalid Super Planet database URL")?;
     let manager_config = ManagerConfig {
         recycling_method: RecyclingMethod::Verified,
     };
@@ -48,7 +48,7 @@ pub async fn connect(url: &str) -> Result<Pool> {
     let mut client = pool
         .get()
         .await
-        .context("connecting Watch Tower policy store")?;
+        .context("connecting Super Planet policy store")?;
     if external_migrations {
         watch_tower_core::database::verify_database(&mut client).await?;
     } else {
@@ -370,7 +370,7 @@ pub async fn create_followup_in(
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
         &[&request.idempotency_key, &request.subject_id, &request.adapter_id, &request.record_id,
           &request.record_revision, &request.reason_code, &request.role, &request.urgency, &assignees, &domain],
-        ).await.context("creating generic Watch Tower follow-up")?;
+        ).await.context("creating generic Super Planet follow-up")?;
     }
     let row = tx.query_one(
         "SELECT id, idempotency_key, subject_id, adapter_id, record_id, record_revision, reason_code, role, urgency, assignees, dispatch_state, domain_id \
@@ -380,7 +380,7 @@ pub async fn create_followup_in(
          LIMIT 1",
         &[&request.idempotency_key, &request.subject_id, &request.adapter_id, &request.record_id, &request.record_revision,
           &request.reason_code, &request.role, &request.urgency, &domain],
-    ).await.context("reading idempotent Watch Tower follow-up")?;
+    ).await.context("reading idempotent Super Planet follow-up")?;
     anyhow::ensure!(
         row.get::<_, String>(2) == request.subject_id
             && row.get::<_, String>(3) == request.adapter_id
@@ -897,14 +897,14 @@ pub async fn begin_audit(pool: &Pool, event: &AuditEvent, client_id: &str) -> Re
     let client = pool
         .get()
         .await
-        .context("acquiring Watch Tower audit connection")?;
+        .context("acquiring Super Planet audit connection")?;
     let row = client.query_one(
         "INSERT INTO watch_tower.mcp_audit \
          (client_id, operation, tool_name, actor_id, subject_id, authorization_allowed, consent_version) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
         &[&client_id, &event.operation, &event.resource_id, &event.actor_id,
           &event.subject_id, &event.allowed, &event.consent_version],
-    ).await.context("writing Watch Tower MCP audit start")?;
+    ).await.context("writing Super Planet MCP audit start")?;
     Ok(row.get(0))
 }
 
@@ -912,7 +912,7 @@ pub async fn finish_audit(pool: &Pool, id: i64, succeeded: bool) -> Result<()> {
     let client = pool
         .get()
         .await
-        .context("acquiring Watch Tower audit connection")?;
+        .context("acquiring Super Planet audit connection")?;
     let outcome = if succeeded { "succeeded" } else { "failed" };
     client
         .execute(
@@ -920,7 +920,7 @@ pub async fn finish_audit(pool: &Pool, id: i64, succeeded: bool) -> Result<()> {
             &[&id, &outcome],
         )
         .await
-        .context("writing Watch Tower MCP audit outcome")?;
+        .context("writing Super Planet MCP audit outcome")?;
     Ok(())
 }
 

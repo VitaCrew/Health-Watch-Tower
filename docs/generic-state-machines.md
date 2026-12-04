@@ -1,6 +1,6 @@
 # CEL state machines
 
-An authorized AI agent can define a data type and a state machine through Watch Tower MCP. The same registered event type accepts MCP writes and device events delivered to the HTTP ingestion endpoint.
+An authorized AI agent can define a data type and a state machine through Super Planet MCP. The same registered event type accepts MCP writes and device events delivered to the HTTP ingestion endpoint.
 
 ## Register the event form
 
@@ -26,7 +26,7 @@ Call `register_event_type` with a domain, kind, unit, retention period, and a se
 }
 ```
 
-Set `entity_key_field` to a required string property in every input schema to create a separate machine instance per entity. With the field omitted, Watch Tower maintains one instance for the subject in that domain.
+Set `entity_key_field` to a required string property in every input schema to create a separate machine instance per entity. With the field omitted, Super Planet maintains one instance for the subject in that domain.
 
 ## Register transitions
 
@@ -113,6 +113,6 @@ Rule evaluation, state application, and result delivery retry transient failures
 
 Rule evaluation, replay, and result delivery require the current record to be visible and both the current and input revision timestamps to be within retention. State application uses the same retention check and still processes eligible deletion revisions.
 
-Machine definitions are scoped by subject and domain. Registration requires active read and write consent. The follow-up queue rechecks the consent, rule version, and source revision before delivery. Watch Tower creates the request and the connected Workflow worker executes it. Use `evaluate_data_habit` from a client or scheduler for closed-period evaluations.
+Machine definitions are scoped by subject and domain. Registration requires active read and write consent. The follow-up queue rechecks the consent, rule version, and source revision before delivery. Super Planet creates the request and the connected Workflow worker executes it. Use `evaluate_data_habit` from a client or scheduler for closed-period evaluations.
 
 External collectors submit normalized events or records. Register a machine for the corresponding kinds and use `get_state_machine_state` to read its current state. The server applies the registered transitions, and collectors manage upstream permissions and credentials.

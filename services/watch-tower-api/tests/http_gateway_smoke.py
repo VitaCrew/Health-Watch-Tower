@@ -253,7 +253,7 @@ def main():
     parser.add_argument("--api-bin", type=Path, default=API_DIR / "target" / "debug" / f"watch-tower-api{suffix}")
     args = parser.parse_args()
     binary = args.api_bin.resolve()
-    check(binary.is_file(), "build the Watch Tower API before running the ingestion smoke test")
+    check(binary.is_file(), "build the Super Planet API before running the ingestion smoke test")
     with TemporaryDirectory(prefix="wt-gateway-smoke-") as directory, ExitStack() as stack:
         smoke(Fixture(stack, Path(directory), binary))
 

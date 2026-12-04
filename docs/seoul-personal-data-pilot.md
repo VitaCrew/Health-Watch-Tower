@@ -31,7 +31,7 @@
 | [식약처 식품영양](https://www.foodsafetykorea.go.kr/api/newDatasetDetail.do?svc_nm=&svc_no=I2791)·[K-FIND](https://various.foodsafetykorea.go.kr/nutrient/industry/openApi/info.do) | 음식·가공식품 영양 기준값 | 음식명 또는 바코드와 섭취량을 입력해 보강. 100g·1회분 기준, 제품 일치 여부와 제공 단위 보존 |
 | [식약처 의약품 허가정보](https://www.data.go.kr/data/15095677/openapi.do) | 제품명·성분 등 허가정보 | 내 처방 데이터에 원문 제품 정보 연결 |
 | [온통청년 API](https://www.youthcenter.go.kr/cmnFooter/openapiIntro/oaiDoc)·[공공서비스 혜택 API](https://www.data.go.kr/data/15113968/openapi.do)·[서울 청년몽땅정보통](https://youth.seoul.go.kr/) | 청년 주거·일자리·교육·복지 등 공고, 연령·지역·신청 일정 | 32세와 서울로 후보를 찾고, 자치구·소득·취업 상태·모집 마감은 공고별 판정 |
-| [손목닥터9988](https://onhealth.seoul.go.kr/plus/web/announcement/app-info)·[서울 청년 마음건강](https://youth.seoul.go.kr/youthConts.do?key=2310100076)·[119 안심콜](https://www.nfa.go.kr/nfa/safetyinfo/emergencyservice/urelaxcallservice) | 건강관리·지원사업·긴급 등록 서비스 | 해당 서비스의 참여·신청 경로. Watch Tower에서 본인 기록을 읽는 공개 API는 확인되지 않음 |
+| [손목닥터9988](https://onhealth.seoul.go.kr/plus/web/announcement/app-info)·[서울 청년 마음건강](https://youth.seoul.go.kr/youthConts.do?key=2310100076)·[119 안심콜](https://www.nfa.go.kr/nfa/safetyinfo/emergencyservice/urelaxcallservice) | 건강관리·지원사업·긴급 등록 서비스 | 해당 서비스의 참여·신청 경로. Super Planet에서 본인 기록을 읽는 공개 API는 확인되지 않음 |
 
 ## 휴대폰과 건강·운동 앱
 
@@ -65,10 +65,10 @@
 | Android 디지털 웰빙·iOS 스크린 타임 | 앱별 사용 시간, 사용 시간대 | Android는 사용자 사용정보 접근을 받은 `UsageStatsManager` 후보. iOS는 FamilyControls entitlement와 데이터 사용·공유 제약을 별도 검토. [Android](https://developer.android.com/reference/android/app/usage/UsageStatsManager) · [Apple](https://developer.apple.com/documentation/familycontrols/requesting-the-family-controls-entitlement) |
 | Notion·Microsoft 365·GitHub·Slack | 공유한 페이지, 일정·할 일, 작업 이력·메시지 일부 | 실제 사용하는 서비스에서 선택 페이지·캘린더·리포지토리부터 연결. 업무 계정은 워크스페이스 승인과 데이터 범위 확인. [Notion](https://developers.notion.com/) · [Microsoft Graph](https://learn.microsoft.com/en-us/graph/overview) · [GitHub](https://docs.github.com/en/rest) · [Slack](https://api.slack.com/) |
 
-## 현재 Watch Tower에서 실행할 때
+## 현재 Super Planet에서 실행할 때
 
 - 현재 작업 트리의 [공통 수집 계약](generic-event-ingestion.md)은 source token과 subject·domain·허용 타입을 연결한다. 시간의 흐름에 따라 쌓이는 샘플은 `/ingest/v1/series`, 발생 사건은 `/ingest/v1/events`, 수정할 수 있는 검사·일정·식사 기록은 `write_data_record` 또는 관리형 연결의 records write 경로를 사용한다.
-- [인접 OpenHuman 기기 연동 문서](../../../openhuman-mvp/docs/avatar-device-integrations.md)는 모바일 Health Connect·HealthKit·Samsung SDK와 HSM 공급자 연동, Apple 건강 파일 가져오기를 기술한다. 이 문서의 기본 저장·조회 경로는 HSM PostgreSQL·MCP다. 현재 Super Tower의 범용 API까지 연결되었는지 여부는 실제 collector와 본인 subject로 확인해야 한다.
+- [인접 OpenHuman 기기 연동 문서](../../../openhuman-mvp/docs/avatar-device-integrations.md)는 모바일 Health Connect·HealthKit·Samsung SDK와 HSM 공급자 연동, Apple 건강 파일 가져오기를 기술한다. 이 문서의 기본 저장·조회 경로는 HSM PostgreSQL·MCP다. 현재 Super Planet의 범용 API까지 연결되었는지 여부는 실제 collector와 본인 subject로 확인해야 한다.
 - 1인 실증에서 연결은 **건강 샘플**, **일정**, **선택 의료기록**, **공개 환경 데이터** 단위로 부여한다. 데이터마다 제공자·기기·원본 ID·측정 또는 발생 시각·수신 시각·원래 단위·동기화 범위를 남긴다. 일 기준은 Asia/Seoul을 사용한다. 수치가 비어 있으면 미기록으로 남기고, 기기·앱 양쪽에서 들어온 동일 활동은 두 번 집계하지 않는다.
 - 일정은 시간과 분류부터, 환경은 사용자가 선택한 자치구나 활동 장소부터, 의료기록은 선택한 검사 결과부터 시작한다. 의료 PDF, 원본 위치, 메시지·금융 원문이 필요할 때는 해당 목적과 동의 범위를 먼저 확인한다. 본인 실증용 자격 증명은 로컬 환경이나 비밀 저장소에 넣는다.
 
@@ -76,7 +76,7 @@
 
 | 순서 | 가져올 것 | 완료 기준 |
 |---|---|---|
-| 1 | 현재 쓰는 휴대폰·웨어러블에서 최근 7일 걸음·수면·운동 | 본인 앱에 존재하는 각 유형을 Watch Tower 본인 계정에서 조회하고 날짜·값·출처를 대조 |
+| 1 | 현재 쓰는 휴대폰·웨어러블에서 최근 7일 걸음·수면·운동 | 본인 앱에 존재하는 각 유형을 Super Planet 본인 계정에서 조회하고 날짜·값·출처를 대조 |
 | 2 | 일정 한 개와 기상청·에어코리아 | 같은 날짜에 예정 일정과 발생 활동, 당시 관측과 미래 예보를 구분해 보여줌 |
 | 3 | 나의건강기록에서 선택한 최근 검진 항목, 필요하면 체중 또는 복약 한 항목 | 날짜·단위·원본 항목을 대조. 실제 복용 여부는 별도 이벤트로 기록 |
 | 4 | 이미 사용하는 운동 앱·식사 앱·카드/주문 소스 중 하나 | 대표 기록을 가져오고 모바일·클라우드 중복과 기록 수정 반영을 확인 |

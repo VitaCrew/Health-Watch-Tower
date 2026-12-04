@@ -102,7 +102,7 @@ async fn main() -> Result<()> {
     {
         return provision::run_from_stdin(command).await;
     }
-    ensure!(command.is_none(), "unknown Watch Tower operator command");
+    ensure!(command.is_none(), "unknown Super Planet operator command");
     let database_url = settings::secret("WATCH_TOWER_DATABASE_URL")?;
     let read_token = token("WATCH_TOWER_SERVICE_READ_TOKEN")?;
     let control_token = token("WATCH_TOWER_SERVICE_CONTROL_TOKEN")?;
@@ -251,7 +251,7 @@ async fn main() -> Result<()> {
     };
     let app = api_router(policy_pool, authenticator.clone(), control_token, generic_ingest_enabled).merge(files);
     eprintln!(
-        "Health Watch Tower MCP listening on http://{}/mcp",
+        "Super Planet MCP listening on http://{}/mcp",
         listener.local_addr()?
     );
     let shutdown = async {
@@ -277,7 +277,7 @@ async fn main() -> Result<()> {
         let mut private_stopped = stopped.clone();
         let mut public_stopped = stopped;
         let public = public_ingress::restrict(app.clone(), authenticator);
-        eprintln!("Watch Tower public API listening on {}", public_listener.local_addr()?);
+        eprintln!("Super Planet public API listening on {}", public_listener.local_addr()?);
         let result = tokio::try_join!(
             async {
                 axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())

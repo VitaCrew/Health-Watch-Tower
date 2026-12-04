@@ -46,4 +46,4 @@ Call `write_data_plan` with `domain_id: "study"`, `record_type: "study.focus_ses
 
 ## Request a goal follow-up
 
-To receive a follow-up when a goal is missed, register a review role in the study domain and include its name in `followup_role` when creating the habit. After the period closes, call `evaluate_data_habit` with the study domain, habit ID, and local period start date. Watch Tower evaluates the shared CEL-filtered progress and queues one revision-aware follow-up when the target is missed and a role is configured. If corrected records meet the goal later, the pending follow-up is cancelled.
+To receive a follow-up when a goal is missed, register a review role in the study domain and include its name in `followup_role` when creating the habit. After the period closes, call `evaluate_data_habit` with the study domain, habit ID, and local period start date. Super Planet evaluates the shared CEL-filtered progress and queues one revision-aware follow-up when the target is missed and a role is configured. If corrected records meet the goal later, the pending follow-up is cancelled.

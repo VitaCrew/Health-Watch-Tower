@@ -1,4 +1,4 @@
-# Super Tower 제품 평가
+# Super Planet 제품 평가
 
 2026-12-03 · 외부 팀이 자체 호스팅 AI 데이터 백엔드로 도입할 수 있는지를 평가
 
@@ -27,9 +27,9 @@
 
 ## 시장과 경쟁
 
-- **Directus**의 즉시 가치는 기존 SQL과 관리 UI/API다. Super Tower가 앞서는 사례는 실적 정정이 목표와 후속 요청에 함께 작용할 때다. 기존 24개 조건의 Super Tower 핵심 시나리오 80.0점과 SQL 백엔드 51.7점은 서로 다른 가중치의 점수다. 유료·Grant Directus의 60.0점과 78.3점에는 문서 가산이 들어갔다. [Directus 공식 문서](https://directus.com/docs/) · [동일 조건 재계산](super-tower-directus-licensed-scorecard-2026-12-03.md)
-- **n8n과 Home Assistant**는 소스와 실행 환경으로 함께 사용할 수 있다. 단순 알림이나 이미 연동된 기기 한두 개를 보는 팀이 Super Tower를 도입할 이유는 약하다. [n8n 실행 화면](https://docs.n8n.io/workflows/executions/all-executions/) · [Home Assistant 연결 목록](https://www.home-assistant.io/integrations/)
-- **Supermemory**는 문서와 대화에서 기억을 찾는 요구의 대안이다. Super Tower는 출처 있는 기록, 목표 판정, 정정으로 달라진 결과를 보여줄 때 구분된다. [Supermemory 제품](https://supermemory.ai/product/)
+- **Directus**의 즉시 가치는 기존 SQL과 관리 UI/API다. Super Planet가 앞서는 사례는 실적 정정이 목표와 후속 요청에 함께 작용할 때다. 기존 24개 조건의 Super Planet 핵심 시나리오 80.0점과 SQL 백엔드 51.7점은 서로 다른 가중치의 점수다. 유료·Grant Directus의 60.0점과 78.3점에는 문서 가산이 들어갔다. [Directus 공식 문서](https://directus.com/docs/) · [동일 조건 재계산](super-tower-directus-licensed-scorecard-2026-12-03.md)
+- **n8n과 Home Assistant**는 소스와 실행 환경으로 함께 사용할 수 있다. 단순 알림이나 이미 연동된 기기 한두 개를 보는 팀이 Super Planet를 도입할 이유는 약하다. [n8n 실행 화면](https://docs.n8n.io/workflows/executions/all-executions/) · [Home Assistant 연결 목록](https://www.home-assistant.io/integrations/)
+- **Supermemory**는 문서와 대화에서 기억을 찾는 요구의 대안이다. Super Planet는 출처 있는 기록, 목표 판정, 정정으로 달라진 결과를 보여줄 때 구분된다. [Supermemory 제품](https://supermemory.ai/product/)
 
 수요, 반복 사용, 유료 의향은 **판정 보류**다. 공개 스타 0과 포크 0은 유통 신호이며 고객 수를 보여주지 않는다. 내부 활성 사용이나 매출 자료는 제공받지 않았다. 설치 지원이나 관리형 서비스에 대한 지불 의향은 가설로 둔다. [공개 저장소](https://github.com/VitaCrew/Super-Planet)
 

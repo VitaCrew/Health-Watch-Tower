@@ -1,13 +1,13 @@
-# Directus 유료·Grant와 Super Tower 동일 기준 재채점
+# Directus 유료·Grant와 Super Planet 동일 기준 재채점
 
 2026년 12월 3일 · 기존 24개 조건과 두 가중치 적용
 
 ## 결과
 
-| 기준 | Directus 12.7 Core | Directus Team·Enterprise 또는 활성화된 Grant | Super Tower |
+| 기준 | Directus 12.7 Core | Directus Team·Enterprise 또는 활성화된 Grant | Super Planet |
 | --- | ---: | ---: | ---: |
 | 가중치 적용 전 | 15/24 | **16/24** | 17/24 |
-| Super Tower 핵심 시나리오 | 53.3/100 | **60.0/100** | 80.0/100 |
+| Super Planet 핵심 시나리오 | 53.3/100 | **60.0/100** | 80.0/100 |
 | 범용 SQL 백엔드 | 76.7/100 | **78.3/100** | 51.7/100 |
 
 기존 24개 조건에서 **한 공통 저장 모델에서 도메인 범위 필터 적용**만 Directus의 0점에서 문서 근거 1점으로 변경했다. 이 조건은 권한·동의 축의 세 조건 중 하나다. 핵심 관점에서는 `20 × 1/3`점, 범용 관점에서는 `5 × 1/3`점을 더했다. 가중치와 나머지 23개 평가 조건은 [기존 점수표](super-tower-directus-scorecard-2026-12-03.md)를 그대로 사용했다.
@@ -19,11 +19,11 @@
 | **Core 실측** | 하나의 공유 컬렉션에 도메인 행 필터 정책을 생성하는 요청에 HTTP `403 RESOURCE_RESTRICTED`, 범주 `custom_permission_rules_enabled`가 반환됐다. 도메인별 읽기 컬렉션 두 개와 별도 서비스 계정으로 분리 조회·철회는 검증했다. [원시 결과](experiments/directus-n8n/directus-n8n-results.json) |
 | **유료·Grant 공식 문서** | Directus의 기능표는 Custom Access Policies를 Core의 제공 범위 밖으로 표시한다. Directus의 Item Permissions는 같은 컬렉션에서 행에 필터 규칙을 적용한다. Grant 공식 안내도 Custom Access Policies를 명시한다. 이 조건을 문서 근거로 가산했다. [에디션 비교](https://directus.com/pricing) · [행 필터 규칙](https://directus.com/docs/guides/auth/access-control#item-permissions) · [Grant](https://directus.com/oig) |
 | **유료·Grant 실행 범위** | 별도 라이선스를 활성화한 인스턴스의 MCP 교차 조회·철회는 실행하지 않았다. 기존 Core 관찰값 5개 가산 항목과 문서 10개 가산 항목을 기준으로 이어받고, 유료·Grant 전용 문서 근거 1개를 추가했다. |
-| **Super Tower 실측** | 같은 주체의 두 클라이언트를 실제 OpenFGA와 로컬 발급 토큰으로 확인했다. 교차 접근 및 공부 동의 철회는 각각 HTTP `403`, 업무 조회는 유지됐다. 기존 17점 중 15점은 로컬 실행 증거, 2점은 문서·코드 근거다. [원시 결과](experiments/directus-n8n/super-tower-results.json) |
+| **Super Planet 실측** | 같은 주체의 두 클라이언트를 실제 OpenFGA와 로컬 발급 토큰으로 확인했다. 교차 접근 및 공부 동의 철회는 각각 HTTP `403`, 업무 조회는 유지됐다. 기존 17점 중 15점은 로컬 실행 증거, 2점은 문서·코드 근거다. [원시 결과](experiments/directus-n8n/super-tower-results.json) |
 
 ## 동일한 8개 축
 
-| 평가 축 | Core | 유료·Grant | Super Tower |
+| 평가 축 | Core | 유료·Grant | Super Planet |
 | --- | ---: | ---: | ---: |
 | 관리 UI·범용 API | 3/3 | 3/3 | 0/3 |
 | MCP 기반 기능 | 3/3 | 3/3 | 3/3 |

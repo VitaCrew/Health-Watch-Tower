@@ -71,7 +71,7 @@ pub(super) fn templates() -> Value {
     json!({"resourceTemplates":[{
         "uriTemplate":"watchtower://record/{domain}/{record}/{revision}",
         "name":"record-revision","mimeType":"application/json",
-        "description":"Retained Watch Tower record revision. Domain and record path segments are UTF-8 encoded as unpadded base64url."
+        "description":"Retained Super Planet record revision. Domain and record path segments are UTF-8 encoded as unpadded base64url."
     },{
         "uriTemplate":"watchtower://contract/{domain}/{storage}/{type}/{version}",
         "name":"data-contract","mimeType":"application/json",

@@ -6,7 +6,7 @@ Updated 2026-12-01
 
 ## Product
 
-Super Tower is an open-source, self-hosted data tracker for AI agents, apps, and devices. Agents work with records, plans, and goals over MCP. Devices and external collectors can send authorized events and samples over HTTP. Operators register data types and set domain access, consent, and retention.
+Super Planet is an open-source, self-hosted data tracker for AI agents, apps, and devices. Agents work with records, plans, and goals over MCP. Devices and external collectors can send authorized events and samples over HTTP. Operators register data types and set domain access, consent, and retention.
 
 The source is available under GPL-3.0. The first adoption path is Docker Compose on infrastructure the operator controls.
 

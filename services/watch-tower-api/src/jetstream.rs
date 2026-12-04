@@ -202,7 +202,7 @@ pub(crate) async fn start_writer_with_limits(pool: Pool, max_deliver: i64, retry
     let advisory = advisory_consumer().await.context("initializing JetStream delivery advisories")?;
     let (stream, mut active_consumer) = consumer(max_deliver)
         .await
-        .context("initializing Watch Tower JetStream stream")?;
+        .context("initializing Super Planet JetStream stream")?;
     tokio::spawn(process_advisories(pool.clone(), stream, advisory));
     tokio::spawn(async move {
         loop {
@@ -234,7 +234,7 @@ pub(crate) async fn start_writer_with_limits(pool: Pool, max_deliver: i64, retry
                         Ok(false) => None,
                         Ok(true) => Some(AckKind::Term),
                         Err(error) => {
-                            eprintln!("Watch Tower could not check terminal event failure: {error}");
+                            eprintln!("Super Planet could not check terminal event failure: {error}");
                             Some(AckKind::Nak(Some(retry_delay)))
                         }
                     };
@@ -254,7 +254,7 @@ pub(crate) async fn start_writer_with_limits(pool: Pool, max_deliver: i64, retry
                         Err(error) if retryable(&error) => {
                             let sequence = message.info().ok().map(|info| info.stream_sequence);
                             let sqlstate = postgres_error(&error).and_then(|error| error.code());
-                            eprintln!("Watch Tower event write will retry: stream_sequence={sequence:?} sqlstate={sqlstate:?}");
+                            eprintln!("Super Planet event write will retry: stream_sequence={sequence:?} sqlstate={sqlstate:?}");
                             AckKind::Nak(Some(retry_delay))
                         }
                         Err(error) => {
@@ -295,7 +295,7 @@ async fn terminate_delivery(
     match saved {
         Ok(()) => AckKind::Term,
         Err(error) => {
-            eprintln!("Watch Tower could not record terminal event failure: {error}");
+            eprintln!("Super Planet could not record terminal event failure: {error}");
             AckKind::Nak(Some(retry_delay))
         }
     }
@@ -373,7 +373,7 @@ async fn process_advisories(pool: Pool, stream: jetstream::stream::Stream, mut c
                     Ok(advisory) => match save_exhausted_delivery(&pool, &stream, advisory).await {
                         Ok(()) => AckKind::Ack,
                         Err(error) => {
-                            eprintln!("Watch Tower could not record retry exhaustion: {error}");
+                            eprintln!("Super Planet could not record retry exhaustion: {error}");
                             AckKind::Nak(Some(RETRY_DELAY))
                         }
                     },
@@ -442,7 +442,7 @@ async fn record_event_failure(
         }
     }
     tx.commit().await?;
-    eprintln!("Watch Tower event write terminated: stream_sequence={sequence} reason={reason} sqlstate={sqlstate:?}");
+    eprintln!("Super Planet event write terminated: stream_sequence={sequence} reason={reason} sqlstate={sqlstate:?}");
     Ok(())
 }
 

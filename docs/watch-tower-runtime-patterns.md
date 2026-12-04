@@ -1,4 +1,4 @@
-# Watch Tower 런타임 패턴
+# Super Planet 런타임 패턴
 
 ## 준비 상태와 수집 장애
 

@@ -1,4 +1,4 @@
-# Gortex for Super Tower development
+# Gortex for Super Planet development
 
 Gortex indexes the local checkout for source navigation. Install the `gortex` binary from the [official releases](https://github.com/zzet/gortex/releases). This setup was verified with v0.64.12 on Windows.
 

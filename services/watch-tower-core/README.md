@@ -1,6 +1,6 @@
-# Watch Tower common contracts
+# Super Planet common contracts
 
-This Rust crate contains the domain-neutral contracts and primitives used by the Watch Tower MCP server.
+This Rust crate contains the domain-neutral contracts and primitives used by the Super Planet MCP server.
 
 - `database` initializes the shared PostgreSQL schema and applies series retention.
 - `records` describes source and actor provenance, revisions, and idempotency.

@@ -203,7 +203,7 @@ pub async fn handle(
             json!({
                 "protocolVersion": version,
                 "capabilities": resource_capability,
-                "serverInfo": { "name": "health-watch-tower", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": server_info(version != "2025-03-26")
             })
         }
         "server/discover" if modern => json!({
@@ -668,15 +668,21 @@ pub async fn handle(
             result.insert(
                 "_meta".into(),
                 json!({
-                    "io.modelcontextprotocol/serverInfo": {
-                        "name": "health-watch-tower",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
+                    "io.modelcontextprotocol/serverInfo": server_info(true)
                 }),
             );
         }
     }
     Json(json!({ "jsonrpc": "2.0", "id": id, "result": output })).into_response()
+}
+
+fn server_info(with_title: bool) -> Value {
+    // This identifier predates the display title and is used by existing clients.
+    let mut info = json!({ "name": "health-watch-tower", "version": env!("CARGO_PKG_VERSION") });
+    if with_title {
+        info["title"] = json!("Super Planet");
+    }
+    info
 }
 
 fn tool_execution_error(error: &anyhow::Error) -> Value {
@@ -890,7 +896,7 @@ fn followup_service_tools() -> Vec<Value> {
         }),
         json!({
             "name":"heartbeat_followup_workflow",
-            "description":"Signal that the linked AI Agent Workflow run is alive. Call at least once before the Watch Tower heartbeat timeout; this changes only liveness metadata and never extends a user-response deadline or stores a response.",
+            "description":"Signal that the linked AI Agent Workflow run is alive. Call at least once before the Super Planet heartbeat timeout; this changes only liveness metadata and never extends a user-response deadline or stores a response.",
             "inputSchema":{
                 "type":"object",
                 "properties":{

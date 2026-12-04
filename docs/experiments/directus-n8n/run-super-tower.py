@@ -1,4 +1,4 @@
-"""Exercise the same fixture through the running Super Tower HTTP and MCP boundary."""
+"""Exercise the same fixture through the running Super Planet HTTP and MCP boundary."""
 from base64 import urlsafe_b64encode
 from contextlib import ExitStack
 from hashlib import sha256

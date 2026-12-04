@@ -79,7 +79,7 @@ fn mqtt_bridge_secret() -> Option<String> {
 
 pub(crate) fn write_tool(storage: &str) -> Option<Value> {
     Some(match storage {
-        "event" => json!({"name":"write_data_event","description":"Validate and queue one event against its registered immutable JSON Schema. The authenticated person's subject is attached by Watch Tower. Optionally link it to a matching occurrence plan.",
+        "event" => json!({"name":"write_data_event","description":"Validate and queue one event against its registered immutable JSON Schema. The authenticated person's subject is attached by Super Planet. Optionally link it to a matching occurrence plan.",
             "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"schema_version":{"type":"integer","minimum":1},"source_id":{"type":"string"},"event_key":{"type":"string"},"occurred_at":{"type":"string","format":"date-time"},"payload":{},"plan_id":{"type":"string"},"include_trace":{"type":"boolean"},"workload":{"enum":["interactive","backfill"]}},
             "required":["domain_id","kind","schema_version","source_id","event_key","occurred_at","payload"],"additionalProperties":false}}),
         "series" => json!({
@@ -137,7 +137,7 @@ pub(crate) fn write_tool(storage: &str) -> Option<Value> {
 
 pub fn mcp_tools() -> Vec<Value> {
     let mut tools = vec![
-        json!({"name":"list_data_types","description":"List Watch Tower's registered data types, schema versions, units and retention rules.",
+        json!({"name":"list_data_types","description":"List Super Planet's registered data types, schema versions, units and retention rules.",
             "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"}},"additionalProperties":false},
             "annotations":{"readOnlyHint":true}}),
         write_tool("event").expect("registered write tool"),
@@ -1354,7 +1354,7 @@ pub(crate) fn contains_ref(value: &Value) -> bool {
     }
 }
 fn internal(error: impl std::fmt::Display) -> (StatusCode, String) {
-    eprintln!("Watch Tower generic ingestion error: {error}");
+    eprintln!("Super Planet generic ingestion error: {error}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         "ingestion service unavailable".into(),

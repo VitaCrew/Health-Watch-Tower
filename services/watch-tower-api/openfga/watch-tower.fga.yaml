@@ -1,4 +1,4 @@
-name: Watch Tower domain and review-role contracts
+name: Super Planet domain and review-role contracts
 model_file: ./model.fga
 tuples:
   - {user: "user:oidc_reader", relation: reader, object: "domain_resource:library.c3ViamVjdC1h"}

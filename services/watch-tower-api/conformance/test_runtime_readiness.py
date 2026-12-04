@@ -81,6 +81,18 @@ def run(args):
         status, result = request("/mcp", read_token, {"jsonrpc": "2.0", "id": 1,
                                  "method": "tools/list", "params": {}})
         assert status == 200 and isinstance(result["result"]["tools"], list), result
+        for version in ("2025-03-26", "2025-06-18"):
+            status, response = request("/mcp", read_token, {
+                "jsonrpc": "2.0", "id": 2, "method": "initialize",
+                "params": {"protocolVersion": version},
+            })
+            assert status == 200 and response["result"]["protocolVersion"] == version, response
+            info = response["result"]["serverInfo"]
+            assert info["name"] == "health-watch-tower", info
+            if version == "2025-03-26":
+                assert set(info) == {"name", "version"}, info
+            else:
+                assert info["title"] == "Super Planet", info
 
     env = {name: value for name, value in os.environ.items()
            if not name.upper().startswith(("WATCH_TOWER_", "OPENFGA_"))}

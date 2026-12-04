@@ -55,7 +55,7 @@ chmod 0755 /usr/local/sbin/super-tower-backup
 
 cat >/etc/systemd/system/super-tower.service <<'UNIT'
 [Unit]
-Description=Super Tower customer deployment
+Description=Super Planet customer deployment
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
@@ -74,7 +74,7 @@ UNIT
 
 cat >/etc/systemd/system/super-tower-backup.service <<'UNIT'
 [Unit]
-Description=Super Tower off-host customer checkpoint
+Description=Super Planet off-host customer checkpoint
 After=super-tower.service
 Requires=super-tower.service
 

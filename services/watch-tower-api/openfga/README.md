@@ -1,4 +1,4 @@
-# OpenFGA model for Watch Tower
+# OpenFGA model for Super Planet
 
 Import `model.fga` into OpenFGA and set `OPENFGA_STORE_ID` and
 `OPENFGA_AUTHORIZATION_MODEL_ID` to the store and model IDs.

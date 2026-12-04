@@ -103,7 +103,7 @@ impl Authenticator {
                 .context("set WATCH_TOWER_PUBLIC_URL for OAuth-protected resource metadata")?;
             ensure!(
                 public_url.starts_with("https://") || loopback,
-                "public Watch Tower URL must use HTTPS"
+                "public Super Planet URL must use HTTPS"
             );
             Some(OidcConfig {
                 issuer,
@@ -146,7 +146,7 @@ impl Authenticator {
         let private_service_only = allow_private_service_bearers && oidc.is_none();
         ensure!(
             loopback || openfga.is_some() || private_service_only,
-            "configure OpenFGA before binding Watch Tower MCP outside loopback"
+            "configure OpenFGA before binding Super Planet MCP outside loopback"
         );
         ensure!(
             oidc.is_none() || openfga.is_some(),

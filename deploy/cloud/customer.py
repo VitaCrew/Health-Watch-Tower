@@ -1,4 +1,4 @@
-"""Provision and operate one isolated Super Tower Compose project."""
+"""Provision and operate one isolated Super Planet Compose project."""
 
 import argparse
 import contextlib
@@ -145,7 +145,7 @@ def certificates(directory):
                 run([*prefix, *args], timeout=120)
 
         issue("req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "1825",
-              "-subj", "/CN=Super Tower database CA", "-keyout", "ca.key", "-out", "db-ca.crt",
+              "-subj", "/CN=Super Planet database CA", "-keyout", "ca.key", "-out", "db-ca.crt",
               "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         issue("req", "-new", "-newkey", "rsa:2048", "-nodes",
               "-subj", "/CN=watch-tower-postgres", "-keyout", "db-server.key", "-out", "db.csr")
@@ -344,7 +344,7 @@ REVOKE INSERT, UPDATE, DELETE ON watch_tower.schema_migration, watch_tower.schem
                 return details
             return None
 
-        retry(ready, "Watch Tower capabilities")
+        retry(ready, "Super Planet capabilities")
         if public:
             self.compose("up", "-d", "--no-deps", "watch-tower-gateway")
         self.save(phase="ready" if public else self.info.get("phase", "private"), image=self.spec["image"],

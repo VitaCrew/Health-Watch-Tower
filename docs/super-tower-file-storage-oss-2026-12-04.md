@@ -1,8 +1,8 @@
-# Super Tower 원본 파일 저장 오픈소스 조사
+# Super Planet 원본 파일 저장 오픈소스 조사
 
-2026-12-04 · 공식 문서, 소스 및 공개 저장소 상태를 현재 Super Tower 구현에 대조
+2026-12-04 · 공식 문서, 소스 및 공개 저장소 상태를 현재 Super Planet 구현에 대조
 
-**Super Tower 코드에 먼저 가져올 기능은 보관 원본의 무결성 점검과 이전 첨부 복원이다.** 파일 전송에는 부분 다운로드와 이어 올리기, 형식별 기능에는 원본과 파생본의 분리를 적용할 수 있다. 현재 비공개 볼륨과 PostgreSQL 기록 리비전 위에서 구현할 수 있는 동작을 기준으로 골랐다.
+**Super Planet 코드에 먼저 가져올 기능은 보관 원본의 무결성 점검과 이전 첨부 복원이다.** 파일 전송에는 부분 다운로드와 이어 올리기, 형식별 기능에는 원본과 파생본의 분리를 적용할 수 있다. 현재 비공개 볼륨과 PostgreSQL 기록 리비전 위에서 구현할 수 있는 동작을 기준으로 골랐다.
 
 ## 현재 기준
 
@@ -27,7 +27,7 @@
 | 프로젝트 | 공식 자료에서 확인 | 우리 기능과 비교 |
 | --- | --- | --- |
 | **Payload CMS** | 업로드 컬렉션, 파일을 참조하는 업로드 필드, 컬렉션 버전과 복구. MIT. | 앱 기록과 첨부의 관계를 설계하는 가장 비슷한 OSS 후보. 이전 기록 버전이 파일 ID를 기억하는 것과 그 ID가 가리키던 바이트가 별도로 보존되는 것은 각각 확인해야 한다. [업로드](https://payloadcms.com/docs/upload/overview) · [버전](https://payloadcms.com/docs/versions/overview) · [소스](https://github.com/payloadcms/payload) |
-| **Supabase Storage** | Apache-2.0. PostgreSQL 파일 메타데이터, RLS, 표준 업로드와 TUS, 객체 버전 기능 문서. | 파일 API로는 가장 좋은 범용 비교 대상. RLS가 Super Tower의 기록 리비전, OIDC 클라이언트별 동의, OpenFGA 판정을 자동 상속하지는 않는다. 객체 버전 기능은 제품 문서 기준이며, 문서는 현재 S3 프로토콜에서 버전 의미론이 미지원이라고 명시한다. 문서 기능 전체를 동일한 셀프호스트 이미지에서 실측하지 않았다. [소스](https://github.com/supabase/storage) · [RLS](https://supabase.com/docs/guides/storage/security/access-control) · [객체 버전](https://supabase.com/docs/guides/storage/buckets/object-versioning) |
+| **Supabase Storage** | Apache-2.0. PostgreSQL 파일 메타데이터, RLS, 표준 업로드와 TUS, 객체 버전 기능 문서. | 파일 API로는 가장 좋은 범용 비교 대상. RLS가 Super Planet의 기록 리비전, OIDC 클라이언트별 동의, OpenFGA 판정을 자동 상속하지는 않는다. 객체 버전 기능은 제품 문서 기준이며, 문서는 현재 S3 프로토콜에서 버전 의미론이 미지원이라고 명시한다. 문서 기능 전체를 동일한 셀프호스트 이미지에서 실측하지 않았다. [소스](https://github.com/supabase/storage) · [RLS](https://supabase.com/docs/guides/storage/security/access-control) · [객체 버전](https://supabase.com/docs/guides/storage/buckets/object-versioning) |
 | **Appwrite Storage** | BSD-3-Clause. 버킷과 개별 파일 권한, 파일 업로드·다운로드 SDK와 API. | 파일 접근 판단을 명시하는 API의 비교 사례. 우리 다운로드는 현재 기록의 권한과 리비전 연결을 사용한다. [소스](https://github.com/appwrite/appwrite) · [파일 권한](https://appwrite.io/docs/products/storage/permissions) · [업로드·다운로드](https://appwrite.io/docs/products/storage/upload-download) |
 | **PocketBase** | MIT. 레코드에 복수 파일 필드, 보호 파일 토큰, 로컬 및 S3 저장. | 작은 셀프호스트 제품의 첨부 UX 비교. 기존 GitHub 저장소는 보관 처리됐고 README가 새 프로젝트 주소를 가리킨다. [파일 문서](https://pocketbase.io/docs/files-handling/) · [저장소 이동 안내](https://github.com/pocketbase/pocketbase) |
 | **ResourceSpace** | 오픈소스 DAM. 자산별 로그, 메타데이터 수정 복구, 교체 전 원본 복구와 확인 화면. | 파일 교체와 이전 원본 복구를 작업자에게 어떻게 보여주는지 가장 가까운 사례. [공개 소스 안내](https://www.resourcespace.com/knowledge-base/developers/) · [버전 관리](https://www.resourcespace.com/knowledge-base/user/version-control) |
@@ -42,7 +42,7 @@
 
 ## 저장소와 라이브러리에서 확인한 설계
 
-| 프로젝트 | 확인한 동작 | Super Tower에 참고할 점 |
+| 프로젝트 | 확인한 동작 | Super Planet에 참고할 점 |
 | --- | --- | --- |
 | **Apache `object_store`** | Rust 파일 API의 조건부 생성 옵션과 Range 읽기. Apache-2.0. | 파일을 처음 확정할 때 덮어쓰기를 제한하고 읽을 바이트 범위를 지정하는 계약을 참고한다. [API](https://docs.rs/object_store/latest/object_store/) · [PutMode](https://docs.rs/object_store/latest/object_store/enum.PutMode.html) |
 | **Apache OpenDAL** | 여러 백엔드의 공통 API와 기능 지원 여부. Apache-2.0. | 전송 기능의 지원 범위를 명시할 때 참고한다. 지원한다고 광고하는 경로에서 같은 무결성·재시도 테스트를 통과시키는 기준을 둔다. [공식 문서](https://opendal.apache.org/docs/) |
@@ -71,4 +71,4 @@
 3. 중단된 업로드를 재개할 때 검증 전 파일이 첨부나 다운로드에 노출되지 않는지 본다. 완료 응답 유실과 동시 재시도까지 확인한다.
 4. 기록 삭제, 미연결 파일 만료, 이전 백업 복원에서 물리 파일과 저장소의 옛 버전이 함께 처리되는지 확인한다. 삭제가 실패하면 재시도하고, 삭제 확인 뒤에만 완료를 반환한다.
 
-**근거 범위** 가져올 기능은 원본 소스와 공식 문서에서 확인한 동작을 현재 구현에 대조한 설계 제안이다. Super Tower의 파일 전송·리비전·권한 철회·복원 후 삭제는 앞선 격리 실행을 근거로 삼았다.
+**근거 범위** 가져올 기능은 원본 소스와 공식 문서에서 확인한 동작을 현재 구현에 대조한 설계 제안이다. Super Planet의 파일 전송·리비전·권한 철회·복원 후 삭제는 앞선 격리 실행을 근거로 삼았다.

@@ -1,5 +1,5 @@
 
-"""Run against an isolated Watch Tower instance with a provisioned fixture source."""
+"""Run against an isolated Super Planet instance with a provisioned fixture source."""
 import argparse
 import datetime
 import json

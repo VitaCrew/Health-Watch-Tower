@@ -60,7 +60,7 @@ exec postgres -D /tmp/standby -c ssl=on -c ssl_cert_file=/fixture/db-server.crt 
         if postgres_sql(standby, "SELECT pg_is_in_recovery();") != "f":
             raise RuntimeError("PostgreSQL standby was not promoted")
         retry(lambda: customer.capabilities()["status"] == "ready",
-              "Watch Tower and OpenFGA to reconnect after PostgreSQL promotion", seconds=75)
+              "Super Planet and OpenFGA to reconnect after PostgreSQL promotion", seconds=75)
         yield standby
     except Exception:
         logs = subprocess.run(["docker", "logs", "--tail", "14", standby], capture_output=True,

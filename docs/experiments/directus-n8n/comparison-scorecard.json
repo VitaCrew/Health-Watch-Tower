@@ -14,7 +14,7 @@
   },
   "profiles": {
     "backend": "범용 SQL 백엔드",
-    "core": "Super Tower 핵심 시나리오"
+    "core": "Super Planet 핵심 시나리오"
   },
   "refs": {
     "studio": [
@@ -58,7 +58,7 @@
       "experiments/directus-n8n/directus-native-flow-results.json"
     ],
     "wt": [
-      "Super Tower 실행값",
+      "Super Planet 실행값",
       "experiments/directus-n8n/super-tower-results.json"
     ],
     "sql": [
@@ -66,39 +66,39 @@
       "experiments/directus-n8n/scenario.sql"
     ],
     "reproduction": [
-      "Super Tower 재현 코드",
+      "Super Planet 재현 코드",
       "experiments/directus-n8n/run-super-tower.py"
     ],
     "wr": [
-      "Super Tower 런타임",
+      "Super Planet 런타임",
       "runtime.md"
     ],
     "wread": [
-      "Super Tower README",
+      "Super Planet README",
       "../README.md"
     ],
     "wp": [
-      "Super Tower 권한",
+      "Super Planet 권한",
       "data-and-permissions.md"
     ],
     "wi": [
-      "Super Tower 수집",
+      "Super Planet 수집",
       "generic-event-ingestion.md"
     ],
     "we": [
-      "Super Tower 보존·삭제",
+      "Super Planet 보존·삭제",
       "privacy-erasure-and-backup-restore.md"
     ],
     "wa": [
-      "Super Tower 수정 구현",
+      "Super Planet 수정 구현",
       "../services/watch-tower-api/src/timetable/domain_records.rs"
     ],
     "wg": [
-      "Super Tower Timetable",
+      "Super Planet Timetable",
       "../GLOSSARY.md#timetable"
     ],
     "wrole": [
-      "Super Tower MCP 도구 정책",
+      "Super Planet MCP 도구 정책",
       "../services/watch-tower-api/src/unified_mcp/tool_policy.rs"
     ]
   },
@@ -141,7 +141,7 @@
           },
           "super_tower": {
             "kind": "0",
-            "note": "등록 스키마와 공통 Watch Tower 테이블을 사용",
+            "note": "등록 스키마와 공통 Super Planet 테이블을 사용",
             "links": [
               "wr"
             ],

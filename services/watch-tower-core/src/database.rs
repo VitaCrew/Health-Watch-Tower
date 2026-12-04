@@ -26,10 +26,10 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
         )
         .await?;
     if layout.get::<_, bool>(0) {
-        ensure!(apply, "Watch Tower schema is missing; run migrate-database");
+        ensure!(apply, "Super Planet schema is missing; run migrate-database");
         tx.batch_execute(SCHEMA)
             .await
-            .context("installing the current Watch Tower schema")?;
+            .context("installing the current Super Planet schema")?;
         tx.batch_execute(SERIES_POLICY)
             .await
             .context("installing shared series access and retention policy")?;
@@ -38,7 +38,7 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
         tx.batch_execute(include_str!("../migrations/record-rule-failure.sql"))
             .await.context("installing record rule failure tracking")?;
     } else {
-        ensure!(layout.get::<_, bool>(1), "Watch Tower requires a current schema or an empty database");
+        ensure!(layout.get::<_, bool>(1), "Super Planet requires a current schema or an empty database");
         let current: bool = tx
             .query_one(
                 "SELECT ((SELECT max(version) FROM watch_tower.schema_migration) = 200
@@ -74,7 +74,7 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             )
             .await?
             .get(0);
-        ensure!(current, "Watch Tower requires a current schema or an empty database");
+        ensure!(current, "Super Planet requires a current schema or an empty database");
     }
     let has_connections: bool = tx
         .query_one("SELECT to_regclass('watch_tower.data_connection') IS NOT NULL", &[])

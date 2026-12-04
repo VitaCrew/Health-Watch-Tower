@@ -1,4 +1,4 @@
-//! Domain-neutral contracts shared by Watch Tower adapters and the MCP host.
+//! Domain-neutral contracts shared by Super Planet adapters and the MCP host.
 //! Domain payloads and validation rules remain in their owning adapters.
 
 #[cfg(feature = "postgres-bootstrap")]

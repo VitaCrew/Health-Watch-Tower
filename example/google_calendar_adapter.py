@@ -50,7 +50,7 @@ def mcp(base, token, name, arguments):
     result = response.get("result", {})
     if "error" in response or result.get("isError") or "structuredContent" not in result:
         code = (result.get("structuredContent") or {}).get("code")
-        raise ValueError(f"Super Tower rejected {name}: {code or 'authorization or tool error'}")
+        raise ValueError(f"Super Planet rejected {name}: {code or 'authorization or tool error'}")
     return result["structuredContent"]
 
 
@@ -154,7 +154,7 @@ def main():
             parsed = urlsplit(args.tower)
             if (parsed.scheme != "https" and
                 (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1", "localhost"})):
-                raise ValueError("Use HTTPS or a loopback Super Tower endpoint")
+                raise ValueError("Use HTTPS or a loopback Super Planet endpoint")
             args.tower = args.tower.rstrip("/")
             result = import_first(args, token)
         else:

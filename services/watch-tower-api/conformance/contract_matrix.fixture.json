@@ -68,7 +68,8 @@
                 "tools": {}
               },
               "serverInfo": {
-                "name": "health-watch-tower"
+                "name": "health-watch-tower",
+                "title": "Super Planet"
               }
             }
           }
@@ -106,7 +107,13 @@
                 "2026-07-28"
               ],
               "ttlMs": 0,
-              "cacheScope": "private"
+              "cacheScope": "private",
+              "_meta": {
+                "io.modelcontextprotocol/serverInfo": {
+                  "name": "health-watch-tower",
+                  "title": "Super Planet"
+                }
+              }
             }
           }
         }

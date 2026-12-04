@@ -8,6 +8,8 @@ Follow the [Docker Compose Quick Start](../README.md#quick-start) and check that
 
 ## Authorize one client
 
+Use **Super Planet** as the display label for a new connection. If you already connected this server, use the same URL, client ID, and authorization. If the client offers a separate display label, you can update that label in its settings.
+
 Use an OIDC provider and [import the OpenFGA model](../services/watch-tower-api/openfga/README.md). Set the issuer, audience, JWKS URL, client ID, public URL, and OpenFGA settings listed in [`.env.example`](../.env.example). The standard Compose deployment requires HTTPS for the OIDC issuer, JWKS URL, and public URL. Use an HTTPS OpenFGA endpoint or a private Compose service named `openfga`. Apply the changed environment with `docker compose up -d --wait`.
 
 Link the test user's identity. Replace the issuer, client ID, and subject with the values for your test user. The subject is the `sub` claim issued by the identity provider.
@@ -16,7 +18,7 @@ Link the test user's identity. Replace the issuer, client ID, and subject with t
 docker compose exec -T watch-tower-api watch-tower-api provision-person <<'JSON'
 {
   "operation_id": "quickstart-identity",
-  "issuer": "https://identity.example.org/realms/super-tower",
+  "issuer": "https://identity.example.org/realms/super-planet",
   "client_id": "your-mcp-client",
   "external_subject": "your-test-user-sub",
   "subject_id": "quickstart-user",
@@ -28,7 +30,7 @@ JSON
 
 docker compose exec -T watch-tower-api watch-tower-api grant-role <<'JSON'
 {
-  "issuer": "https://identity.example.org/realms/super-tower",
+  "issuer": "https://identity.example.org/realms/super-planet",
   "client_id": "your-mcp-client",
   "external_subject": "your-test-user-sub",
   "domain": "quickstart",

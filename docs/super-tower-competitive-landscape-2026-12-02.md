@@ -1,6 +1,6 @@
-# Super Tower 경쟁사 조사 · 널리 쓰이는 범용 도구
+# Super Planet 경쟁사 조사 · 널리 쓰이는 범용 도구
 
-2026년 12월 3일 · 공식 제품 문서와 Super Tower 작업 트리 기준
+2026년 12월 3일 · 공식 제품 문서와 Super Planet 작업 트리 기준
 
 ## 범위와 결론
 
@@ -8,11 +8,11 @@ n8n과 Notion을 기준으로 익숙한 범용 도구 7개를 골랐다. 사용�
 
 - **n8n은 셀프호스팅 수집·자동화의 가장 가까운 경쟁자다.** 이미 여러 서비스를 연결해 운영하는 사용자는 MCP, Data Tables 또는 PostgreSQL을 같은 흐름에 추가할 수 있다. [n8n MCP](https://docs.n8n.io/connect/connect-to-n8n-mcp-server/) · [Data Tables](https://docs.n8n.io/build/work-with-data/data-tables/)
 - **Notion은 사용자가 기록을 남기는 곳에서 가장 가까운 경쟁자다.** 익숙한 화면 안에서 맞춤 데이터베이스, 캘린더·보드, 협업, MCP 기록 읽기·쓰기가 이어진다. [Notion 데이터 소스](https://www.notion.com/help/data-sources-and-linked-databases) · [Notion MCP](https://www.notion.com/help/notion-mcp)
-- **비교할 조합은 n8n + Notion이다.** 앱·기기 이벤트를 받아 Notion에 실적을 쓰고, 계획 데이터베이스와 관계를 연결한 뒤, 집계와 후속 자동화를 만들 수 있다. Super Tower의 경쟁력은 이 조합으로 직접 구성해야 하는 데이터 규칙을 얼마나 공통 기능으로 제공하는지에 달려 있다. [n8n MCP](https://docs.n8n.io/connect/connect-to-n8n-mcp-server/) · [Notion 관계와 롤업](https://www.notion.com/help/relations-and-rollups) · [Super Tower Timetable](../GLOSSARY.md#timetable)
+- **비교할 조합은 n8n + Notion이다.** 앱·기기 이벤트를 받아 Notion에 실적을 쓰고, 계획 데이터베이스와 관계를 연결한 뒤, 집계와 후속 자동화를 만들 수 있다. Super Planet의 경쟁력은 이 조합으로 직접 구성해야 하는 데이터 규칙을 얼마나 공통 기능으로 제공하는지에 달려 있다. [n8n MCP](https://docs.n8n.io/connect/connect-to-n8n-mcp-server/) · [Notion 관계와 롤업](https://www.notion.com/help/relations-and-rollups) · [Super Planet Timetable](../GLOSSARY.md#timetable)
 
 ## 제품 비교
 
-| 제품 | 사용자가 이미 선택하는 이유 | MCP·자동화·저장 | Super Tower와 경쟁하는 지점 |
+| 제품 | 사용자가 이미 선택하는 이유 | MCP·자동화·저장 | Super Planet와 경쟁하는 지점 |
 | --- | --- | --- | --- |
 | **n8n** | 외부 앱과 자체 API를 연결하고, 반복 작업을 셀프호스팅할 수 있다. | 워크플로 선택 노출, MCP 실행·구성, 내장 Data Tables, 별도 DB 연동. 무료 셀프호스팅 Community와 관리형·유료 플랜이 있다. | 기기 이벤트 수집과 후속 작업 실행이 가장 많이 겹친다. 공통 데이터 타입, 사용자별 동의, 계획·목표·정정 정책은 선택한 저장소와 워크플로에서 구성한다. [MCP](https://docs.n8n.io/connect/connect-to-n8n-mcp-server/) · [Data Tables](https://docs.n8n.io/build/work-with-data/data-tables/) · [에디션](https://docs.n8n.io/hosting/community-edition-features/) |
 | **Notion** | 공부, 프로젝트, 생활 기록을 같은 화면에서 만들고 검색·공유한다. | 사용자 정의 데이터베이스, 관계와 롤업, 자동화. 공식 MCP로 페이지와 데이터베이스를 읽고 쓰며, 워크스페이스 권한과 연결 설정이 적용된다. | 수동 입력과 AI 기록부터 시작하는 사용자는 바로 대체할 수 있다. 외부 기기 이벤트, 소스별 데이터 규칙, 정정 이후 업무 처리는 별도 API와 자동화 조합으로 구성하는 영역이다. [MCP](https://www.notion.com/help/notion-mcp) · [관계와 롤업](https://www.notion.com/help/relations-and-rollups) · [자동화](https://www.notion.com/help/database-automations) |
@@ -26,7 +26,7 @@ n8n과 Notion을 기준으로 익숙한 범용 도구 7개를 골랐다. 사용�
 
 공부의 주간 집중 목표와 업무의 반복 점검 계획을 함께 등록한다. 외부 앱이 실적을 전송하면 두 번째 AI가 허용된 분야의 실적과 계획을 읽는다. 운영자는 중복 전송, 기록 정정, 접근 철회가 있을 때의 결과를 확인한다.
 
-| 단계 | n8n + Notion으로 구성 | Super Tower에서 확인할 기준 |
+| 단계 | n8n + Notion으로 구성 | Super Planet에서 확인할 기준 |
 | --- | --- | --- |
 | 수집과 저장 | n8n 웹훅에서 입력을 받고 필드를 변환한 뒤 Notion 데이터베이스에 쓴다. 재전송 처리와 소스 키를 연결 흐름에 정의한다. | 등록 스키마와 소스 인증을 거친 이벤트·시계열 수집, 재시도 키와 기록 리비전. [수집 계약](generic-event-ingestion.md) |
 | 계획과 실적 | 계획·실적 데이터베이스와 관계를 만들고 주 단위 집계를 구성한다. 반복 생성과 결과 반영을 자동화에서 연결한다. | 공통 데이터 타입으로 계획과 실적을 연결하고, 같은 Timetable 계약 안에서 반복 계획과 기간 목표를 설정한다. [용어와 의미](../GLOSSARY.md#timetable) · [예제](../example/README.md) |
@@ -35,6 +35,6 @@ n8n과 Notion을 기준으로 익숙한 범용 도구 7개를 골랐다. 사용�
 
 ## 경쟁력 판단
 
-**가장 설득력 있는 비교는 이미 n8n과 Notion을 쓰는 사람이 Super Tower를 추가할 이유다.** 기존 도구는 연결과 편집이 빠르다. Super Tower는 여러 도메인에서 반복되는 **소스 검증 → 계획·실적 연결 → 목표 계산 → 정정·철회 후 재처리**를 같은 데이터 계약으로 제공할 때 가치가 생긴다. 첫 사용자 기준으로는 별도 서버와 OIDC·OpenFGA를 설치하는 비용도 함께 계산해야 한다. [Super Tower 시작 가이드](../README.md#quick-start) · [권한](data-and-permissions.md)
+**가장 설득력 있는 비교는 이미 n8n과 Notion을 쓰는 사람이 Super Planet를 추가할 이유다.** 기존 도구는 연결과 편집이 빠르다. Super Planet는 여러 도메인에서 반복되는 **소스 검증 → 계획·실적 연결 → 목표 계산 → 정정·철회 후 재처리**를 같은 데이터 계약으로 제공할 때 가치가 생긴다. 첫 사용자 기준으로는 별도 서버와 OIDC·OpenFGA를 설치하는 비용도 함께 계산해야 한다. [Super Planet 시작 가이드](../README.md#quick-start) · [권한](data-and-permissions.md)
 
 비교표는 공식 문서와 현재 작업 트리의 기능을 대조한 결과다. 동일 시나리오를 실제 계정과 장치에서 재현하거나 설정 시간·비용을 계측하지 않았다.
