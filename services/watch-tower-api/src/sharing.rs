@@ -109,13 +109,29 @@ pub(crate) async fn read(
     args: &Value,
     bindings: &crate::store::AccountBindings,
 ) -> Result<Value> {
+    crate::workload::bounded_query(|_| read_shared(pool, subject, client, name, args, bindings)).await
+}
+
+async fn read_shared(
+    pool: &Pool,
+    subject: &str,
+    client: &str,
+    name: &str,
+    args: &Value,
+    bindings: &crate::store::AccountBindings,
+) -> Result<Value> {
     let domain = args["domain_id"].as_str().context("missing domain_id")?;
-    let db = pool.get().await?;
     let kind = args["record_type"]
         .as_str()
         .filter(|s| identifier(s))
         .context("shared queries require a record_type")?;
-    let row = db
+    let mut db = pool.get().await?;
+    let tx = db.build_transaction()
+        .read_only(true)
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start().await?;
+    tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
+    let row = tx
         .query_opt(
             "SELECT policy->$4 FROM watch_tower.data_sharing_policy
          WHERE (subject_id,domain_id,client_id)=($1,$2,$3)",
@@ -160,7 +176,7 @@ pub(crate) async fn read(
         args["limit"].as_i64().unwrap_or(50).clamp(1, 100) + 1
     };
     let fields: Vec<_> = view.fields.iter().collect();
-    let rows = db
+    let rows = tx
         .query(
             "SELECT r.id,r.occurred_at,r.revision,
           coalesce((SELECT jsonb_object_agg(data.key,data.value) FROM jsonb_each(r.payload) data
@@ -187,6 +203,7 @@ pub(crate) async fn read(
             ],
         )
         .await?;
+    tx.commit().await?;
     if aggregate {
         ensure!(
             rows.len() < limit as usize,
@@ -236,6 +253,57 @@ pub(crate) async fn read(
         })
         .collect();
     Ok(json!({"domain_id":domain,"records":records,"truncated":rows.len()>=limit as usize}))
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires disposable TimescaleDB in TIMETABLE_TEST_DATABASE_URL"]
+async fn shared_reads_use_one_policy_and_record_snapshot() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let observer = pool.get().await?;
+    observer.batch_execute(
+        "INSERT INTO watch_tower.subject(id,timezone) VALUES('shared-subject','UTC');
+         INSERT INTO watch_tower.timetable_record_type(domain_id,id,record_schema,retention)
+           VALUES('shared-domain','reading','{}','1 day');
+         INSERT INTO watch_tower.record(subject_id,domain_id,record_type,occurred_at,payload)
+           VALUES('shared-subject','shared-domain','reading',now()-interval '1 minute','{\"minutes\":10}');
+         INSERT INTO watch_tower.data_sharing_policy(subject_id,domain_id,client_id,policy)
+           VALUES('shared-subject','shared-domain','recipient',
+             '{\"reading\":{\"max_age_days\":1,\"fields\":[\"minutes\"]}}');",
+    ).await?;
+    let mut writer = pool.get().await?;
+    let blocker = writer.transaction().await?;
+    let pid: i32 = blocker.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+    blocker.batch_execute("LOCK TABLE watch_tower.record IN ACCESS EXCLUSIVE MODE").await?;
+    let args = json!({"domain_id":"shared-domain","record_type":"reading"});
+    let query = {
+        let pool = pool.clone();
+        let args = args.clone();
+        tokio::spawn(async move {
+            read(&pool,"shared-subject","recipient","read_shared_records",&args,&Default::default()).await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let waiting: bool = observer.query_one(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+                   AND $1=ANY(pg_blocking_pids(pid)))", &[&pid],
+            ).await?.get(0);
+            if waiting { return Ok::<_, tokio_postgres::Error>(()); }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await??;
+    blocker.batch_execute(
+        "UPDATE watch_tower.record SET payload='{\"minutes\":20}';
+         UPDATE watch_tower.data_sharing_policy
+         SET policy='{\"reading\":{\"max_age_days\":1,\"fields\":[]}}';",
+    ).await?;
+    blocker.commit().await?;
+    assert_eq!(query.await??["records"], json!([{"payload":{"minutes":10}}]));
+    let fresh = read(&pool,"shared-subject","recipient","read_shared_records",&args,&Default::default()).await?;
+    assert_eq!(fresh["records"], json!([{"payload":{}}]));
+    Ok(())
 }
 
 #[derive(Deserialize)]
