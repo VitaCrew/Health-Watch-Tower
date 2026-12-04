@@ -59,13 +59,7 @@ pub(crate) fn validate(value: &Value, unit: &str) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) async fn summarize(pool: &Pool, subject: &str, args: &Value) -> Result<Value> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        summarize_with_budget(pool, subject, args),
-    )
-    .await
-    .map_err(|_| crate::timetable::summary::BudgetExceeded)?
-    .map_err(crate::timetable::summary::classify_budget_error)
+    crate::workload::bounded_query(|_| summarize_with_budget(pool, subject, args)).await
 }
 
 #[cfg(test)]
@@ -103,7 +97,7 @@ async fn summarize_with_budget(pool: &Pool, subject: &str, args: &Value) -> Resu
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .start()
         .await?;
-    tx.batch_execute("SET LOCAL statement_timeout='3s'").await?;
+    tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
     let row=tx.query_opt("SELECT unit,measure_policy FROM watch_tower.series_profile WHERE (domain_id,kind)=($1,$2)",&[&domain,&kind]).await?.context("unknown measure series")?;
     let options: Option<Value> = row.get(1);
     let raw = options.context("series has no registered measure policy")?;

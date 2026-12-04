@@ -35,6 +35,8 @@ use sqlparser::{
 };
 use tokio::sync::Semaphore;
 
+use crate::workload::{bounded_query, Busy, QUERY_STATEMENT_TIMEOUT};
+
 const MAX_ROWS: usize = 100;
 const MAX_BYTES: i32 = 256 * 1024;
 static CONCURRENCY: Semaphore = Semaphore::const_new(2);
@@ -58,6 +60,10 @@ struct Request {
 }
 
 pub(super) async fn run(pool: &Pool, subject: &str, domain: &str, args: &Value) -> Result<Value> {
+    bounded_query(|_| query(pool, subject, domain, args)).await
+}
+
+async fn query(pool: &Pool, subject: &str, domain: &str, args: &Value) -> Result<Value> {
     let request: Request = serde_json::from_value(args.clone())?;
     ensure!(
         request.domain_id == domain && !subject.is_empty(),
@@ -71,9 +77,7 @@ pub(super) async fn run(pool: &Pool, subject: &str, domain: &str, args: &Value) 
         !request.sql.is_empty() && request.sql.len() <= 8192,
         "SQL must be between 1 and 8192 bytes"
     );
-    let permit = CONCURRENCY
-        .try_acquire()
-        .context("SQL query capacity is busy; retry shortly")?;
+    let permit = CONCURRENCY.try_acquire().map_err(|_| Busy)?;
     let (send, receive) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("watch-tower-sql".into())
@@ -86,10 +90,10 @@ pub(super) async fn run(pool: &Pool, subject: &str, domain: &str, args: &Value) 
     let query = converted?;
     let mut db = pool.get().await?;
     let tx = db.build_transaction().read_only(true).start().await?;
-    tx.batch_execute(
+    tx.batch_execute(&format!(
         "SET LOCAL search_path = pg_catalog; SET LOCAL TIME ZONE 'UTC';\
-        SET LOCAL standard_conforming_strings = on; SET LOCAL statement_timeout = '3s'",
-    )
+        SET LOCAL standard_conforming_strings = on; {QUERY_STATEMENT_TIMEOUT}"
+    ))
     .await?;
     // Bind scope independently of the model's query. Only these projected relations are visible.
     let sql = format!("WITH
@@ -464,7 +468,34 @@ impl Visitor for SelectOnly {
 
 #[cfg(test)]
 mod tests {
-    use super::compile;
+    use super::{compile, run};
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL in TIMETABLE_TEST_DATABASE_URL"]
+    async fn sql_query_uses_shared_budget_and_recovers() -> anyhow::Result<()> {
+        let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+        let pool = crate::store::connect(fixture.url()).await?;
+        let mut db = pool.get().await?;
+        let lock = db.transaction().await?;
+        lock.batch_execute("LOCK TABLE watch_tower.record IN ACCESS EXCLUSIVE MODE")
+            .await?;
+        let now = chrono::Utc::now();
+        let args = serde_json::json!({
+            "domain_id":"budget", "start":now-chrono::Duration::hours(1), "end":now,
+            "sql":"SELECT COUNT(*) AS n FROM records"
+        });
+        let error = run(&pool, "budget-subject", "budget", &args)
+            .await
+            .expect_err("query should end at its database budget");
+        let response = super::super::tool_execution_error(&error);
+        assert_eq!(response["structuredContent"]["code"], "query_budget_exceeded");
+        assert_eq!(response["structuredContent"]["retryable"], false);
+
+        lock.rollback().await?;
+        let response = run(&pool, "budget-subject", "budget", &args).await?;
+        assert_eq!(response["rows"], serde_json::json!([{"n":0}]));
+        Ok(())
+    }
 
     #[test]
     fn sql_query_regenerates_json_key_inside_aggregate() -> anyhow::Result<()> {

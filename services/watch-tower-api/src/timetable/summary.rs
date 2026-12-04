@@ -22,6 +22,8 @@ use watch_tower_core::state_machine::{expression_context, CelValue, Expression};
 
 #[cfg(test)]
 use crate::store::AccountBindings;
+#[cfg(test)]
+use crate::workload::{bounded_query, BudgetExceeded, QUERY_STATEMENT_TIMEOUT};
 
 #[cfg(test)]
 const MAX_ROWS: i64 = 10_000;
@@ -120,32 +122,8 @@ pub(crate) async fn summarize(
     bindings: &AccountBindings,
     args: Value,
 ) -> Result<Value> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    tokio::time::timeout_at(deadline, summarize_with_budget(pool, subject, bindings, args, deadline))
-        .await.map_err(|_| BudgetExceeded)?
-        .map_err(classify_budget_error)
+    bounded_query(|deadline| summarize_with_budget(pool, subject, bindings, args, deadline)).await
 }
-
-pub(crate) fn classify_budget_error(error: anyhow::Error) -> anyhow::Error {
-    if watch_tower_core::state_machine::is_evaluation_limit(&error)
-        || crate::storage_failure::postgres_error(&error).and_then(|error| error.code())
-            == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) {
-        BudgetExceeded.into()
-    } else {
-        error
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct BudgetExceeded;
-
-impl std::fmt::Display for BudgetExceeded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Query exceeded its execution budget; narrow the time range or expressions")
-    }
-}
-
-impl std::error::Error for BudgetExceeded {}
 
 #[cfg(test)]
 async fn summarize_with_budget(
@@ -214,7 +192,7 @@ async fn summarize_with_budget(
     let bindings = serde_json::to_value(bindings)?;
     let mut db = pool.get().await?;
     let tx = db.build_transaction().read_only(true).start().await?;
-    tx.batch_execute("SET LOCAL statement_timeout='3s'").await?;
+    tx.batch_execute(QUERY_STATEMENT_TIMEOUT).await?;
     let limit = MAX_ROWS + 1;
     let params: [&(dyn ToSql + Sync); 9] = [
         &subject,

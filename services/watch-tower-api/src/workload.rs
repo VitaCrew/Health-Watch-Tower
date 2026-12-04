@@ -1,9 +1,44 @@
 use std::{
     collections::HashMap,
     fmt,
+    future::Future,
     sync::{Arc, LazyLock, Mutex, Weak},
+    time::Duration,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use tokio::time::{timeout_at, Instant};
+
+pub(crate) const QUERY_STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout='3s'";
+
+#[derive(Debug)]
+pub(crate) struct BudgetExceeded;
+
+impl fmt::Display for BudgetExceeded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Query exceeded its execution budget; narrow the time range or expressions")
+    }
+}
+
+impl std::error::Error for BudgetExceeded {}
+
+pub(crate) async fn bounded_query<T, F: Future<Output = anyhow::Result<T>>>(
+    query: impl FnOnce(Instant) -> F,
+) -> anyhow::Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    timeout_at(deadline, query(deadline))
+        .await
+        .map_err(|_| BudgetExceeded)?
+        .map_err(|error| {
+            if watch_tower_core::state_machine::is_evaluation_limit(&error)
+                || crate::storage_failure::postgres_error(&error).and_then(|error| error.code())
+                    == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+            {
+                BudgetExceeded.into()
+            } else {
+                error
+            }
+        })
+}
 
 static INTERACTIVE: Semaphore = Semaphore::const_new(2);
 static BACKFILL: Semaphore = Semaphore::const_new(2);

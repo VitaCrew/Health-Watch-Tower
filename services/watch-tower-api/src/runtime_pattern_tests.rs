@@ -304,7 +304,7 @@ async fn summary_budget_releases_database_and_returns_no_partial_result() -> Res
             .await;
     assert!(result
         .unwrap_err()
-        .is::<crate::timetable::summary::BudgetExceeded>());
+        .is::<crate::workload::BudgetExceeded>());
     blocker.rollback().await?;
     assert!(
         crate::timetable::summary::summarize(&pool, "budget-subject", &bindings, request)

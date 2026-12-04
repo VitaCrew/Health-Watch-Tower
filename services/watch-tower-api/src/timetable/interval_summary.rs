@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use anyhow::{ensure, Result};
 use chrono::{DateTime, Utc};
@@ -11,7 +10,7 @@ use tokio::time::Instant;
 use tokio_postgres::types::ToSql;
 use watch_tower_core::state_machine::{expression_context, CelValue, Expression};
 
-use super::summary::{classify_budget_error, BudgetExceeded};
+use crate::workload::{bounded_query, BudgetExceeded, QUERY_STATEMENT_TIMEOUT};
 
 const MAX_ROWS: i64 = 10_000;
 const MAX_SOURCES: usize = 32;
@@ -32,11 +31,7 @@ struct Query {
 }
 
 pub(crate) async fn summarize(pool: &Pool, subject: &str, args: Value) -> Result<Value> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    tokio::time::timeout_at(deadline, query(pool, subject, args, deadline))
-        .await
-        .map_err(|_| BudgetExceeded)?
-        .map_err(classify_budget_error)
+    bounded_query(|deadline| query(pool, subject, args, deadline)).await
 }
 
 async fn query(pool: &Pool, subject: &str, args: Value, deadline: Instant) -> Result<Value> {
@@ -70,7 +65,7 @@ async fn query(pool: &Pool, subject: &str, args: Value, deadline: Instant) -> Re
     let _permit = QUERIES.try_acquire().map_err(|_| crate::workload::Busy)?;
     let mut db = pool.get().await?;
     let tx = db.build_transaction().read_only(true).start().await?;
-    tx.batch_execute("SET LOCAL statement_timeout='3s'").await?;
+    tx.batch_execute(QUERY_STATEMENT_TIMEOUT).await?;
     let limit = MAX_ROWS + 1;
     let params: [&(dyn ToSql + Sync); 8] = [
         &subject,

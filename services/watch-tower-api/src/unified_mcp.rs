@@ -684,7 +684,7 @@ fn tool_execution_error(error: &anyhow::Error) -> Value {
         return json!({"isError":true,"content":[{"type":"text","text":error.to_string()}],
             "structuredContent":{"code":"workload_busy","retryable":true,"retry_after_seconds":1}});
     }
-    if error.is::<crate::timetable::summary::BudgetExceeded>() || error.is::<crate::jetstream::BrokerUnavailable>() {
+    if error.is::<crate::workload::BudgetExceeded>() || error.is::<crate::jetstream::BrokerUnavailable>() {
         let broker = error.is::<crate::jetstream::BrokerUnavailable>();
         let code = if broker { "event_ingest_temporarily_unavailable" } else { "query_budget_exceeded" };
         return json!({"isError":true,"content":[{"type":"text","text":error.to_string()}],
