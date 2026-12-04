@@ -1,6 +1,6 @@
 # App and device sources
 
-The landing page lists examples of data sources. Super Tower's [Google Calendar example](https://github.com/VitaCrew/Super-Tower/blob/main/example/google-calendar.md) provides an adapter. Other entries describe ways an external collector can obtain data, with the relevant account or device permissions, and [submit normalized records](https://github.com/VitaCrew/Super-Tower/blob/main/docs/generic-event-ingestion.md). For file exports, parse and map the provider's format before submitting the records.
+The landing page lists examples of data sources. Super Planet's [Google Calendar example](https://github.com/VitaCrew/Super-Tower/blob/main/example/google-calendar.md) provides an adapter. Other entries describe ways an external collector can obtain data, with the relevant account or device permissions, and [submit normalized records](https://github.com/VitaCrew/Super-Tower/blob/main/docs/generic-event-ingestion.md). For file exports, parse and map the provider's format before submitting the records.
 
 The icons are official app artwork. Google Calendar, Galaxy Watch8, SmartThings, Google Home, Spotify, YouTube, Netflix and Twitch reuse the [orbit assets](../orbit/README.md). Other sources are linked below.
 

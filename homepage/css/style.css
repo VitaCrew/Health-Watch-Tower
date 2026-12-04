@@ -118,7 +118,7 @@ section{position:relative}
 .nav.scrolled{background:rgb(10 11 15/.72);border-color:rgb(255 255 255/.09)}
 .nav.hide{translate:-50% -140%}
 .brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:17px;letter-spacing:-.03em}
-.brand-mark{width:38px;height:38px;flex:none}
+.brand-mark{width:44px;height:44px;flex:none}
 .nav-links{display:flex;gap:4px}
 .nav-links a{padding:8px 14px;border-radius:10px;font-size:14px;color:var(--fg-60);transition:color .2s,background .2s}
 .nav-links a:hover{color:var(--fg);background:rgb(255 255 255/.05)}
