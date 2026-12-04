@@ -22,13 +22,24 @@ pub(crate) async fn read(
     bindings: &AccountBindings,
     args: &Value,
 ) -> Result<Value> {
+    crate::workload::bounded_query(|_| read_history(pool, subject, bindings, args)).await
+}
+
+async fn read_history(
+    pool: &Pool,
+    subject: &str,
+    bindings: &AccountBindings,
+    args: &Value,
+) -> Result<Value> {
     let query: Query = serde_json::from_value(args.clone())?;
     ensure!(
         query.start < query.end && query.end - query.start <= chrono::Duration::days(31),
         "invalid historical time bounds"
     );
-    let db = pool.get().await?;
-    let cutoff_valid: bool = db
+    let mut db = pool.get().await?;
+    let tx = db.build_transaction().read_only(true).start().await?;
+    tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
+    let cutoff_valid: bool = tx
         .query_one(
             "SELECT $1::timestamptz<=statement_timestamp()",
             &[&query.known_at],
@@ -39,7 +50,7 @@ pub(crate) async fn read(
         cutoff_valid,
         "known_at cannot be in the future of the database journal"
     );
-    let rows=db.query(
+    let rows=tx.query(
         "SELECT r.id,h.revision,v.changed_at,occurred.at,v.snapshot->'payload'
         FROM watch_tower.retained_record r
         CROSS JOIN LATERAL (
@@ -55,6 +66,7 @@ pub(crate) async fn read(
         ORDER BY occurred.at,r.id LIMIT 501",
         &[&subject,&query.domain_id,&query.record_type,&query.start,&query.end,&query.known_at,&json!(bindings)],
     ).await?;
+    tx.commit().await?;
     ensure!(
         rows.len() <= 500,
         "historical query exceeds 500 rows; shorten the occurrence period"

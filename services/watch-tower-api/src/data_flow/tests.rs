@@ -95,6 +95,20 @@ async fn staged_publish_feed_and_effective_history_share_record_storage() -> Res
         call(&pool, subject, "manage_record_import", publish).await?,
         committed
     );
+    let mut blocker_db = pool.get().await?;
+    let blocker = blocker_db.transaction().await?;
+    blocker.batch_execute("LOCK TABLE watch_tower.record IN ACCESS EXCLUSIVE MODE").await?;
+    let revisions = json!({"domain_id":domain,"record_type":kind,
+        "start":time-Duration::seconds(1),"end":time+Duration::seconds(1),"known_at":now()});
+    let bindings = Default::default();
+    let (blocked_feed, blocked_history) = tokio::join!(
+        call(&pool, subject, "get_record_changes", feed(Some(&initial["next_cursor"]))),
+        crate::historical_records::read(&pool, subject, &bindings, &revisions),
+    );
+    assert!(blocked_feed.unwrap_err().is::<crate::workload::BudgetExceeded>());
+    assert!(blocked_history.unwrap_err().is::<crate::workload::BudgetExceeded>());
+    blocker.rollback().await?;
+    assert_eq!(crate::historical_records::read(&pool, subject, &bindings, &revisions).await?["count"], 2);
     let changed = call(
         &pool,
         subject,

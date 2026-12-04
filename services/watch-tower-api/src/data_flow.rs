@@ -134,13 +134,16 @@ pub(crate) async fn execute(
     args: &Value,
 ) -> Result<Option<Value>> {
     let result = match name {
-        "get_record_changes" => feed::read(pool, subject, client, actor, bindings, args).await?,
+        "get_record_changes" => crate::workload::bounded_query(|_| {
+            feed::read(pool, subject, client, actor, bindings, args)
+        }).await?,
         "manage_record_import" => {
             imports::run(pool, subject, client, actor, bindings, args).await?
         }
-        "set_record_validity" | "get_record_validity" => {
-            validity::run(pool, subject, bindings, args, name == "set_record_validity").await?
-        }
+        "set_record_validity" => validity::run(pool, subject, bindings, args, true).await?,
+        "get_record_validity" => crate::workload::bounded_query(|_| {
+            validity::run(pool, subject, bindings, args, false)
+        }).await?,
         "get_daily_event_counts" => rollup::read(pool, subject, args).await?,
         "set_private_count_consent" => cohort::consent(pool, subject, client, args).await?,
         "set_source_freshness" => freshness::configure(pool, args).await?,

@@ -23,7 +23,7 @@ pub(super) async fn run(
     let id = super::field(args, "record_id")?;
     let mut db = pool.get().await?;
     let tx = db.build_transaction().read_only(!write).start().await?;
-    tx.batch_execute("SET LOCAL statement_timeout='3s'").await?;
+    tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
     if write {
         ensure!(
             crate::store::lock_active_subject(&*tx, subject).await?,
@@ -52,17 +52,12 @@ pub(super) async fn run(
             .transpose()?;
         let row=tx.query_opt("SELECT v.record_revision,v.valid_from,v.valid_until,v.known_from,v.version
            FROM watch_tower.record_validity v
-           JOIN watch_tower.retained_record_revision h ON
-             (h.subject_id,h.domain_id,h.record_id,h.revision)=(v.subject_id,v.domain_id,v.record_id,v.record_revision)
-           JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(h.domain_id,h.record_type)
+           CROSS JOIN LATERAL watch_tower.visible_record_revision(
+               v.subject_id,v.domain_id,v.record_id,v.record_revision,$6) h
            WHERE (v.subject_id,v.domain_id,v.record_id)=($1,$2,$3)
              AND v.valid_from<=$4 AND v.valid_until>$4
              AND v.known_from<=coalesce($5,statement_timestamp()) AND (v.known_until IS NULL OR v.known_until>coalesce($5,statement_timestamp()))
-             AND coalesce($5,statement_timestamp())<=statement_timestamp()
-             AND watch_tower.record_source_access_allowed(h.subject_id,h.domain_id,h.record_id,h.snapshot->'payload')
-             AND (t.record_change_policy->>'owner_field' IS NULL OR
-               coalesce((h.snapshot->'payload')->>(t.record_change_policy->>'owner_field'),h.subject_id)
-                =coalesce($6::jsonb->>(t.record_change_policy->>'owner_binding_type'),h.subject_id))",
+             AND coalesce($5,statement_timestamp())<=statement_timestamp()",
             &[&subject,&domain,&id,&valid,&known,&json!(bindings)]).await?;
         return Ok(row.map_or(json!({"status":"no_effective_version"}),|row|json!({
             "status":"effective","record_id":id,"record_revision":row.get::<_,i64>(0),

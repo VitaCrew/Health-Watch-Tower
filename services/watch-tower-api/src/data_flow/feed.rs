@@ -23,7 +23,7 @@ pub(super) async fn read(
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .start()
         .await?;
-    tx.batch_execute("SET LOCAL statement_timeout='3s'").await?;
+    tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
     let reader_scope = serde_json::to_vec(&(subject, client, actor, domain, kind, bindings))?;
     let scope = URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, &reader_scope).as_ref());
     let row=tx.query_opt("SELECT k.secret,coalesce(h.position,0),coalesce(h.floor,0),
