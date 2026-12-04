@@ -82,7 +82,7 @@ export function DataFlow() {
 
   return (
     <section className="demo" id="demo" aria-labelledby="data-flow-title" tabIndex={-1}>
-      <h2 className="demo-label" id="data-flow-title">How data moves through Super Tower</h2>
+      <h2 className="demo-label" id="data-flow-title">How data moves through Super Planet</h2>
       <Tabs value={phase} onValueChange={(value) => setPhase(value as FlowPhase)}>
         <div className="tower-stage" aria-hidden="true">
           <div className="tower-visual" ref={stage}>
@@ -99,7 +99,7 @@ export function DataFlow() {
               ) : fallback)}
             </SceneBoundary>
           </div>
-          <div className="tower-labels"><span>Data sources</span><span>Super Tower</span><span>AI agents</span></div>
+          <div className="tower-labels"><span>Data sources</span><span>Super Planet</span><span>AI agents</span></div>
         </div>
         <TabsList aria-label="Data flow stages" className="demo-tabs">
           {phases.map(({ id, label }) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}

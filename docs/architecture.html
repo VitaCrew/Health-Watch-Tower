@@ -4,26 +4,31 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="canonical" href="https://vitacrew.github.io/Super-Tower/docs/">
-  <meta name="description" content="How Super Tower handles MCP access, HTTP ingestion, records, plans, and goals on a self-hosted server.">
-  <meta name="color-scheme" content="light">
-  <link rel="icon" type="image/png" href="assets/super-tower-logo.png">
-  <title>Super Tower · System architecture</title>
+  <meta name="description" content="How Super Planet handles MCP access, HTTP ingestion, records, plans, and goals on a self-hosted server.">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" type="image/png" href="assets/super-planet-logo.png">
+  <title>Super Planet · System architecture</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;600&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
   <style>
     :root {
-      --paper: #f5f7f3;
-      --white: #fff;
-      --ink: #142f36;
-      --muted: #4f6666;
-      --rule: #d8e1db;
-      --line: #8ca09b;
-      --accent: #087960;
-      --accent-ink: #075f4e;
-      --accent-tint: #def3e9;
-      --amber: #89543b;
-      --amber-tint: #f8eee5;
-      --diagram: #f7f9f5;
-      --mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
-      --sans: 'Segoe UI', system-ui, sans-serif;
+      --paper: #07080b;
+      --surface: #12151c;
+      --ink: #f4f5f7;
+      --muted: #a7adba;
+      --rule: #282d37;
+      --line: #747e91;
+      --accent: #ff6a2b;
+      --accent-ink: #ff9a5c;
+      --accent-tint: #332017;
+      --amber: #f1be96;
+      --amber-tint: #30221c;
+      --diagram: #0b0d12;
+      --mono: "Geist Mono", ui-monospace, monospace;
+      --sans: "Geist", system-ui, sans-serif;
+      --serif: "Instrument Serif", Georgia, serif;
+      color-scheme: dark;
     }
     * { box-sizing: border-box; }
     body { margin: 0; color: var(--ink); background: var(--paper); font: 15px/1.65 var(--sans); }
@@ -32,12 +37,12 @@
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
     h1, h2, h3, p, figure { margin: 0; }
     button, select { font: inherit; color: inherit; }
-    .skip { position: fixed; left: 12px; top: -60px; z-index: 10; background: var(--white); padding: 8px 14px; }
+    .skip { position: fixed; left: 12px; top: -60px; z-index: 10; background: var(--surface); padding: 8px 14px; }
     .skip:focus { top: 10px; }
     .shell { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 100vh; }
-    .sidebar { height: 100vh; position: sticky; top: 0; display: flex; flex-direction: column; background: #fbfcf9; border-right: 1px solid var(--rule); }
+    .sidebar { height: 100vh; position: sticky; top: 0; display: flex; flex-direction: column; background: #0b0d12; border-right: 1px solid var(--rule); }
     .brand { display: flex; align-items: center; gap: 11px; padding: 27px 17px 25px 21px; width: fit-content; }
-    .brand img { width: 35px; height: 35px; flex: none; }
+    .brand img { width: 42px; height: 42px; flex: none; }
     .brand strong { display: block; font-size: 14px; letter-spacing: -.025em; line-height: 1.25; }
     .brand small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
     .sidebar nav { overflow-y: auto; padding: 0 13px 14px; scrollbar-width: thin; }
@@ -45,7 +50,7 @@
     .menu-group h2 { margin: 0 11px 5px; color: var(--muted); font-size: 11px; letter-spacing: .06em; }
     .menu-link { display: flex; align-items: center; gap: 9px; padding: 6px 10px; font-size: 13px; font-weight: 550; border-radius: 6px; min-height: 33px; }
     .menu-link svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
-    .menu-link:hover { background: #eef3ed; }
+    .menu-link:hover { background: #1a1e27; }
     .menu-link[aria-current='page'] { background: var(--accent-tint); color: var(--accent-ink); font-weight: 740; }
     .menu-link[aria-current='page'] svg { color: var(--accent-ink); }
     .mobile-picker { display: none; }
@@ -55,17 +60,18 @@
     .breadcrumb a:hover, .sources a:hover, .related a:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
     .eyebrow { color: var(--accent-ink); font: 650 11px/1.5 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
     h1 { font-size: clamp(34px, 4.5vw, 57px); font-weight: 760; letter-spacing: -.065em; line-height: 1.13; margin: 7px 0 12px; }
+    h1 em { font-family: var(--serif); font-weight: 400; letter-spacing: -.025em; }
     .page-head > p:last-child { color: var(--muted); max-width: 68ch; font-size: 15px; word-break: keep-all; }
-    .panel { border: 1px solid var(--rule); border-radius: 12px; background: var(--white); overflow: hidden; }
+    .panel { border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); overflow: hidden; }
     .panel-head { min-height: 60px; padding: 13px 22px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--rule); }
     .panel-head h2 { font-size: 16px; letter-spacing: -.025em; }
     .type-tag { flex: none; color: var(--muted); font: 11px/1.4 var(--mono); border: 1px solid var(--rule); border-radius: 4px; padding: 5px 8px; }
-    .overview-canvas { display: grid; grid-template-columns: minmax(0, 1.36fr) minmax(260px, 1fr); background: radial-gradient(circle, #cad7d0 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); }
+    .overview-canvas { display: grid; grid-template-columns: minmax(0, 1.36fr) minmax(260px, 1fr); background: radial-gradient(circle, #2b2f38 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); }
     .stack { width: 100%; height: auto; display: block; max-height: 590px; }
-    .stack .guide { stroke: #9eafa8; stroke-dasharray: 3 5; stroke-width: 1; fill: none; }
-    .stack .slab { --surface: #fff; --side: #e7eeea; --inside: #f6f9f6; --edge: #718985; }
-    .stack .slab.feature { --surface: #e2f3e9; --side: #b3dacc; --inside: #eff9f3; --edge: #3d8071; }
-    .stack .slab:is(:hover, :focus-visible), .stack .slab.is-highlighted { --surface: #d4f0e3; --side: #96ccb8; --inside: #f7fcf8; --edge: #087960; }
+    .stack .guide { stroke: #747e91; stroke-dasharray: 3 5; stroke-width: 1; fill: none; }
+    .stack .slab { --surface: #12151c; --side: #1a1e27; --inside: #0b0d12; --edge: #747e91; }
+    .stack .slab.feature { --surface: #302017; --side: #271610; --inside: #3c261a; --edge: #ff9a5c; }
+    .stack .slab:is(:hover, :focus-visible), .stack .slab.is-highlighted { --surface: #44271b; --side: #291710; --inside: #503022; --edge: #ff6a2b; }
     .stack .face { fill: var(--surface); stroke: var(--edge); stroke-width: 1.35; }
     .stack .side { fill: var(--side); stroke: var(--edge); stroke-width: 1.25; }
     .stack .inset { fill: var(--inside); stroke: var(--edge); stroke-width: 1; }
@@ -75,25 +81,25 @@
     .stack .plate-label, .stack .short-leader { display: none; }
     .layer-list { padding-right: 26px; display: grid; grid-template-rows: var(--first-layer-offset) repeat(var(--layer-count), var(--layer-spacing)); contain: size; }
     .layer-list::before { content: ''; }
-    .layer { min-width: 0; margin-block: 4px; display: flex; flex-direction: column; justify-content: center; background: color-mix(in srgb, white 93%, transparent); border: 1px solid var(--rule); border-radius: 7px; padding: 6px 14px; }
+    .layer { min-width: 0; margin-block: 4px; display: flex; flex-direction: column; justify-content: center; background: var(--surface); border: 1px solid var(--rule); border-radius: 7px; padding: 6px 14px; }
     .layer.is-highlighted, .layer:hover { border-color: var(--accent); }
     .layer-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 16px; line-height: 1.4; font-weight: 740; letter-spacing: -.025em; }
     .layer-heading svg, .example-link svg, .related svg { width: 17px; height: 17px; flex: none; color: var(--accent); }
     .layer-heading:hover { color: var(--accent-ink); }
     .layer p { font-size: 13px; color: var(--muted); margin-top: 3px; word-break: keep-all; }
     .layer-topics { display: flex; flex-wrap: wrap; gap: 0 7px; margin-top: 4px; }
-    .layer-topics a { color: var(--accent-ink); font-size: 12px; text-decoration: underline; text-decoration-color: #9cbaae; text-underline-offset: 3px; }
-    .panel-foot { border-top: 1px solid var(--rule); padding: 13px 22px; color: var(--muted); background: #fbfcfa; font-size: 13px; word-break: keep-all; }
+    .layer-topics a { color: var(--accent-ink); font-size: 12px; text-decoration: underline; text-decoration-color: #a76341; text-underline-offset: 3px; }
+    .panel-foot { border-top: 1px solid var(--rule); padding: 13px 22px; color: var(--muted); background: #0b0d12; font-size: 13px; word-break: keep-all; }
     .examples { margin-top: 28px; }
     .examples h2 { font-size: 20px; letter-spacing: -.04em; margin-bottom: 9px; }
-    .example-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--rule); border-radius: 9px; background: var(--white); overflow: hidden; }
+    .example-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--rule); border-radius: 9px; background: var(--surface); overflow: hidden; }
     .example-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 62px; border: solid var(--rule); border-width: 0 1px 1px 0; padding: 10px 15px; }
-    .example-link:hover { background: #eff7f0; }
+    .example-link:hover { background: #1a1e27; }
     .example-link:nth-child(3n) { border-right: 0; }
     .example-link:nth-last-child(-n+3) { border-bottom: 0; }
     .example-link strong { display: block; font-size: 14px; line-height: 1.4; }
     .example-link small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
-    .plot { overflow: auto; background: radial-gradient(circle, #d4ded7 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); scrollbar-color: #9fb5ac #eaf0ea; }
+    .plot { overflow: auto; background: radial-gradient(circle, #2b2f38 0.8px, transparent 1px) 0 0 / 19px 19px var(--diagram); scrollbar-color: #747e91 #12151c; }
     .plot svg { display: block; width: 100%; min-width: 688px; max-width: 1190px; margin: 0 auto; }
     .plot text { font-family: var(--sans); fill: var(--ink); }
     .plot .tech { font-family: var(--mono); }
@@ -102,18 +108,18 @@
     .plot .label, .plot .cell-label { font-size: 14px; font-weight: 620; }
     .plot .label { paint-order: stroke; stroke: var(--diagram); stroke-width: 6px; stroke-linejoin: round; }
     .plot .zone-title { font-size: 14px; fill: var(--muted); font-weight: 670; }
-    .plot .node { fill: var(--white); stroke: #9db0a8; stroke-width: 1.25; }
+    .plot .node { fill: var(--surface); stroke: #747e91; stroke-width: 1.25; }
     .plot .focal { fill: var(--accent-tint); stroke: var(--accent); }
-    .plot .warn { fill: var(--amber-tint); stroke: #ae8268; }
-    .plot .store { fill: #eef3ef; stroke: #78918a; }
+    .plot .warn { fill: var(--amber-tint); stroke: #ba8a69; }
+    .plot .store { fill: #1a1e27; stroke: #747e91; }
     .plot .external { stroke-dasharray: 4 3; }
-    .plot .connector { fill: none; stroke: #627d75; stroke-width: 1.5; }
+    .plot .connector { fill: none; stroke: #8993a4; stroke-width: 1.5; }
     .plot .connector.emphasis { stroke: var(--accent); stroke-width: 1.9; }
     .plot .connector.return { stroke-dasharray: 5 4; }
-    .plot .zone { fill: #eaf1eb; fill-opacity: .67; stroke: #a8b9b1; stroke-dasharray: 5 4; }
-    .plot .zone.optional { fill: #f6f4ec; }
-    .plot .separator { stroke: #bfcec6; stroke-width: 1; }
-    .plot .lifeline { stroke: #99ada4; stroke-width: 1; stroke-dasharray: 4 5; }
+    .plot .zone { fill: #161b25; fill-opacity: .67; stroke: #626d81; stroke-dasharray: 5 4; }
+    .plot .zone.optional { fill: #211b19; }
+    .plot .separator { stroke: #343b48; stroke-width: 1; }
+    .plot .lifeline { stroke: #69768a; stroke-width: 1; stroke-dasharray: 4 5; }
     .plot .dot { fill: var(--accent); }
     .plot-tools { display: none; }
     .notes { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 26px; margin-top: 20px; }
@@ -140,7 +146,7 @@
       .sidebar { position: relative; height: auto; flex-direction: row; justify-content: space-between; align-items: center; border-right: 0; border-bottom: 1px solid var(--rule); gap: 10px; padding: 0 14px; }
       .brand { padding: 13px 0; }
       .sidebar nav { display: none; }
-      .mobile-picker { display: block; width: min(43%, 250px); min-height: 40px; padding: 5px; background: var(--white); border: 1px solid var(--rule); border-radius: 5px; font-size: 13px; }
+      .mobile-picker { display: block; width: min(43%, 250px); min-height: 40px; padding: 5px; background: var(--surface); border: 1px solid var(--rule); border-radius: 5px; font-size: 13px; }
       main { padding-top: 25px; }
     }
     @media (max-width: 870px) {
@@ -166,8 +172,8 @@
       .example-link:nth-child(3n) { border-right-width: 1px; }
       .example-link:nth-child(2n) { border-right-width: 0; }
       .example-link:nth-last-child(3) { border-bottom-width: 1px; }
-      .plot-tools { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 5px; padding: 3px 10px 3px 12px; background: #eef3ee; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--rule); }
-      .plot-tools button { flex: none; min-height: 30px; border: 1px solid #b9cbc0; border-radius: 4px; background: var(--white); color: var(--accent-ink); padding: 3px 8px; cursor: pointer; }
+      .plot-tools { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 5px; padding: 3px 10px 3px 12px; background: #1a1e27; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--rule); }
+      .plot-tools button { flex: none; min-height: 30px; border: 1px solid #545d70; border-radius: 4px; background: var(--surface); color: var(--accent-ink); padding: 3px 8px; cursor: pointer; }
       .plot:not(.zoomed) svg { min-width: 0; }
       .notes { grid-template-columns: 1fr; gap: 14px; }
     }
@@ -186,9 +192,9 @@
   <a class="skip" href="#content">Skip to content</a>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#overview" aria-label="Super Tower architecture overview">
-        <img src="assets/super-tower-logo.png" width="35" height="35" alt="">
-        <span><strong>Super Tower</strong><small>Architecture explorer</small></span>
+      <a class="brand" href="#overview" aria-label="Super Planet architecture overview">
+        <img src="assets/super-planet-logo.png" width="42" height="42" alt="">
+        <span><strong>Super Planet</strong><small>Architecture explorer</small></span>
       </a>
       <nav id="menu" aria-label="Architecture sections"></nav>
       <select id="mobile-picker" class="mobile-picker" aria-label="Choose a diagram"></select>
@@ -196,7 +202,7 @@
     <main id="content" tabindex="-1"></main>
   </div>
   <noscript>
-    <p>Super Tower accepts agent requests over MCP and source-authenticated events and samples over HTTP. PostgreSQL stores records, plans, and goals, and NATS JetStream buffers event intake.</p>
+    <p>Super Planet accepts agent requests over MCP and source-authenticated events and samples over HTTP. PostgreSQL stores records, plans, and goals, and NATS JetStream buffers event intake.</p>
     <p><a href="https://github.com/VitaCrew/Super-Tower/blob/main/docs/first-record.md">Write and read your first MCP record</a></p>
   </noscript>
   <script>
@@ -245,8 +251,8 @@
       return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${id}-title ${id}-desc" data-diagram-type="${type}" viewBox="0 0 960 ${height}">
         <title id="${id}-title">${escapeHtml(views[id].title)}</title><desc id="${id}-desc">${escapeHtml(description)}</desc>
         <defs>
-          <marker id="${id}-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#627d75"/></marker>
-          <marker id="${id}-focus" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#087960"/></marker>
+          <marker id="${id}-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#8993a4"/></marker>
+          <marker id="${id}-focus" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#ff6a2b"/></marker>
         </defs>${body}</svg>`;
     }
 
@@ -331,7 +337,7 @@
       const width = Math.min(176, column - 20);
       const band = lanes.map((label, index) => {
         const y = top + index * row;
-        return `<rect x="24" y="${y}" width="912" height="${row}" fill="${index % 2 ? '#f9fbf8' : '#edf3ed'}"/>
+        return `<rect x="24" y="${y}" width="912" height="${row}" fill="${index % 2 ? '#12151c' : '#181c25'}"/>
           <path class="separator" d="M24 ${y}H936"/>` + svgText(34, y + row / 2 + 5, label, 'zone-title', 'start');
       }).join('');
       const links = paths.map(([from, to, style = '']) => {
@@ -404,7 +410,7 @@
         draw: () => graph('clients', {
           height: 370,
           zones: [[22, 26, 228, 318, 'External inputs'], [340, 26, 248, 318, 'NGINX gateway'],
-            [680, 26, 258, 318, 'Super Tower API']],
+            [680, 26, 258, 318, 'Super Planet API']],
           nodes: [[40, 74, 192, 56, 'User MCP clients', 'Apps · agents', 'external'],
             [40, 164, 192, 56, 'HTTP sources', 'Devices · adapters', 'external'],
             [40, 254, 192, 56, 'External collectors', 'Normalized records', 'external'],
@@ -434,7 +440,7 @@
         ],
         related: ['clients', 'identity', 'access'],
         draw: () => sequence('connection', [
-          ['User MCP', 'OIDC user token'], ['Super Tower API', 'Source credentials'], ['Device or collector', 'Claim recipient']
+          ['User MCP', 'OIDC user token'], ['Super Planet API', 'Source credentials'], ['Device or collector', 'Claim recipient']
         ], [
           [0, 1, 'begin_data_connection'],
           [1, 0, 'Single-use claim code', 'return'],
@@ -445,7 +451,7 @@
       },
       identity: {
         title: 'Identity and account binding', short: 'Identity and access', type: 'architecture',
-        intro: 'Super Tower links external OIDC identities to internal subjects and applies policy to external account IDs.',
+        intro: 'Super Planet links external OIDC identities to internal subjects and applies policy to external account IDs.',
         caption: 'An operator provisions the identity. MCP checks its active link and access on each request.',
         notes: ['`provision-person` checks client restrictions and ID length and format for each type in `external_bindings`. When allowed, it stores the `identity_link` and associated external account bindings.', 'MCP uses the verified OIDC `issuer`, `client_id`, and `sub` to resolve the active subject and account links. It then checks scopes, active domain consent, and OpenFGA relationships.'],
         sources: [runtime, ['../services/watch-tower-api/src/provision.rs', 'Identity provisioning and binding policy'],
@@ -471,7 +477,7 @@
       ingestion: {
         title: 'Event ingestion and storage', short: 'Event ingestion', type: 'data-flow',
         intro: 'The gateway forwards source-authenticated event uploads and user MCP calls to the API.',
-        caption: 'Super Tower validates events, queues them in JetStream, and acknowledges delivery after the writer commits to PostgreSQL.',
+        caption: 'Super Planet validates events, queues them in JetStream, and acknowledges delivery after the writer commits to PostgreSQL.',
         notes: [
           'Sources and external adapters send normalized events with source credentials to `/ingest/v1/events`.',
           'MCP checks user identity and domain write access. The HTTP event endpoint checks the source, subject, domain, and allowed event kinds before accepting the payload.',
@@ -482,7 +488,7 @@
         related: ['clients', 'delivery', 'identity', 'series'],
         draw: () => graph('ingestion', {
           height: 348,
-          zones: [[22, 26, 200, 296, 'Event sources'], [454, 26, 484, 296, 'Super Tower · event processing']],
+          zones: [[22, 26, 200, 296, 'Event sources'], [454, 26, 484, 296, 'Super Planet · event processing']],
           nodes: [[36, 74, 172, 56, 'MCP client', 'write_data_event', 'external'],
             [36, 164, 172, 56, 'HTTP uploads', 'Source bearer', 'external'],
             [36, 250, 172, 56, 'External adapters', 'Normalized events', 'external'],
@@ -502,13 +508,13 @@
         title: 'MCP authorization', short: 'Access and consent', type: 'flowchart',
         intro: 'Access to personal records requires an authenticated user, the required scopes, active consent, and the appropriate domain relationship.',
         caption: 'This example shows an MCP request for personal records. A failed check denies the operation.',
-        notes: ['Resolve the OIDC account to a Super Tower subject. Apply the read or write scopes required by the tool.', 'Revoking consent blocks subsequent access in that scope. Provider permissions also apply to linked provider data.'],
+        notes: ['Resolve the OIDC account to a Super Planet subject. Apply the read or write scopes required by the tool.', 'Revoking consent blocks subsequent access in that scope. Provider permissions also apply to linked provider data.'],
         sources: [runtime, ['../services/watch-tower-api/openfga/README.md', 'OpenFGA model'], did],
         related: ['identity', 'ingestion'],
         draw: () => graph('access', {
           height: 464,
           nodes: [[272, 24, 216, 44, 'MCP record request', '', 'terminal'],
-            [244, 100, 272, 68, 'Authenticate and link', 'OIDC → Super Tower subject'],
+            [244, 100, 272, 68, 'Authenticate and link', 'OIDC → Super Planet subject'],
             [208, 204, 344, 104, 'Access granted?', 'Scopes · consent · OpenFGA', 'decision focal'],
             [264, 368, 232, 56, 'Run operation', '', 'terminal focal'],
             [640, 228, 224, 56, 'Deny access', '', 'terminal warn']],
@@ -550,17 +556,17 @@
             labels: [[322, 123, 'data.minutes > 0', 'label tech'], [636, 123, 'data.minutes ≥ 30', 'label tech'],
               [480, 216, 'Input kind  reading.session', 'node-sub tech']]
           });
-          return data.replace('</svg>', '<circle cx="54" cy="138" r="5" fill="#142f36"/></svg>');
+          return data.replace('</svg>', '<circle cx="54" cy="138" r="5" fill="#f4f5f7"/></svg>');
         }
       },
       workflow: {
         title: 'Follow-up delivery and execution', short: 'Follow-up workflow', type: 'swimlane',
-        intro: 'Super Tower manages requests and permissions. A connected Workflow worker executes the run.',
-        caption: 'A decision creates a request. Super Tower checks access before delivery, then the external worker runs the Workflow and reports the result.',
+        intro: 'Super Planet manages requests and permissions. A connected Workflow worker executes the run.',
+        caption: 'A decision creates a request. Super Planet checks access before delivery, then the external worker runs the Workflow and reports the result.',
         notes: ['Delivery rechecks current consent, rule version, and the source record revision.', 'A source correction can require cancellation of an earlier request. The worker reports the cancellation and any required compensation.'],
         sources: [workflowDelivery],
         draw: () => gridDiagram('workflow', {
-          lanes: ['Super Tower', 'Workflow worker'], stages: ['Match', 'Delivery', 'Run', 'Outcome'],
+          lanes: ['Super Planet', 'Workflow worker'], stages: ['Match', 'Delivery', 'Run', 'Outcome'],
           cells: [[0, 0, 'Create request', 'Rule · goal · review'], [0, 1, 'Recheck access', 'Consent · source revision', 'focal'],
             [1, 2, 'Run Workflow', 'Request key · heartbeat'], [0, 3, 'Record outcome', 'Status · MCP record']],
           paths: [[[0, 0], [0, 1]], [[0, 1], [1, 2], 'emphasis'], [[1, 2], [0, 3]]]
@@ -591,7 +597,7 @@
         notes: ['Sources and external adapters submit samples with the matching source credentials to `/ingest/v1/series`.', 'Authorized MCP tools can write directly through the API and query by time range and optional `source_id`. Connector samples carry available provenance.'],
         sources: [['generic-event-ingestion.md#send-samples-over-http', 'Series writes and queries'], runtime],
         related: ['clients', 'ingestion'],
-        draw: () => sequence('series', [['Data source', 'HTTP · source token'], ['NGINX gateway', 'Forward HTTP'], ['Super Tower API', 'Access · sample schema'], ['Series store', 'PostgreSQL'], ['MCP client', 'User access']], [
+        draw: () => sequence('series', [['Data source', 'HTTP · source token'], ['NGINX gateway', 'Forward HTTP'], ['Super Planet API', 'Access · sample schema'], ['Series store', 'PostgreSQL'], ['MCP client', 'User access']], [
           [0, 1, 'Submit samples'], [1, 2, '/ingest/v1/series'], [2, 3, 'Store batch', 'emphasis'],
           [4, 2, 'get_data_series'], [2, 3, 'Read samples'], [3, 2, 'Samples', 'return'],
           [2, 4, 'Samples and provenance', 'return emphasis']])
@@ -649,7 +655,7 @@
         sources: [['../GLOSSARY.md', 'Recurring actions and goal periods'], ['../services/watch-tower-api/src/timetable/goals.rs', 'Goal definition and evaluation'], stateMachines],
         related: ['timetable', 'workflow', 'rules'],
         draw: () => gridDiagram('goals', {
-          lanes: ['External client', 'Super Tower'], stages: ['Setup', 'Progress', 'Period closes', 'Follow-up'],
+          lanes: ['External client', 'Super Planet'], stages: ['Setup', 'Progress', 'Period closes', 'Follow-up'],
           cells: [[0, 0, 'Register action', 'Goal · time zone'],
             [1, 1, 'Period progress', 'Records · events · CEL'],
             [0, 2, 'Evaluate period', 'evaluate_data_habit'],
@@ -672,7 +678,7 @@
           zones: [[244, 24, 418, 330, 'API process · Rust']],
           nodes: [[34, 75, 160, 58, 'Apps and agents', 'Via the gateway', 'external'],
             [34, 166, 160, 58, 'HTTP sources', 'Events · samples', 'external'],
-            [276, 75, 180, 58, 'Super Tower API', 'Access · reads · writes', 'focal'],
+            [276, 75, 180, 58, 'Super Planet API', 'Access · reads · writes', 'focal'],
             [276, 224, 180, 62, 'Shared core', 'Contracts · schemas · CEL'],
             [480, 224, 150, 62, 'Event writer', 'Background task'],
             [738, 75, 184, 58, 'JetStream', 'Registered events'],
@@ -698,7 +704,7 @@
           zones: [[248, 28, 680, 188, 'Docker Compose · private network']],
           nodes: [[36, 74, 176, 56, 'Local clients', 'MCP · HTTP', 'external'],
             [270, 74, 146, 56, 'Gateway', 'NGINX'],
-            [480, 74, 150, 56, 'Super Tower API', 'Rust', 'focal'],
+            [480, 74, 150, 56, 'Super Planet API', 'Rust', 'focal'],
             [704, 58, 174, 52, 'DB', 'TimescaleDB · PG 17', 'store'],
             [704, 126, 174, 52, 'JetStream', 'NATS']],
           paths: [[[[212, 102], [270, 102]], 'emphasis'],
@@ -743,7 +749,7 @@
         sources: [['../example/meal-and-nutrition.md', 'Meal logging example'], ['../example/water-intake.md', 'Hydration example'], runtime],
         related: ['records', 'timetable'],
         draw: () => gridDiagram('nutrition', {
-          lanes: ['User', 'AI agent', 'Super Tower'], stages: ['Input', 'Confirm', 'Store', 'Query'],
+          lanes: ['User', 'AI agent', 'Super Planet'], stages: ['Input', 'Confirm', 'Store', 'Query'],
           cells: [[0, 0, 'Describe meal', '150 g brown rice'], [0, 1, 'Confirm portion', 'Catalog if needed'],
             [1, 1, 'Request write', 'Send confirmed data'], [2, 2, 'Save meal', 'write_data_record', 'focal'],
             [2, 3, 'Daily nutrition totals', 'Energy · macros']],
@@ -768,7 +774,7 @@
         notes: ['The user grants the required provider permissions. The collector preserves upstream IDs and versions.', 'In Compose, the NGINX gateway forwards sample uploads to the API. Record operations use authorized MCP or the managed records API for a managed source. See the README for verification coverage from device connection through background sync.'],
         sources: [['../example/wearable-activity.md', 'Wearable activity example'], ingestion],
         related: ['clients', 'series', 'access'],
-        draw: () => sequence('wearable', [['AI agent', 'User request'], ['Super Tower', 'Shared intake · queries'], ['External collector', 'Auth · normalization'], ['External provider', 'Wearable data']], [
+        draw: () => sequence('wearable', [['AI agent', 'User request'], ['Super Planet', 'Shared intake · queries'], ['External collector', 'Auth · normalization'], ['External provider', 'Wearable data']], [
           [0, 1, 'Begin connection over MCP'], [1, 0, 'Single-use claim code', 'return'], [0, 2, 'Share code with collector'],
           [2, 1, 'Exchange code for source token'], [2, 3, 'Fetch authorized data'], [3, 2, 'Source records and measurements', 'return'],
           [2, 1, 'Upload samples over HTTP'], [2, 1, 'Submit authorized records'],
@@ -788,7 +794,7 @@
             [66, 210, 288, 90, 'Goal met?', '', 'decision focal'],
             [92, 352, 236, 48, 'Goal met', '', 'terminal focal'],
             [428, 212, 224, 86, 'Follow-up role set?', '', 'decision'],
-            [708, 226, 210, 58, 'Follow-up request', 'Super Tower queue'],
+            [708, 226, 210, 58, 'Follow-up request', 'Super Planet queue'],
             [438, 352, 204, 48, 'Save evaluation', '', 'terminal']],
           paths: [[[[210, 88], [210, 120]]], [[[210, 176], [210, 210]]], [[[210, 300], [210, 352]], 'emphasis'],
             [[[354, 255], [428, 255]]], [[[652, 255], [708, 255]]], [[[540, 298], [540, 352]]]],
@@ -867,15 +873,15 @@
         </a>`;
       }).reverse().join('');
       return `<svg class="stack" viewBox="0 0 600 ${stackHeight}" data-diagram-type="exploded-axonometric" role="group" aria-labelledby="stack-title stack-desc">
-        <title id="stack-title">Super Tower layers</title>
+        <title id="stack-title">Super Planet layers</title>
         <desc id="stack-desc">Exploded axonometric of ${layers.map(layer => layer.name).join(', ')}. Select a layer to open its diagrams.</desc>${guides}${slabs}</svg>`;
     }
 
     function overview() {
       return `<header class="page-head">
-          <p class="eyebrow">Super Tower</p>
-          <h1>System architecture</h1>
-          <p>Super Tower collects data from AI agents and devices and links it to records, plans, goals, and state.</p>
+          <p class="eyebrow">Super Planet</p>
+          <h1>System <em>architecture</em></h1>
+          <p>Super Planet collects data from AI agents and devices and links it to records, plans, goals, and state.</p>
         </header>
         <figure class="panel">
           <div class="panel-head"><h2>Overview</h2><span class="type-tag">Exploded axonometric</span></div>
@@ -961,7 +967,7 @@
       const route = location.hash.slice(1);
       const id = Object.hasOwn(views, route) ? route : 'overview';
       const isOverview = id === 'overview';
-      document.title = `Super Tower · ${isOverview ? 'System architecture' : views[id].title}`;
+      document.title = `Super Planet · ${isOverview ? 'System architecture' : views[id].title}`;
       main.innerHTML = isOverview ? overview() : detail(id);
       if (isOverview) connectLayerHighlights();
       for (const link of menu.querySelectorAll('a')) {

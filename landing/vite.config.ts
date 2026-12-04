@@ -7,6 +7,7 @@ import { defineConfig } from "vite";
 const documentationFiles = {
   "docs/index.html": new URL("../docs/architecture.html", import.meta.url),
   "docs/assets/super-tower-logo.png": new URL("../docs/assets/super-tower-logo.png", import.meta.url),
+  "docs/assets/super-planet-logo.png": new URL("./public/homepage/assets/super-planet-logo.png", import.meta.url),
 };
 
 export default defineConfig({
@@ -15,7 +16,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     {
-      name: "super-tower-docs",
+      name: "super-planet-docs",
       configureServer(server) {
         server.middlewares.use((request, response, next) => {
           const path = request.url?.split("?")[0]?.replace(/^\/(?:Super-Tower\/)?/, "");

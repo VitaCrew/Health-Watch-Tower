@@ -122,12 +122,12 @@
     });
   };
 
-  const exampleMcpUrl = 'https://super-tower.example.com/mcp';
+  const exampleMcpUrl = 'https://super-planet.example.com/mcp';
   const clientSteps = {
-    Claude: 'In Customize → Connectors, add a custom web connector named Super Tower. Use your server’s public HTTPS URL and authorize the connector.',
+    Claude: 'In Customize → Connectors, add a custom web connector named Super Planet. Use your server’s public HTTPS URL and authorize the connector.',
     ChatGPT: 'In a workspace with custom MCP access, open app settings and add a custom MCP server. Use your server’s public HTTPS URL and its configured authentication.',
-    Cursor: 'Add a server named super-tower under mcpServers in your .cursor/mcp.json. Use your HTTPS endpoint as the url, then authorize it in Cursor.',
-    'Grok Bot': 'Add a custom connector to Grok Bot using your server’s HTTPS endpoint and Streamable HTTP. Select the authentication configured for your Super Tower deployment.',
+    Cursor: 'Add a server named super-planet under mcpServers in your .cursor/mcp.json. Use your HTTPS endpoint as the url, then authorize it in Cursor.',
+    'Grok Bot': 'Add a custom connector to Grok Bot using your server’s HTTPS endpoint and Streamable HTTP. Select the authentication configured for your Super Planet deployment.',
   };
   const promptGuides = {
     Hermes: 'https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp',
@@ -137,7 +137,7 @@
   const clientPrompt = $('#client-setup-prompt');
 
   function openClientDialog(name, instructions, docs, prompt = '') {
-    $('#client-setup-title').textContent = `Connect ${name} to Super Tower`;
+    $('#client-setup-title').textContent = `Connect ${name} to Super Planet`;
     $('#client-setup-instructions').textContent = instructions;
     const snippet = $('#client-setup-code');
     snippet.hidden = Boolean(prompt);
@@ -165,7 +165,7 @@
     let resetLabel;
     button.addEventListener('click', async () => {
       const name = button.dataset.clientCopy;
-      const prompt = `Help me connect ${name} to my Super Tower server over MCP. Ask for my HTTPS /mcp endpoint, then guide me through adding a server named super-tower with Streamable HTTP and my deployment’s configured authentication. Follow ${promptGuides[name]}. After I authorize the client, verify the connection by listing the available MCP tools and show me how to ask “How was my day?” with read-only access.`;
+      const prompt = `Help me connect ${name} to my Super Planet server over MCP. Ask for my HTTPS /mcp endpoint, then guide me through adding a server named super-planet with Streamable HTTP and my deployment’s configured authentication. Follow ${promptGuides[name]}. After I authorize the client, verify the connection by listing the available MCP tools and show me how to ask “How was my day?” with read-only access.`;
       try {
         await navigator.clipboard.writeText(prompt);
         $('.client-status').textContent = `${name} setup prompt copied.`;

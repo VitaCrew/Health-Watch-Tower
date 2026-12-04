@@ -123,7 +123,7 @@ function renderSources() {
 
   const ask = element('button', 'Copy AI interview prompt', 'life-text-button');
   ask.type = 'button';
-  ask.addEventListener('click', () => copyText(`Interview me to set up Super Tower, one question at a time. Ask which moments I want my AI to remember, then which apps, devices, and streaming services I use. Research official APIs, exports, and device protocols for those sources. Recommend a first source with the smallest useful data scope. Identify which paths require an external collector or file normalization. Use ${lifeConnectionGuide} for Super Tower. Present the plan before requesting access or writing records.`));
+  ask.addEventListener('click', () => copyText(`Interview me to set up Super Planet, one question at a time. Ask which moments I want my AI to remember, then which apps, devices, and streaming services I use. Research official APIs, exports, and device protocols for those sources. Recommend a first source with the smallest useful data scope. Identify which paths require an external collector or file normalization. Use ${lifeConnectionGuide} for Super Planet. Present the plan before requesting access or writing records.`));
 
   search.addEventListener('input', updateList);
   content.append(search, list, customForm, ask);
@@ -221,5 +221,5 @@ next.addEventListener('click', () => {
   }
 
   const notes = extraEvents.trim() ? `\nOther events to research: ${extraEvents.trim()}` : '';
-  copyText(`Help me connect these sources to my Super Tower timeline.\n\n${selectedSourcesText()}${notes}\n\nStart with one source. Ask me which Super Tower deployment and domain to use. For custom sources, verify the official API, export, or protocol and available fields before proposing a route. Use the smallest scopes and ask before granting access or writing records. Normalize the selected fields, keep stable source IDs and event keys, and confirm one saved record through my authorized MCP session. Super Tower authorization guide: ${lifeConnectionGuide}`);
+  copyText(`Help me connect these sources to my Super Planet timeline.\n\n${selectedSourcesText()}${notes}\n\nStart with one source. Ask me which Super Planet deployment and domain to use. For custom sources, verify the official API, export, or protocol and available fields before proposing a route. Use the smallest scopes and ask before granting access or writing records. Normalize the selected fields, keep stable source IDs and event keys, and confirm one saved record through my authorized MCP session. Super Planet authorization guide: ${lifeConnectionGuide}`);
 });

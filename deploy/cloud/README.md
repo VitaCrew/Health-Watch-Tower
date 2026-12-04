@@ -1,4 +1,4 @@
-# Dedicated Super Tower Hosting
+# Dedicated Super Planet Hosting
 
 Run a customer on a dedicated Linux host with Docker Compose v2 and Python 3.11 or newer. The stack has one gateway, one API, one TimescaleDB server with separate Watch Tower and OpenFGA databases, one OpenFGA service, and one persistent NATS JetStream service. The platform can share an image registry and backup service. Customer databases, brokers, file volumes, and credentials belong to their own project.
 

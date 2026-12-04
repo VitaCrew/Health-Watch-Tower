@@ -1,6 +1,6 @@
 # Original files on record revisions
 
-Super Tower can store originals such as GLB models, videos, and PDFs in a private filesystem volume. PostgreSQL holds the file's metadata and links each file to the revision that references it. The default Compose deployment mounts the `watch-tower-files` volume on the API. For a standalone API, provision a private directory writable by the API user and set `WATCH_TOWER_FILES_DIR`. All API replicas sharing a database must see the same files. Keep this directory outside static web roots.
+Super Planet can store originals such as GLB models, videos, and PDFs in a private filesystem volume. PostgreSQL holds the file's metadata and links each file to the revision that references it. The default Compose deployment mounts the `watch-tower-files` volume on the API. For a standalone API, provision a private directory writable by the API user and set `WATCH_TOWER_FILES_DIR`. All API replicas sharing a database must see the same files. Keep this directory outside static web roots.
 
 ## Upload and attach
 

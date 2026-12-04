@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/assets/super-tower-logo.png" width="120" height="120" alt="Super Tower logo">
+<img src="landing/public/homepage/assets/super-planet-logo.png" width="120" height="120" alt="Super Planet logo">
 
-# Super Tower
+# Super Planet
 
 ### Life goes on. Your AI can catch up
 
@@ -23,7 +23,7 @@ Connect AI agents over MCP and send data from your own apps and devices over HTT
 
 ## 🚀 Quick Start
 
-Run Super Tower locally with Docker Compose. The default stack starts the NGINX gateway, the Super Tower API, NATS JetStream, and PostgreSQL with TimescaleDB.
+Run Super Planet locally with Docker Compose. The default stack starts the NGINX gateway, the Super Planet API, NATS JetStream, and PostgreSQL with TimescaleDB.
 
 ```sh
 git clone https://github.com/VitaCrew/Super-Tower.git
@@ -54,7 +54,7 @@ The health check confirms that the gateway is running. To work with personal rec
 
 ## 🌍 Introduction
 
-Super Tower is an open-source, self-hosted tracker for the data you log with AI and the data that comes from devices, apps, and files. It gives your AI clients access to a shared timeline of records, plans, and goals through MCP.
+Super Planet is an open-source, self-hosted tracker for the data you log with AI and the data that comes from devices, apps, and files. It gives your AI clients access to a shared timeline of records, plans, and goals through MCP.
 
 See how an agent can [link a completed workout to its plan](example/workout-plan-and-actual.md) or [track study time against a weekly goal](example/study-timetable.md). The [example library](example/README.md) uses fictional scenarios to show what an agent can read or write with the appropriate permissions.
 
@@ -116,7 +116,7 @@ Use the [local startup guide](docs/runtime.md#local-startup) to configure `.env`
 
 ## Documentation
 
-[Super Tower Docs](https://vitacrew.github.io/Super-Tower/docs/)
+[Super Planet Docs](https://vitacrew.github.io/Super-Tower/docs/)
 
 ## Contributing
 
@@ -124,4 +124,4 @@ Report bugs and propose changes in [GitHub Issues](https://github.com/VitaCrew/S
 
 ## License
 
-Super Tower is licensed under the [GNU General Public License v3.0](LICENSE).
+Super Planet is licensed under the [GNU General Public License v3.0](LICENSE).
