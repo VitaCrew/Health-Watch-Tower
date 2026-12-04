@@ -61,8 +61,10 @@ pub(crate) async fn defer(tx: &Transaction<'_>, event: &Event) -> Result<bool> {
             let unavailable:bool=tx.query_one("SELECT EXISTS(SELECT FROM watch_tower.ingest_event_key k
                 WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)=($1,$2,$3,$4,$5) AND k.authenticated_source)
                 AND NOT EXISTS(SELECT FROM watch_tower.ingest_source s
+                CROSS JOIN LATERAL watch_tower.lock_ingest_source(s.token_hash) active
                 WHERE (s.subject_id,s.domain_id,s.source_id)=($1,$2,$4)
-                  AND $3=ANY(s.allowed_kinds) AND watch_tower.ingest_source_active(s))",key).await?.get(0);
+                  AND (active.subject_id,active.domain_id,active.source_id)=($1,$2,$4)
+                  AND $3=ANY(active.allowed_kinds))",key).await?.get(0);
             ensure!(!unavailable, "approved event source is unavailable");
         }
         if active {
@@ -143,6 +145,8 @@ pub(crate) async fn review(database: &str, input: &[u8]) -> Result<Value> {
     let pool = crate::store::connect(database).await?;
     let mut db = pool.get().await?;
     let tx = db.transaction().await?;
+    ensure!(crate::jetstream::lock_event_scope(&tx, &r.subject_id, &r.domain_id).await?,
+        "quality decision is unavailable");
     let key: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
         &r.subject_id,
         &r.domain_id,
@@ -174,14 +178,10 @@ pub(crate) async fn review(database: &str, input: &[u8]) -> Result<Value> {
             WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
             &[&r.subject_id,&r.domain_id,&r.kind,&r.source_id,&r.event_key,&next,&r.actor]).await?;
     }
-    tx.commit().await?;
-    drop(db);
     if next == "approved" {
         if let Some(event) = event {
-            crate::jetstream::persist(&pool, &serde_json::from_value(event)?).await?;
-            pool.get()
-                .await?
-                .execute(
+            crate::jetstream::persist_in(&tx, &serde_json::from_value(event)?).await?;
+            tx.execute(
                     "UPDATE watch_tower.event_quality_decision SET event=NULL
                 WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5) AND state='approved'",
                     key,
@@ -189,5 +189,6 @@ pub(crate) async fn review(database: &str, input: &[u8]) -> Result<Value> {
                 .await?;
         }
     }
+    tx.commit().await?;
     Ok(json!({"state":next,"policy_version":policy}))
 }

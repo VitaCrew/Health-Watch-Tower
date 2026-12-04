@@ -456,31 +456,45 @@ async fn monitored_persist(pool:&Pool,event:&Event,backlog:bool)->Result<()> {
 pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
-    if !crate::store::lock_active_subject(&*tx, &event.subject_id).await? {
+    if !lock_event_scope(&tx, &event.subject_id, &event.domain_id).await? {
         // A queued delivery may predate subject erasure. Acknowledge it
         // without recreating the erased subject's records or derived state.
         return Ok(());
     }
-    crate::timetable::goal_followups::lock_domain(&tx, &event.subject_id, &event.domain_id).await?;
+    persist_in(&tx, event).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn lock_event_scope(
+    tx: &tokio_postgres::Transaction<'_>,
+    subject: &str,
+    domain: &str,
+) -> Result<bool> {
+    if !crate::store::lock_active_subject(tx, subject).await? {
+        return Ok(false);
+    }
+    crate::timetable::goal_followups::lock_domain(tx, subject, domain).await?;
+    Ok(true)
+}
+
+/// The caller must hold the event scope through commit.
+pub(crate) async fn persist_in(tx: &tokio_postgres::Transaction<'_>, event: &Event) -> Result<()> {
     let rejection = |error: Rejection| error.into_error("event payload does not match its registered JSON Schema");
-    admission::validate_contract(&*tx, event).await.map_err(rejection)?;
+    admission::validate_contract(tx, event).await.map_err(rejection)?;
     let hash = admission::payload_hash(event)?;
-    match admission::receipt_state(&*tx,event,hash.as_ref()).await? {
+    match admission::receipt_state(tx,event,hash.as_ref()).await? {
         Some((false,_)) => return Err(rejection(Rejection::Replay)),
-        Some((true,true)) => {
-            tx.commit().await?;
-            return Ok(());
-        }
+        Some((true,true)) => return Ok(()),
         _ => {}
     }
-    if crate::data_quality::defer(&tx,event).await? {
-        admission::reserve_receipt(&*tx,event,hash.as_ref()).await.map_err(rejection)?;
-        tx.commit().await?;
+    if crate::data_quality::defer(tx,event).await? {
+        admission::reserve_receipt(tx,event,hash.as_ref()).await.map_err(rejection)?;
         return Ok(());
     }
-    let linked_record_type = admission::validate_plan(&*tx, event).await.map_err(rejection)?;
-    admission::reserve_receipt(&*tx,event,hash.as_ref()).await.map_err(rejection)?;
-    admission::confirm_storage(&*tx, event).await?;
+    let linked_record_type = admission::validate_plan(tx, event).await.map_err(rejection)?;
+    admission::reserve_receipt(tx,event,hash.as_ref()).await.map_err(rejection)?;
+    admission::confirm_storage(tx, event).await?;
     let inserted=tx.execute(
         "INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,schema_version,source_id,event_key,occurred_at,payload)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
@@ -529,7 +543,7 @@ pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
         )
         .await?;
         crate::timetable::goal_followups::reconcile(
-            &tx,
+            tx,
             &event.subject_id,
             &event.domain_id,
             crate::timetable::goal_followups::Change::Plan(&record_type),
@@ -537,16 +551,15 @@ pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
         .await?;
     }
     if inserted > 0 {
-        crate::state_machine::apply_event(&tx, event).await?;
+        crate::state_machine::apply_event(tx, event).await?;
         crate::timetable::goal_followups::reconcile(
-            &tx,
+            tx,
             &event.subject_id,
             &event.domain_id,
             crate::timetable::goal_followups::Change::Event(&event.kind, event.occurred_at),
         )
         .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 

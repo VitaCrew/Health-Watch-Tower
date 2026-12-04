@@ -74,6 +74,35 @@ async fn migration_ledger_detects_drift_and_quality_hold_excludes_then_releases(
     let review =
         br#"{"subject_id":"case","domain_id":"study","kind":"quality-session","source_id":"test",
                     "event_key":"problem","decision":"allow","actor":"fixture"}"#;
+    db.batch_execute(
+        "INSERT INTO watch_tower.ingest_source(token_hash,subject_id,domain_id,source_id,allowed_kinds,enabled)
+         VALUES (decode(repeat('01',32),'hex'),'case','study','test',ARRAY['quality-session'],false);
+         UPDATE watch_tower.ingest_event_key SET authenticated_source=true WHERE event_key='problem';",
+    ).await?;
+    let error = crate::data_quality::review(fixture.url(), review).await
+        .expect_err("a revoked source cannot release a held event");
+    assert_eq!(error.to_string(), "approved event source is unavailable");
+    db.execute("UPDATE watch_tower.ingest_source SET enabled=true WHERE source_id='test'", &[]).await?;
+    assert_eq!(receipt_status().await?, "quality_held");
+    db.batch_execute(
+        "CREATE FUNCTION watch_tower.fixture_block_quality_release() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN RAISE serialization_failure; END $$;
+         CREATE TRIGGER fixture_block_quality_release BEFORE INSERT ON watch_tower.ingest_event
+         FOR EACH ROW EXECUTE FUNCTION watch_tower.fixture_block_quality_release();",
+    ).await?;
+    let error = crate::data_quality::review(fixture.url(), review).await
+        .expect_err("failed storage must roll back the approval");
+    assert!(crate::storage_failure::retryable(&error), "{error:#}");
+    assert_eq!(receipt_status().await?, "quality_held");
+    assert!(db.query_one(
+        "SELECT q.state='held' AND q.event IS NOT NULL AND NOT k.persisted
+         FROM watch_tower.event_quality_decision q JOIN watch_tower.ingest_event_key k
+         USING (subject_id,domain_id,kind,source_id,event_key)", &[],
+    ).await?.get::<_,bool>(0));
+    db.batch_execute(
+        "DROP TRIGGER fixture_block_quality_release ON watch_tower.ingest_event;
+         DROP FUNCTION watch_tower.fixture_block_quality_release();",
+    ).await?;
     assert_eq!(
         crate::data_quality::review(fixture.url(), review).await?["state"],
         "approved"
@@ -92,6 +121,10 @@ async fn migration_ledger_detects_drift_and_quality_hold_excludes_then_releases(
         1
     );
     assert_eq!(receipt_status().await?, "stored");
+    assert!(db.query_one(
+        "SELECT state='approved' AND event IS NULL FROM watch_tower.event_quality_decision WHERE event_key='problem'",
+        &[],
+    ).await?.get::<_,bool>(0));
     db.batch_execute("ALTER TABLE watch_tower.record_erasure_tombstone DISABLE TRIGGER erase_record_source_aliases").await?;
     let (mut raw, conn) = tokio_postgres::connect(fixture.url(), NoTls).await?;
     tokio::spawn(conn);
