@@ -43,7 +43,7 @@ pub(super) async fn configure(pool: &Pool, args: &Value) -> Result<Value> {
 }
 
 pub(crate) async fn enrich(
-    db: &tokio_postgres::Client,
+    db: &impl tokio_postgres::GenericClient,
     subject: &str,
     domain: &str,
     items: &mut [Value],
@@ -60,13 +60,9 @@ pub(crate) async fn enrich(
          WHERE (w.subject_id,w.domain_id,w.source_id,w.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id))
        WHEN 'series' THEN (SELECT max(w.window_end) FROM watch_tower.series_empty_window w
          WHERE (w.subject_id,w.domain_id,w.source_id,w.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id)) END AS coverage,
-      p.storage='event' AND EXISTS(SELECT FROM watch_tower.ingest_event_key k
+      p.storage='event' AND EXISTS(SELECT FROM watch_tower.pending_ingest_event_storage k
         WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id)
-          AND NOT k.persisted AND k.queued_at IS NOT NULL AND k.storage_failed_at IS NULL
-          AND k.occurred_at>=now()-make_interval(secs=>p.max_age_seconds)
-          AND NOT EXISTS(SELECT FROM watch_tower.event_quality_decision q
-              WHERE (q.subject_id,q.domain_id,q.kind,q.source_id,q.event_key)=(k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)
-                 AND q.state IN ('held','rejected')))
+          AND k.occurred_at>=now()-make_interval(secs=>p.max_age_seconds))
       FROM watch_tower.source_freshness_policy p
       WHERE (p.subject_id,p.domain_id)=($1,$2) AND p.source_id=ANY($3::text[])",
       &[&subject,&domain,&sources]).await?;

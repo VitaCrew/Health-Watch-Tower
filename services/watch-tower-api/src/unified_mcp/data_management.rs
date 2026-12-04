@@ -123,8 +123,14 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
         .get("after_source_id")
         .map(|_| required(args, "after_source_id"))
         .transpose()?;
-    let db = pool.get().await?;
-    let rows = db.query(
+    let mut db = pool.get().await?;
+    let tx = db
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await?;
+    let rows = tx.query(
         "WITH sources AS (
             SELECT source_id,mode,status,events,series,records
             FROM watch_tower.data_source_status WHERE (subject_id,domain_id)=($1,$2)
@@ -156,13 +162,8 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
                 END,
             'last_stored_at',a.stored_at,
             'awaiting_event_storage',t.storage='event' AND EXISTS(
-                SELECT FROM watch_tower.ingest_event_key k
-                WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)
-                  AND NOT k.persisted AND k.queued_at IS NOT NULL AND k.storage_failed_at IS NULL
-                  AND NOT EXISTS(SELECT FROM watch_tower.event_quality_decision q
-                    WHERE (q.subject_id,q.domain_id,q.kind,q.source_id,q.event_key)=
-                          (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)
-                      AND q.state IN ('held','rejected'))),
+                SELECT FROM watch_tower.pending_ingest_event_storage k
+                WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)),
             'last_event_storage_failure_at',CASE WHEN t.storage='event' THEN
                 (SELECT max(storage_failed_at) FROM watch_tower.ingest_event_key k
                  WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id))
@@ -195,7 +196,8 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
             })
         })
         .collect();
-    crate::data_flow::enrich(&db,subject,domain,&mut items).await?;
+    crate::data_flow::enrich(&*tx,subject,domain,&mut items).await?;
+    tx.commit().await?;
     for source in &mut items {
         let active = source["status"] == "active";
         if let Some(types) = source["types"].as_array_mut() {
@@ -355,6 +357,39 @@ async fn data_contract_and_source_evidence_follow_writes_and_retention() -> Resu
     assert!(before["items"][0]["types"][0]["last_stored_at"].is_string());
     assert!(before["items"][0]["types"][1]["last_stored_at"].is_string());
     assert_eq!(before["items"][0]["types"][0]["diagnosis"]["status"], "storage_observed");
+
+    let tx = db.transaction().await?;
+    let pending = crate::jetstream::Event {
+        subject_id: subject.into(),
+        domain_id: domain.into(),
+        kind: "reading".into(),
+        schema_version: 1,
+        source_id: source.into(),
+        event_key: "awaiting-expiry".into(),
+        occurred_at: now - chrono::Duration::minutes(90),
+        payload: json!({}),
+        plan_id: None,
+    };
+    crate::ingest::admission::admit(&*tx, &[pending]).await
+        .map_err(|failure| failure.rejection.into_error("pending receipt was rejected"))?;
+    tx.execute(
+        "UPDATE watch_tower.ingest_event_key SET queued_at=now()
+         WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,'reading',$3,'awaiting-expiry')",
+        &[&subject,&domain,&source],
+    ).await?;
+    tx.execute(
+        "INSERT INTO watch_tower.source_freshness_policy
+          (subject_id,domain_id,source_id,storage,type_id,max_age_seconds,effective_at)
+         VALUES($1,$2,$3,'event','reading',6000,now()-interval '1 day')",
+        &[&subject,&domain,&source],
+    ).await?;
+    tx.commit().await?;
+    let queued = source_overview(&pool, subject, &query).await?;
+    let event = &queued["items"][0]["types"][0];
+    assert_eq!(event["awaiting_event_storage"], true);
+    assert_eq!(event["freshness"]["status"], "awaiting_storage");
+    assert_eq!(event["diagnosis"]["status"], "awaiting_storage");
+
     db.batch_execute(
         "UPDATE watch_tower.ingest_type SET retention='1 hour' WHERE domain_id='catalog-test';
          UPDATE watch_tower.timetable_record_type SET retention='1 hour' WHERE domain_id='catalog-test';",
@@ -362,11 +397,16 @@ async fn data_contract_and_source_evidence_follow_writes_and_retention() -> Resu
     let after = source_overview(&pool, subject, &query).await?;
     assert!(after["items"][0]["types"][0]["last_stored_at"].is_null());
     assert!(after["items"][0]["types"][1]["last_stored_at"].is_null());
-    assert_eq!(after["items"][0]["types"][0]["diagnosis"]["status"], "no_storage_evidence");
+    let event = &after["items"][0]["types"][0];
+    assert_eq!(event["awaiting_event_storage"], false);
+    assert_eq!(event["freshness"]["status"], "source_delayed");
+    assert_eq!(event["diagnosis"]["status"], "source_delayed");
     assert!(db
         .query_one(
             "SELECT EXISTS(SELECT FROM watch_tower.ingest_event WHERE domain_id=$1)
-            AND EXISTS(SELECT FROM watch_tower.series_sample WHERE domain_id=$1)",
+            AND EXISTS(SELECT FROM watch_tower.series_sample WHERE domain_id=$1)
+            AND EXISTS(SELECT FROM watch_tower.ingest_event_key
+                WHERE domain_id=$1 AND event_key='awaiting-expiry' AND NOT persisted)",
             &[&domain],
         )
         .await?

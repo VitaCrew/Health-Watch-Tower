@@ -246,14 +246,14 @@ async fn source_order_freshness_and_dirty_rollup_handle_late_data() -> Result<()
     let mut overview = vec![
         json!({"source_id":source,"status":"active","types":[{"storage":"event","type_id":kind}]}),
     ];
-    super::enrich(&db, subject, domain, &mut overview).await?;
+    super::enrich(&**db, subject, domain, &mut overview).await?;
     assert_eq!(overview[0]["types"][0]["freshness"]["status"], "warming_up");
     db.execute(
         "UPDATE watch_tower.source_freshness_policy SET effective_at=now()-interval '1 day'",
         &[],
     )
     .await?;
-    super::enrich(&db, subject, domain, &mut overview).await?;
+    super::enrich(&**db, subject, domain, &mut overview).await?;
     assert_eq!(
         overview[0]["types"][0]["freshness"]["status"],
         "source_delayed"
@@ -263,7 +263,7 @@ async fn source_order_freshness_and_dirty_rollup_handle_late_data() -> Result<()
     let complete_end = now() - Duration::seconds(2);
     db.execute("INSERT INTO watch_tower.source_sync_window(subject_id,domain_id,source_id,kind,window_start,window_end)
         VALUES($1,$2,$3,$4,$5,$6)",&[&subject,&domain,&source,&kind,&complete_start,&complete_end]).await?;
-    super::enrich(&db, subject, domain, &mut overview).await?;
+    super::enrich(&**db, subject, domain, &mut overview).await?;
     assert_eq!(
         overview[0]["types"][0]["freshness"]["status"],
         "covered_without_recent_observation"

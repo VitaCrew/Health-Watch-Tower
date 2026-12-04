@@ -190,6 +190,20 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             Ok(())
         },
     ).await?;
+    apply_checked_schema_change(
+        &tx,
+        apply,
+        "20261204-pending-ingest-event-storage",
+        include_str!("../migrations/pending-ingest-event-storage.sql"),
+        async {
+            let defined: bool = tx.query_one(
+                "SELECT to_regclass('watch_tower.pending_ingest_event_storage') IS NOT NULL",
+                &[],
+            ).await?.get(0);
+            ensure!(defined, "pending ingest event storage view is missing");
+            Ok(())
+        },
+    ).await?;
     tx.commit().await?;
     Ok(())
 }
