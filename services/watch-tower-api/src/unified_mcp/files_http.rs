@@ -491,12 +491,9 @@ async fn download(
     };
     let uri = format!("watchtower://record/{domain}/{record}/{revision}");
     let target = resources::parse(&uri).map_err(|_| StatusCode::NOT_FOUND.into_response())?;
-    let metadata = resources::read(&access, &bindings, target)
+    let metadata = resources::read_document(&access, &bindings, &target)
         .await
         .map_err(internal)?
-        .and_then(|result| {
-            serde_json::from_str::<Value>(result["contents"][0]["text"].as_str()?).ok()
-        })
         .and_then(|result| {
             result["attachments"].as_array()?.iter().find_map(|file| {
                 if file["id"] == id {

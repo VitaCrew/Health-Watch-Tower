@@ -35,9 +35,9 @@ async fn revision_attachments(
     access: &Access<'_>, bindings: &crate::store::AccountBindings, domain: &str, record: &str, revision: i64,
 ) -> Result<Value> {
     let uri = format!("{RECORD}{}/{}/{revision}", URL_SAFE_NO_PAD.encode(domain), URL_SAFE_NO_PAD.encode(record));
-    let result = read(access, bindings, parse(&uri)?).await?.context("record revision is unavailable")?;
-    let record: Value = serde_json::from_str(result["contents"][0]["text"].as_str().context("record revision is unavailable")?)?;
-    Ok(record.get("attachments").cloned().unwrap_or_else(||json!([])))
+    let mut document = read_document(access, bindings, &parse(&uri)?)
+        .await?.context("record revision is unavailable")?;
+    Ok(document.as_object_mut().and_then(|body| body.remove("attachments")).unwrap_or_else(||json!([])))
 }
 
 pub(super) async fn restore_attachments(
@@ -158,19 +158,24 @@ pub(super) async fn read(
     bindings: &crate::store::AccountBindings,
     target: ResourceUri<'_>,
 ) -> Result<Option<Value>> {
-    let ResourceUri {
-        uri,
-        domain,
-        id,
-        version,
-        storage,
-    } = target;
+    let document = read_document(access, bindings, &target).await?;
+    Ok(document.map(|body| {
+        json!({"contents":[{"uri":target.uri,"mimeType":"application/json","text":body.to_string()}]})
+    }))
+}
+
+pub(super) async fn read_document(
+    access: &Access<'_>,
+    bindings: &crate::store::AccountBindings,
+    target: &ResourceUri<'_>,
+) -> Result<Option<Value>> {
+    let domain = target.domain.as_str();
     let Some(subject) = access.subject else {
         return Ok(None);
     };
-    let (allowed, consent) = access.call(Policy::DomainRead, &domain).await?;
+    let (allowed, consent) = access.call(Policy::DomainRead, domain).await?;
     let restricted =
-        crate::sharing::restricted(access.pool, subject, &access.principal.client_id, &domain)
+        crate::sharing::restricted(access.pool, subject, &access.principal.client_id, domain)
             .await?
             .is_some();
     let allowed = allowed && !restricted;
@@ -178,7 +183,7 @@ pub(super) async fn read(
         actor_id: access.principal.actor_id.clone(),
         subject_id: Some(subject.to_owned()),
         operation: "resources/read".into(),
-        resource_id: if storage.is_some() {
+        resource_id: if target.storage.is_some() {
             "data-contract"
         } else {
             "record-revision"
@@ -192,30 +197,33 @@ pub(super) async fn read(
         if !allowed {
             return Ok(None);
         }
-        if let Some(storage) = storage {
-            let mut args = json!({"domain_id":domain,"storage":storage,"type_id":id});
+        if let Some(storage) = target.storage {
+            let mut args = json!({"domain_id":domain,"storage":storage,"type_id":target.id});
             let field = if storage=="event" { "schema_version" } else { "contract_version" };
-            args[field] = json!(version);
+            args[field] = json!(target.version);
             return match super::data_management::describe_type(access.pool,&args).await {
-                Ok(contract) => Ok(Some(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":contract.to_string()}]}))),
+                Ok(contract) => Ok(Some(contract)),
                 Err(error) if matches!(error.to_string().as_str(),"registered data type not found"|"contract version not found") => Ok(None),
                 Err(error) => Err(error),
             };
         }
-        let record = id;
-        let revision = version;
-        let db = access.pool.get().await?;
-        let row = db.query_opt(
+        let record = target.id.as_str();
+        let revision = target.version;
+        let mut db = access.pool.get().await?;
+        let tx = db.build_transaction().read_only(true)
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).start().await?;
+        let row = tx.query_opt(
             "SELECT snapshot->'payload',snapshot->>'occurred_at',changed_at
                FROM watch_tower.visible_record_revision($1,$2,$3,$4,$5)",
             &[&subject,&domain,&record,&revision,&json!(bindings)],
         ).await?;
         let Some(row) = row else { return Ok(None) };
-        let mut text = json!({"id":record,"revision":revision,"payload":row.get::<_,Value>(0),
+        let mut document = json!({"id":record,"revision":revision,"payload":row.get::<_,Value>(0),
             "occurred_at":row.get::<_,String>(1),"revision_recorded_at":row.get::<_,chrono::DateTime<chrono::Utc>>(2)});
-        let attachments = crate::record_files::list(&**db, subject, &domain, &record, revision).await?;
-        if !attachments.is_empty() { text["attachments"] = json!(attachments); }
-        Ok(Some(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":text.to_string()}]})))
+        let attachments = crate::record_files::list(&*tx, subject, domain, record, revision).await?;
+        tx.commit().await?;
+        if !attachments.is_empty() { document["attachments"] = json!(attachments); }
+        Ok(Some(document))
     }.await;
     crate::store::finish_audit(
         access.pool,
