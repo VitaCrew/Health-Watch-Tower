@@ -264,7 +264,8 @@ async fn reserve(
                  JOIN watch_tower.record r ON (r.subject_id,r.domain_id,r.id)=(f.subject_id,f.domain_id,f.record_id)
                  WHERE (f.id,f.subject_id,f.domain_id,f.record_type,f.uploader)=($1,$2,$3,$4,$5)
                    AND f.ready_at IS NOT NULL AND f.original_file_id IS NULL
-                   AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
+                   AND EXISTS (SELECT 1 FROM watch_tower.retained_record visible
+                       WHERE (visible.subject_id,visible.domain_id,visible.id)=(r.subject_id,r.domain_id,r.id))
                  FOR SHARE OF f,r",
                 &[&original,&access.subject,&domain,&req.record_type,&access.actor],
             ).await.map_err(internal)?.ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
@@ -289,6 +290,8 @@ async fn reserve(
           AND file.variant_role IS NOT DISTINCT FROM EXCLUDED.variant_role
           AND file.variant_version IS NOT DISTINCT FROM EXCLUDED.variant_version
           AND ((file.record_id IS NOT NULL AND file.ready_at IS NOT NULL) OR file.expires_at>clock_timestamp())
+          AND (file.record_id IS NULL OR EXISTS (SELECT 1 FROM watch_tower.retained_record visible
+               WHERE (visible.subject_id,visible.domain_id,visible.id)=(file.subject_id,file.domain_id,file.record_id)))
         RETURNING file.id,file.ready_at IS NOT NULL,file.expires_at,file.committed_offset",
         &[&id,&access.subject,&domain,&req.record_type,&access.actor,&req.request_key,
           &req.filename,&req.media_type,&req.byte_count,&req.sha256,&parent,&req.original_file_id,&req.variant_role,&version])
@@ -348,9 +351,8 @@ async fn upload(
         .query_opt(
             "SELECT f.byte_count,f.sha256,f.committed_offset FROM watch_tower.record_file f
         WHERE f.id=$1 AND ((f.record_id IS NOT NULL AND f.ready_at IS NOT NULL) OR f.expires_at>clock_timestamp())
-          AND (f.original_file_id IS NULL OR EXISTS (SELECT 1 FROM watch_tower.record r
-            WHERE (r.subject_id,r.domain_id,r.id)=(f.subject_id,f.domain_id,f.record_id)
-              AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL))
+          AND (f.record_id IS NULL OR EXISTS (SELECT 1 FROM watch_tower.retained_record visible
+            WHERE (visible.subject_id,visible.domain_id,visible.id)=(f.subject_id,f.domain_id,f.record_id)))
         FOR UPDATE OF f",
             &[&id],
         )
