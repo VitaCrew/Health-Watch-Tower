@@ -34,11 +34,14 @@ async fn lock_policy(
     subject: &str,
     domain: &str,
     client: &str,
+    shared: bool,
 ) -> Result<()> {
     tx.query_one(
-        "SELECT pg_advisory_xact_lock(hashtextextended(
-            jsonb_build_array('data-sharing-policy',$1::text,$2::text,$3::text)::text,0))",
-        &[&subject,&domain,&client],
+        "SELECT CASE WHEN $4 THEN pg_advisory_xact_lock_shared(scope)
+                           ELSE pg_advisory_xact_lock(scope) END
+         FROM (SELECT hashtextextended(
+             jsonb_build_array('data-sharing-policy',$1::text,$2::text,$3::text)::text,0) AS scope) AS policy",
+        &[&subject,&domain,&client,&shared],
     ).await?;
     Ok(())
 }
@@ -88,7 +91,7 @@ pub(crate) async fn configure(database_url: &str, input: &[u8]) -> Result<Value>
             "unknown shared payload field"
         );
     }
-    lock_policy(&tx, &subject_id, &domain_id, &client_id).await?;
+    lock_policy(&tx, &subject_id, &domain_id, &client_id, false).await?;
     let changed=tx.execute("INSERT INTO watch_tower.data_sharing_policy(subject_id,domain_id,client_id,policy) VALUES($1,$2,$3,$4)
         ON CONFLICT(subject_id,domain_id,client_id) DO UPDATE SET
            policy=excluded.policy,policy_version=watch_tower.data_sharing_policy.policy_version+1
@@ -113,8 +116,29 @@ pub(crate) async fn restricted(
     domain: &str,
 ) -> Result<Option<Value>> {
     let db = pool.get().await?;
+    restriction(&**db, subject, client, domain).await
+}
+
+pub(crate) async fn restriction(
+    db: &impl tokio_postgres::GenericClient,
+    subject: &str,
+    client: &str,
+    domain: &str,
+) -> Result<Option<Value>> {
     Ok(db.query_opt("SELECT policy FROM watch_tower.data_sharing_policy WHERE (subject_id,domain_id,client_id)=($1,$2,$3)",
         &[&subject,&domain,&client]).await?.map(|row|row.get(0)))
+}
+
+pub(crate) async fn lock_unrestricted(
+    tx: &tokio_postgres::Transaction<'_>,
+    subject: &str,
+    client: &str,
+    domain: &str,
+) -> Result<()> {
+    lock_policy(tx, subject, domain, client, true).await?;
+    ensure!(restriction(tx, subject, client, domain).await?.is_none(),
+        "this client can only use the scoped record view");
+    Ok(())
 }
 
 pub(crate) async fn read(
@@ -374,7 +398,7 @@ pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value
             );
             let tx = db.transaction().await?;
             ensure!(crate::store::lock_active_subject(&*tx, &subject_id).await?, "subject is unavailable");
-            lock_policy(&tx, &subject_id, &domain_id, &recipient).await?;
+            lock_policy(&tx, &subject_id, &domain_id, &recipient, false).await?;
             let row=tx.query_opt(
                 "WITH target AS MATERIALIZED (
                     SELECT r.subject_id,r.domain_id,r.id,r.record_type,r.occurred_at FROM watch_tower.record r
