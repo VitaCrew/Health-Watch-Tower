@@ -1,7 +1,8 @@
 /* Lumen landing: motion, scroll choreography, mini-UIs */
 (() => {
-  gsap.registerPlugin(ScrollTrigger, SplitText);
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const hasMotion = window.gsap && window.ScrollTrigger && window.SplitText && window.Lenis;
+  const reduce = !hasMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (hasMotion) gsap.registerPlugin(ScrollTrigger, SplitText);
   const fine = matchMedia('(pointer: fine)').matches;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -39,7 +40,7 @@
    */
   $$('a[href^="#"]').forEach((a) => a.addEventListener('click', (e) => {
     const id = a.getAttribute('href');
-    if (id.length < 2) return;
+    if (id.length < 2 || id === '#alert-demo' || id === '#cta') return;
     const el = $(id); if (!el) return;
     e.preventDefault();
     lenis ? lenis.scrollTo(el, { offset: id === '#top' ? 0 : -20, duration: 1.6 }) : el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' });
@@ -218,7 +219,6 @@
     };
     bindSceneProgress('hero', { trigger: '.hero', start: 'top top', endTrigger: '.morph', end: 'top top', scrub: true });
     bindSceneProgress('morphIn', { trigger: '.morph', start: 'top bottom', end: 'top top' });
-    bindSceneProgress('cta', { trigger: '.cta', start: 'top bottom', end: 'top 15%' });
 
     /* Pinned morph: halo -> globe -> timeline with holds between */
     /**
@@ -257,7 +257,6 @@
     gsap.from('.logos', { opacity: 0, y: 20, duration: 1.2, ease: 'power3.out', delay: 1.2 });
 
     /* CTA headline grows slightly as the core rises */
-    gsap.fromTo('.cta h2', { scale: 0.92 }, { scale: 1, ease: 'none', scrollTrigger: { trigger: '.cta', start: 'top bottom', end: 'top 20%', scrub: true } });
 
     /* Footer wordmark rises */
     /**
