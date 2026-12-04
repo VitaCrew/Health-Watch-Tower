@@ -290,33 +290,11 @@ pub async fn query(
     )
     .context("invalid series query range or offset")?;
     let client = pool.get().await?;
-    let fetch = window.limit + 1;
-    let rows = client
-        .query(
-            "SELECT s.occurred_at,s.sample_key,s.value,s.source_id,s.provenance,s.parent_record_id
-         FROM watch_tower.series_read s
-         WHERE (s.subject_id,s.domain_id,s.kind)=($1,$2,$3) AND ($4::text IS NULL OR s.source_id=$4)
-           AND s.occurred_at>=$5 AND s.occurred_at<$6
-         ORDER BY s.occurred_at,s.source_id,s.sample_key LIMIT $7 OFFSET $8",
-            &[
-                &subject,
-                &domain,
-                &kind,
-                &source,
-                &window.start,
-                &window.end,
-                &fetch,
-                &window.offset,
-            ],
-        )
-        .await?;
-    let samples: Vec<Value> = rows.iter().take(window.limit as usize).map(|row| json!({
-        "occurred_at":row.get::<_,DateTime<Utc>>(0),"sample_key":row.get::<_,&str>(1),"value":row.get::<_,Value>(2),
-        "source_id":row.get::<_,&str>(3),"provenance":row.get::<_,Option<Value>>(4),
-        "parent_record_id":row.get::<_,Option<&str>>(5)
-    })).collect();
+    let (samples,truncated) = crate::pagination::offset_page(
+        &**client,subject,domain,Some(kind),source,window,true,
+    ).await?;
     Ok(json!({"kind":kind,"source_id":source,"samples":samples,
-        "next_offset":(rows.len() as i64==fetch).then(||window.offset.saturating_add(window.limit))}))
+        "next_offset":truncated.then(||window.offset.saturating_add(window.limit))}))
 }
 
 pub async fn purge_expired(pool: &Pool) -> Result<()> {

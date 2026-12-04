@@ -835,22 +835,10 @@ pub(crate) async fn event_window(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Value>, bool)> {
-    let rows=client.query(
-        "SELECT e.kind,e.schema_version,e.source_id,e.event_key,e.occurred_at,e.payload,link.plan_id FROM watch_tower.retained_ingest_event e
-         LEFT JOIN watch_tower.timetable_plan_event_actual link
-           ON (link.subject_id,link.domain_id,link.kind,link.source_id,link.event_key)=(e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key)
-         WHERE e.subject_id=$1 AND e.domain_id=$2 AND ($3::text IS NULL OR e.kind=$3)
-           AND e.occurred_at >= $4 AND e.occurred_at<$5
-         ORDER BY e.occurred_at,e.kind,e.source_id,e.event_key LIMIT $6 OFFSET $7",
-        &[&subject,&domain,&kind,&range.start,&range.end,&(limit+1),&offset],
-    ).await?;
-    let events = rows.iter().take(limit as usize).map(|r|json!({
-        "kind":r.get::<_,String>(0),"schema_version":r.get::<_,i32>(1),
-        "source_id":r.get::<_,String>(2),"event_key":r.get::<_,String>(3),
-        "occurred_at":r.get::<_,DateTime<Utc>>(4),"payload":r.get::<_,Value>(5),
-        "plan_id":r.get::<_,Option<String>>(6)
-    })).collect();
-    Ok((events, rows.len() as i64>limit))
+    crate::pagination::offset_page(
+        client,subject,domain,kind,None,
+        watch_tower_core::series::Window {start:range.start,end:range.end,offset,limit},false,
+    ).await
 }
 
 pub(crate) async fn validate_event_plan(

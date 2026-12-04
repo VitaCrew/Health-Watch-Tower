@@ -555,19 +555,6 @@ pub async fn purge_expired(pool: &Pool) -> Result<()> {
     let tx = client.transaction().await?;
     tx.query_one("SELECT watch_tower.discard_state_inputs(NULL,NULL,NULL)", &[]).await?;
     admission::purge_expired_events(&tx).await?;
-    tx.execute("DELETE FROM watch_tower.event_quality_decision WHERE ctid IN
-      (SELECT ctid FROM watch_tower.event_quality_decision WHERE expires_at<=now() LIMIT 250 FOR UPDATE SKIP LOCKED)",&[]).await?;
-    tx.execute("DELETE FROM watch_tower.followup_execution_grant WHERE ctid IN
-      (SELECT ctid FROM watch_tower.followup_execution_grant WHERE expires_at<=now()-interval '30 days' LIMIT 250 FOR UPDATE SKIP LOCKED)",&[]).await?;
-    tx.execute("WITH expired AS (SELECT subject_id,comparison_scope,day_utc
-        FROM watch_tower.rule_comparison_partition WHERE expires_at<=now() ORDER BY expires_at
-        LIMIT 250 FOR UPDATE SKIP LOCKED)
-        DELETE FROM watch_tower.rule_comparison_partition snapshot USING expired e
-        WHERE (snapshot.subject_id,snapshot.comparison_scope,snapshot.day_utc)=(e.subject_id,e.comparison_scope,e.day_utc)",&[]).await?;
-    tx.execute("WITH expired AS (SELECT subject_id,domain_id,source_id,run_id FROM watch_tower.source_sync_run
-        WHERE expires_at<=now() ORDER BY expires_at LIMIT 250 FOR UPDATE SKIP LOCKED)
-        DELETE FROM watch_tower.source_sync_run run USING expired e
-        WHERE (run.subject_id,run.domain_id,run.source_id,run.run_id)=(e.subject_id,e.domain_id,e.source_id,e.run_id)",&[]).await?;
     tx.commit().await?;
     Ok(())
 }

@@ -155,7 +155,7 @@ async fn main() -> Result<()> {
         let db = record_rules.clone();
         async move {
             let result = state_machine::process_record_queue(&db).await;
-            runtime::record_rule_probe(0, result.is_ok());
+            runtime::record_rule_probe(runtime::RuleStage::StateApplication,result.is_ok());
             if let Err(error) = result {
                 eprintln!("record rule queue failed: {error:#}");
             }
@@ -167,7 +167,7 @@ async fn main() -> Result<()> {
         let db = rule_projection_pool.clone();
         async move {
             let result = rule_projection::project_pending(&db).await;
-            runtime::record_rule_probe(1, result.is_ok());
+            runtime::record_rule_probe(runtime::RuleStage::ResultProjection,result.is_ok());
             if let Err(error) = result {
                 eprintln!("rule result projection failed: {error:#}");
             }
@@ -203,6 +203,15 @@ async fn main() -> Result<()> {
         async move {
             if let Err(error) = jetstream::purge_expired(&db).await {
                 eprintln!("generic event retention failed: {error:#}");
+            }
+        }
+    });
+    let processing_db = policy_pool.clone();
+    runtime::periodic(Duration::from_secs(60), move || {
+        let db = processing_db.clone();
+        async move {
+            if let Err(error) = runtime::purge_processing_metadata(&db).await {
+                eprintln!("processing metadata retention failed: {error:#}");
             }
         }
     });

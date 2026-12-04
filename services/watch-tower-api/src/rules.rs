@@ -465,22 +465,26 @@ pub async fn replay(database_url: &str, input: &[u8]) -> Result<Value> {
 }
 
 pub fn start_worker(policy_pool: Pool) {
-    for _ in 0..4 {
+    for worker in 0..crate::runtime::EVALUATION_WORKERS {
         let policy_pool = policy_pool.clone();
         tokio::spawn(async move {
             loop {
-                let claimed = claim(&policy_pool).await;
-                if claimed.is_ok() {
-                    crate::runtime::record_rule_probe(2, true);
-                }
-                match claimed {
+                match claim(&policy_pool).await {
                     Ok(Some(work)) => {
-                        if let Err(error) = process(&policy_pool, work).await {
+                        let result = process(&policy_pool, work).await;
+                        crate::runtime::record_rule_probe(
+                            crate::runtime::RuleStage::EvaluationWorker(worker),result.is_ok(),
+                        );
+                        if let Err(error) = result {
                             eprintln!("rule evaluation worker item failed: {error:#}");
                         }
                     }
-                    Ok(None) => tokio::time::sleep(Duration::from_secs(2)).await,
+                    Ok(None) => {
+                        crate::runtime::record_rule_probe(crate::runtime::RuleStage::EvaluationWorker(worker),true);
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
                     Err(error) => {
+                        crate::runtime::record_rule_probe(crate::runtime::RuleStage::EvaluationWorker(worker),false);
                         eprintln!("rule evaluation queue unavailable: {error:#}");
                         tokio::time::sleep(Duration::from_secs(5)).await;
                     }

@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 
@@ -138,6 +138,17 @@ async fn cursors_exports_measure_and_release_are_live_on_existing_storage() -> R
     );
     let first = crate::pagination::read(&pool, "fixture", "client", &query, true).await?;
     assert_eq!(first["samples"][0]["sample_key"], "a");
+    let mut offset_query = query.clone();
+    offset_query.as_object_mut().unwrap().remove("pagination");
+    let offset = crate::series::query(&pool,"fixture","study","meter",&offset_query).await?;
+    let mut cursor_items = first["samples"].clone();
+    for item in cursor_items.as_array_mut().context("cursor samples")? {
+        let timestamp = item["occurred_at"].as_str().context("sample timestamp")?
+            .parse::<chrono::DateTime<chrono::Utc>>()?;
+        item["occurred_at"] = json!(timestamp);
+    }
+    assert_eq!(offset["samples"],cursor_items);
+    assert_eq!(offset["next_offset"],1);
     query["cursor"] = first["next_cursor"].clone();
     assert!(
         crate::pagination::read(&pool, "fixture", "other-client", &query, true)

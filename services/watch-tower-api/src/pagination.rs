@@ -124,16 +124,17 @@ pub(crate) async fn read(
             };
             let mut items = VecDeque::from(
                 fetch(
-                    &db,
+                    &**db,
                     subject,
                     domain,
-                    kind,
+                    Some(kind),
                     source,
                     start,
                     end,
                     series,
                     None,
                     MAX_SNAPSHOT_ROWS + 1,
+                    0,
                     Some(&keys),
                 )
                 .await?,
@@ -156,16 +157,17 @@ pub(crate) async fn read(
         } else {
             ensure!(position.is_none(), "invalid export cursor");
             let rows = fetch(
-                &db,
+                &**db,
                 subject,
                 domain,
-                kind,
+                Some(kind),
                 source,
                 start,
                 end,
                 series,
                 None,
                 MAX_SNAPSHOT_ROWS + 1,
+                0,
                 None,
             )
             .await?;
@@ -218,16 +220,17 @@ pub(crate) async fn read(
             _ => None,
         };
         let mut rows = fetch(
-            &db,
+            &**db,
             subject,
             domain,
-            kind,
+            Some(kind),
             source,
             start,
             end,
             series,
             position.as_ref(),
             limit + 1,
+            0,
             None,
         )
         .await?;
@@ -248,18 +251,38 @@ pub(crate) async fn read(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn fetch(
-    db: &deadpool_postgres::Client,
+pub(crate) async fn offset_page(
+    db: &impl tokio_postgres::GenericClient,
     subject: &str,
     domain: &str,
-    kind: &str,
+    kind: Option<&str>,
+    source: Option<&str>,
+    window: watch_tower_core::series::Window,
+    series: bool,
+) -> Result<(Vec<Value>, bool)> {
+    let rows = fetch(db,subject,domain,kind,source,window.start,window.end,series,None,
+        window.limit + 1,window.offset,None).await?;
+    let more = rows.len() as i64 > window.limit;
+    let items = rows.into_iter().take(window.limit as usize).map(|mut row| {
+        row.value["occurred_at"] = json!(row.key.0);
+        row.value
+    }).collect();
+    Ok((items,more))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch(
+    db: &impl tokio_postgres::GenericClient,
+    subject: &str,
+    domain: &str,
+    kind: Option<&str>,
     source: Option<&str>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     series: bool,
     after: Option<&Key>,
     count: i64,
+    offset: i64,
     selected: Option<&[(Key, Fingerprint)]>,
 ) -> Result<Vec<Row>> {
     let (time, origin, key) = after.map_or((None, None, None), |(time, source, key)| {
@@ -277,31 +300,33 @@ async fn fetch(
              jsonb_build_object('occurred_at', r.occurred_at,'sample_key',r.sample_key,'value',r.value,
                'source_id',r.source_id,'provenance',r.provenance,'parent_record_id',r.parent_record_id)
          FROM watch_tower.series_read r
-         WHERE (r.subject_id,r.domain_id,r.kind)=($1,$2,$3) AND ($4::text IS NULL OR r.source_id=$4)
+         WHERE (r.subject_id,r.domain_id)=($1,$2) AND ($3::text IS NULL OR r.kind=$3)
+           AND ($4::text IS NULL OR r.source_id=$4)
            AND r.occurred_at >= $5 AND r.occurred_at < $6
            AND ($7::timestamptz IS NULL OR (r.occurred_at,r.source_id,r.sample_key)>($7,$8,$9))
            AND ($11::timestamptz[] IS NULL OR (r.occurred_at,r.source_id,r.sample_key) IN
                 (SELECT * FROM unnest($11,$12::text[],$13::text[])))
-         ORDER BY r.occurred_at,r.source_id,r.sample_key LIMIT $10"
+         ORDER BY r.occurred_at,r.source_id,r.sample_key LIMIT $10 OFFSET $14"
     } else {
         "SELECT r.occurred_at,r.source_id,r.event_key,
              jsonb_build_object('occurred_at',r.occurred_at,'event_key',r.event_key,'payload',r.payload,'kind',r.kind,
                'schema_version',r.schema_version,'source_id',r.source_id,'plan_id',p.plan_id)
          FROM watch_tower.retained_ingest_event r LEFT JOIN watch_tower.timetable_plan_event_actual p
            ON (p.subject_id,p.domain_id,p.kind,p.source_id,p.event_key)=(r.subject_id,r.domain_id,r.kind,r.source_id,r.event_key)
-         WHERE (r.subject_id,r.domain_id,r.kind)=($1,$2,$3) AND ($4::text IS NULL OR r.source_id=$4)
+         WHERE (r.subject_id,r.domain_id)=($1,$2) AND ($3::text IS NULL OR r.kind=$3)
+           AND ($4::text IS NULL OR r.source_id=$4)
            AND r.occurred_at >= $5 AND r.occurred_at < $6
            AND ($7::timestamptz IS NULL OR (r.occurred_at,r.source_id,r.event_key)>($7,$8,$9))
            AND ($11::timestamptz[] IS NULL OR (r.occurred_at,r.source_id,r.event_key) IN
                 (SELECT * FROM unnest($11,$12::text[],$13::text[])))
-         ORDER BY r.occurred_at,r.source_id,r.event_key LIMIT $10"
+         ORDER BY r.occurred_at,r.kind,r.source_id,r.event_key LIMIT $10 OFFSET $14"
     };
     let rows = db
         .query(
             query,
             &[
                 &subject, &domain, &kind, &source, &start, &end, &time, &origin, &key, &count,
-                &times, &sources, &keys,
+                &times, &sources, &keys, &offset,
             ],
         )
         .await?;
