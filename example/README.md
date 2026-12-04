@@ -2,6 +2,8 @@
 
 These fictional scenarios show how an AI agent can answer questions and what it records. Saving records and requesting staff review require the user's consent and the appropriate permissions. Scheduled check-ins and reminders use the agent runtime's scheduler or workflows.
 
+The [Google Calendar pilot](google-calendar.md) runs against a connected account and verifies the saved record through the user's MCP session.
+
 | Example | What you can do |
 | --- | --- |
 | [Workout plan and completed sets](workout-plan-and-actual.md) | Load today's plan and use the workout log in the next check-in or send it to a trainer for review. |
