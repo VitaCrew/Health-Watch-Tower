@@ -936,7 +936,7 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     let after_deletion = timeline(date).await?;
     assert_eq!(plan_links(&after_deletion),Some(json!([])),"{after_deletion}");
     let cleared = progress().await?;
-    assert_eq!(cleared["result"]["structuredContent"]["total"]["matched_count"],0,"{cleared}");
+    assert_eq!(cleared["total"]["matched_count"], 0, "{cleared}");
     fga.abort();
     Ok(())
 }
