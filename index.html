@@ -7,15 +7,19 @@
 <meta name="page-type" content="software">
 <meta name="site-kind" content="software">
 <link rel="canonical" href="https://vitacrew.github.io/Super-Planet/">
-<title>Super Planet · Life goes on. Your AI can catch up.</title>
-<meta name="description" content="Bring your calendar, apps, and devices into one timeline your AI can read. Super Planet is open source and runs on your own server.">
+<title>Super Planet · Your AI acts before you ask.</title>
+<meta name="description" content="Connect a source, set a rule, and get an alert when something matches. Super Planet is open source and runs on your own server.">
 <meta name="theme-color" content="#07080b">
 <!-- Open Graph social graph metadata: enriches link previews across messaging apps and social platforms -->
-<meta property="og:title" content="Super Planet · Life goes on. Your AI can catch up.">
-<meta name="twitter:title" content="Super Planet · Life goes on. Your AI can catch up.">
+<meta property="og:title" content="Super Planet · Your AI acts before you ask.">
+<meta name="twitter:title" content="Super Planet · Your AI acts before you ask.">
 <meta property="og:url" content="https://vitacrew.github.io/Super-Planet/">
-<meta property="og:image" content="https://vitacrew.github.io/Super-Planet/docs/assets/super-planet-logo.png">
-<meta property="og:description" content="Bring your calendar, apps, and devices into one timeline your AI can read. Super Planet is open source and runs on your own server.">
+<meta property="og:image" content="https://vitacrew.github.io/Super-Planet/homepage/assets/first-alert-share.png">
+<meta property="og:image:alt" content="Super Planet. Your AI acts before you ask.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vitacrew.github.io/Super-Planet/homepage/assets/first-alert-share.png">
+<meta name="twitter:description" content="Connect a source, set a rule, and get an alert when something matches.">
+<meta property="og:description" content="Connect a source, set a rule, and get an alert when something matches. Super Planet is open source and runs on your own server.">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/png" href="/Super-Planet/homepage/assets/super-planet-logo.png">
 <!-- Preconnect hints establish early socket, DNS, and TLS handshakes to font content delivery networks -->
@@ -24,6 +28,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/Super-Planet/homepage/css/style.css">
 <link rel="stylesheet" href="/Super-Planet/homepage/css/tower-features.css">
+<link rel="stylesheet" href="/Super-Planet/homepage/css/first-alert.css">
 <script>document.documentElement.classList.add('js')</script>
 <!-- ES Module Import Map: resolves bare specifiers for Three.js and addons directly in native browser runtimes -->
 
@@ -48,13 +53,13 @@
     Super Planet
   </a>
   <nav class="nav-links" aria-label="Primary">
-    <a href="#platform">How it works</a>
+    <a href="#alert-demo">How it works</a>
     <a href="#features">Features</a>
     <a href="#faq">FAQ</a>
   </nav>
   <div class="nav-cta">
     <a href="https://github.com/VitaCrew/Super-Planet" class="link">GitHub</a>
-    <a href="#cta" class="btn btn-primary btn-sm magnetic">Get started</a>
+    <a href="#cta" class="btn btn-primary btn-sm magnetic">First alert</a>
   </div>
 </header>
 
@@ -64,49 +69,75 @@
 <section class="hero" data-gl>
   <div class="wrap hero-inner">
     <div class="hero-copy">
-      <h1 class="display">Life goes on. <br><em>Your AI can <br>catch up.</em></h1>
-      <p class="lead" data-hero-fade>Your calendar, apps, and devices capture different parts of your day. Super Planet brings those records into one timeline your AI can read. Just ask, “How was my day?”</p>
+      <h1 class="display">Your AI acts <br><em>before you ask.</em></h1>
+      <p class="lead" data-hero-fade>Tell your AI what to watch for. When something matches, it lets you know.</p>
+      <ul class="hero-examples" aria-label="What your AI can watch for" data-hero-fade>
+        <li><strong>Secondhand finds</strong><span>“Tell me when a used bike is listed for $150 or less.”</span></li>
+        <li><strong>Free events</strong><span>“Tell me when sign-ups open for a free event this weekend.”</span></li>
+      </ul>
       <div class="hero-ctas" data-hero-fade>
-        <a href="#cta" class="btn btn-primary btn-lg magnetic">Get started
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
+        <a href="#alert-demo" class="btn btn-primary btn-lg magnetic">See it in action
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
+        <a href="#cta" class="btn btn-ghost btn-lg">Set up your first alert</a>
       </div>
     </div>
   </div>
   <div class="scroll-cue" aria-hidden="true"><i></i>Scroll</div>
 </section>
 
+<section class="solid alert-section" id="alert-demo" aria-labelledby="alert-demo-title">
+  <div class="wrap">
+    <header class="alert-heading">
+      <div>
+        <p class="eyebrow">Interactive demo</p>
+        <h2 class="h2" id="alert-demo-title">Watch it <em>happen.</em></h2>
+      </div>
+      <p class="lead">Send a sample update and see what happens when it matches your rule.</p>
+    </header>
+    <div class="alert-demo">
+      <div class="alert-switch" role="group" aria-label="Choose a demo">
+        <button type="button" data-alert-scenario="bike" aria-pressed="true">Secondhand bike</button>
+        <button type="button" data-alert-scenario="event" aria-pressed="false">Free event</button>
+      </div>
+      <div class="alert-demo-grid">
+        <div class="alert-condition">
+          <p class="alert-label">Your rule</p>
+          <p class="alert-quote" data-alert-prompt>“Tell me when a used bike is listed for $150 or less.”</p>
+          <div class="alert-demo-actions">
+            <button type="button" class="btn btn-primary" data-alert-send>Send sample listing</button>
+            <a href="#cta" class="alert-link" data-alert-configure>Set up this alert <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+        <ol class="alert-trace" aria-label="Sample event, decision, and notification">
+          <li><span class="alert-label">Incoming update</span><strong data-alert-update>Waiting for a sample listing</strong></li>
+          <li><span class="alert-label">Rule decision</span><strong data-alert-decision>Bike price of $150 or less</strong></li>
+          <li class="alert-notification"><span class="alert-label">AI alert</span><strong data-alert-result>No alert yet</strong><span data-alert-detail hidden></span></li>
+        </ol>
+      </div>
+      <p class="alert-sr-only" role="status" data-alert-status></p>
+    </div>
+    <ol class="alert-how" aria-label="How alerts work">
+      <li><strong>Connect a source</strong><p>Send updates from an app, device, or external collector.</p></li>
+      <li><strong>Set a rule</strong><p>Super Planet checks each incoming update against your rule and the state it tracks.</p></li>
+      <li><strong>Get an alert</strong><p>A connected agent or workflow delivers the follow-up when the rule matches.</p></li>
+    </ol>
+  </div>
+</section>
+
 <!-- ============ DATA SOURCES ============ -->
 <section class="logos" id="data-sources" data-gl aria-labelledby="data-sources-title">
   <h2 id="data-sources-title">Bring your apps and devices into Super Planet</h2>
-  <p>Sync through an external collector or turn a data export into records. <a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/generic-event-ingestion.md">Connection guide</a></p>
+  <p>Choose how each source sends updates. Event feeds can notify a collector when something changes. Other sources use scheduled checks or file imports. <a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/generic-event-ingestion.md">Connection guide</a></p>
   <div class="marquee" role="region" aria-label="Apps, devices, and their connection methods" tabindex="0">
     <div class="marquee-track">
       <ul class="marquee-set" role="list">
-        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/google-calendar.png" alt="Google Calendar"></li>
-        <li class="logo"><span class="logo-icon"><img class="logo-watch" src="/Super-Planet/homepage/assets/orbit/galaxy-watch8.png" alt="Galaxy Watch"></span></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/apple-watch.jpeg" alt="Apple Watch"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/smartthings.png" alt="SmartThings"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/spotify.jpeg" alt="Spotify"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/youtube.png" alt="YouTube"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/netflix.png" alt="Netflix"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/home-assistant.png" alt="Home Assistant"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/outlook.png" alt="Microsoft Outlook"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/gmail.png" alt="Gmail"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/google-sheets.png" alt="Google Sheets"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/notion.png" alt="Notion"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/slack.png" alt="Slack"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/github.png" alt="GitHub"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/samsung-health.png" alt="Samsung Health"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/pixel-watch.png" alt="Google Pixel Watch"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/fitbit.png" alt="Fitbit"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/garmin.png" alt="Garmin Connect"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/oura.png" alt="Oura"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/whoop.png" alt="WHOOP"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/withings.png" alt="Withings"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/google-home.png" alt="Google Home"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/google-nest.png" alt="Google Nest"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/philips-hue.png" alt="Philips Hue"></li>
-        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/twitch.png" alt="Twitch"></li>
+        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/google-calendar.png" alt=""><span><b>Google Calendar</b><small>Example adapter</small></span></li>
+        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/github.png" alt=""><span><b>GitHub</b><small>Webhook via collector</small></span></li>
+        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/slack.png" alt=""><span><b>Slack</b><small>Events via collector</small></span></li>
+        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/home-assistant.png" alt=""><span><b>Home Assistant</b><small>Device event feed</small></span></li>
+        <li class="logo"><img src="/Super-Planet/homepage/assets/data-sources/samsung-health.png" alt=""><span><b>Samsung Health</b><small>External collector</small></span></li>
+        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/spotify.jpeg" alt=""><span><b>Spotify</b><small>File export</small></span></li>
+        <li class="logo"><img src="/Super-Planet/homepage/assets/orbit/youtube.png" alt=""><span><b>YouTube</b><small>File export</small></span></li>
       </ul>
     </div>
   </div>
@@ -120,7 +151,7 @@
       <div class="stage stage-clients on" data-stage="0">
         <span class="num">01 / Connect your AI</span>
         <h3>Works with <em>your AI.</em></h3>
-        <p>Connect the AI you already use to your Super Planet timeline over MCP. <a class="client-guide" href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-record.md#authorize-one-client">MCP setup guide</a></p>
+        <p>Connect your AI over MCP to work with authorized records. To send alerts, configure an agent or workflow that can deliver them. <a class="client-guide" href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-record.md#authorize-one-client">MCP setup guide</a></p>
         <ul class="client-grid" aria-label="AI clients">
           <li class="client-card"><img src="/Super-Planet/homepage/assets/ai-clients/claude.svg" alt="" width="24" height="24"><b>Claude</b><a class="client-action" data-client-setup="Claude" aria-label="Set up Claude" aria-haspopup="dialog" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Set up <span aria-hidden="true">↗</span></a></li>
           <li class="client-card"><img src="/Super-Planet/homepage/assets/ai-clients/chatgpt.webp" alt="" width="24" height="24"><b>ChatGPT</b><a class="client-action" data-client-setup="ChatGPT" aria-label="Set up ChatGPT" aria-haspopup="dialog" href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt">Set up <span aria-hidden="true">↗</span></a></li>
@@ -133,14 +164,14 @@
       </div>
       <div class="stage stage-life" data-stage="1">
         <span class="num">02 / Connect your life</span>
-        <h3>Your day, <em>in one place.</em></h3>
+        <h3>Pick your <em>sources.</em></h3>
         <p>Choose the apps and devices you use, then decide what belongs on your timeline, from sleep and meetings to what you watched or listened to.</p>
         <button class="btn btn-primary" id="start-life-setup" type="button" aria-haspopup="dialog">Start setup <span aria-hidden="true">→</span></button>
       </div>
       <div class="stage stage-timeline" data-stage="2">
         <span class="num">03 / Bring it together</span>
-        <h3>Every moment. <br><em>One timeline.</em></h3>
-        <p>Super Planet puts records from your connected apps and devices in time order, so your AI can see how your day unfolded.</p>
+        <h3>See why it <br><em>reached out.</em></h3>
+        <p>Super Planet keeps the incoming records in order so you and your AI can trace an alert back to the changes behind it.</p>
         <div class="day-example">
           <span class="day-label" id="sample-day-label">Sample day</span>
           <ol class="day-timeline" aria-labelledby="sample-day-label">
@@ -188,8 +219,8 @@
 <section class="proactive solid" id="proactive" aria-labelledby="proactive-title">
   <div class="wrap">
     <header class="sec-head split">
-      <h2 class="h2" id="proactive-title">Your AI can <em>check in first.</em></h2>
-      <p class="lead">Set a rule once. When your calendar and activity line up, your AI can reach out at the right moment.</p>
+      <h2 class="h2" id="proactive-title">An alert can use <em>more than one source.</em></h2>
+      <p class="lead">In this sample, your meeting ends and your watch shows little activity. A rule checks both signals before it queues a walk reminder.</p>
     </header>
     <div class="proactive-demo" id="proactive-demo">
       <div class="proactive-layout">
@@ -249,7 +280,7 @@
 <!-- ============ SUPER PLANET FEATURES ============ -->
 <section class="tower-features solid" id="features" aria-labelledby="tower-features-heading">
   <div class="wrap">
-    <div class="tf-intro"><h2 id="tower-features-heading">When data changes,<br><em>your AI catches up.</em></h2><p>Correct a record, and Super Planet recalculates your progress and can cancel a running follow-up.</p></div>
+    <div class="tf-intro"><h2 id="tower-features-heading">When the facts change,<br><em>your AI can change course.</em></h2><p>Correct a record, and Super Planet recalculates your progress. If the follow-up no longer applies, it can cancel the request and let the connected worker stop the run.</p></div>
     <article class="tf-panel tf-feature" data-correction-stage="cancelled" aria-labelledby="correction-title">
       <header class="tf-feature-head">
         <h3 id="correction-title">One correction, two changes</h3>
@@ -328,12 +359,28 @@
     <div class="sec-head">
       <span class="eyebrow">FAQ</span>
       <h2 class="h2" id="faq-title" data-split>Getting started with <em>Super Planet.</em></h2>
-      <p class="lead">Follow the <a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-record.md">setup guide</a> to connect your first AI and verify a record.</p>
+      <p class="lead">Try the <a href="#cta">first alert setup</a> or read the <a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-alert.md">self-hosted alert guide</a>.</p>
     </div>
     <div class="qas">
       <div class="qa open">
-        <button type="button" aria-expanded="true" aria-controls="faq-ai">Which AI clients can I connect?<span class="pm" aria-hidden="true"></span></button>
-        <div class="ans" id="faq-ai"><div><p>Connect an AI client that supports MCP, such as Claude, ChatGPT, or Cursor. Once authorized, it can work with your records, plans, and goals within the access you grant.</p></div></div>
+        <button type="button" aria-expanded="true" aria-controls="faq-background">Will it work when I close the chat?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-background"><div><p>Yes, while your Super Planet server, source connection, and delivery workflow are running. The workflow can deliver an alert without an open chat.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-speed">How soon will my AI know?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-speed"><div><p>A webhook or stream can forward changes as they arrive. A polled source detects changes on its next check. File imports include the updates present in the export.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-actions">Can I ask for alerts or let my AI act?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-actions"><div><p>You choose what the workflow can do. Use an alert as the follow-up, or configure an authorized action. Super Planet queues the request and the connected worker carries it out.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-changes">What if an update is repeated or corrected?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-changes"><div><p>A source can retry an event with the same key and contents without storing it twice. A corrected record can cancel a follow-up that no longer applies. A running workflow must acknowledge cancellation.</p></div></div>
+      </div>
+      <div class="qa">
+        <button type="button" aria-expanded="false" aria-controls="faq-ai">Which AI clients can I connect?<span class="pm" aria-hidden="true"></span></button>
+        <div class="ans" id="faq-ai"><div><p>MCP clients such as Claude, ChatGPT, and Cursor can work with records you authorize. Background delivery uses the agent or workflow you set up for alerts.</p></div></div>
       </div>
       <div class="qa">
         <button type="button" aria-expanded="false" aria-controls="faq-sources">How do apps and devices send data?<span class="pm" aria-hidden="true"></span></button>
@@ -347,23 +394,53 @@
         <button type="button" aria-expanded="false" aria-controls="faq-hosting">Where does my data live?<span class="pm" aria-hidden="true"></span></button>
         <div class="ans" id="faq-hosting"><div><p>Super Planet is self-hosted. Run it with Docker Compose on infrastructure you control, and set a retention period for each record type. Remote AI clients connect through your HTTPS endpoint.</p></div></div>
       </div>
-      <div class="qa">
-        <button type="button" aria-expanded="false" aria-controls="faq-followups">Can my AI check in before I ask?<span class="pm" aria-hidden="true"></span></button>
-        <div class="ans" id="faq-followups"><div><p>Yes, with a connected workflow or agent that can act on follow-up requests. Super Planet evaluates rules when events arrive or records change and queues a follow-up when a rule matches. The workflow or agent handles delivery.</p></div></div>
-      </div>
     </div>
   </div>
 </section>
 
 <!-- ============ FINAL CTA ============ -->
-<section class="cta" id="cta" data-gl aria-labelledby="cta-title">
-  <div class="wrap cta-inner" id="quick-start">
-    <h2 id="cta-title" data-split>Give your AI <br><em>a timeline.</em></h2>
-    <p class="lead" data-reveal-one>Run Super Planet on your own server. Connect an AI over MCP and try writing and reading your first record.</p>
-    <div class="cta-ctas" data-reveal>
-      <a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-record.md" class="btn btn-primary btn-lg magnetic">Follow the setup guide
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
-      <a href="https://github.com/VitaCrew/Super-Planet" class="btn btn-ghost btn-lg">View on GitHub</a>
+<section class="solid first-alert-section" id="cta" aria-labelledby="cta-title">
+  <div class="wrap" id="quick-start">
+    <header class="alert-heading">
+      <h2 class="h2" id="cta-title">Set up <em>your first alert.</em></h2>
+      <p class="lead">Try a rule with sample data here. Then connect your own source and delivery workflow on your server.</p>
+    </header>
+    <div class="first-alert-grid">
+      <form id="first-alert-form" class="first-alert-form" aria-labelledby="first-alert-preview-title">
+        <h3 id="first-alert-preview-title">Test in this browser</h3>
+        <label for="first-alert-source">Sample source</label>
+        <select id="first-alert-source" name="source">
+          <option value="bike">Secondhand listings</option>
+          <option value="event">Free event listings</option>
+        </select>
+        <div id="first-alert-price">
+          <label for="first-alert-budget">Maximum bike price (USD)</label>
+          <input id="first-alert-budget" name="maximum" type="number" value="150" min="1" max="100000" step="1" required>
+        </div>
+        <p data-first-alert-condition hidden><strong>Rule</strong> Free event this weekend with registration open.</p>
+        <label for="first-alert-event">Sample update</label>
+        <select id="first-alert-event" name="sample">
+          <option value="match">Used city bike listed for $135</option>
+          <option value="other">Used road bike listed for $210</option>
+        </select>
+        <p class="alert-channel"><strong>Test destination</strong> This browser</p>
+        <button class="btn btn-primary" type="submit">Run a test alert</button>
+        <div class="alert-test-result" role="status" aria-atomic="true">
+          <strong data-first-alert-result></strong>
+          <p data-first-alert-detail></p>
+        </div>
+      </form>
+      <div class="first-alert-live">
+        <h3>Go live on your server</h3>
+        <ol>
+          <li>Connect an authorized source.</li>
+          <li>Publish a rule for the incoming update.</li>
+          <li>Connect an agent or worker to your alert channel.</li>
+          <li>Send a test update and confirm receipt in that channel.</li>
+        </ol>
+        <a class="btn btn-ghost" href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-alert.md">Open the live setup guide <span aria-hidden="true">↗</span></a>
+        <a class="alert-link" href="https://github.com/VitaCrew/Super-Planet">View on GitHub</a>
+      </div>
     </div>
   </div>
 </section>
@@ -376,11 +453,12 @@
     <div class="foot-grid">
       <div>
         <a href="#top" class="brand"><img class="brand-mark" src="/Super-Planet/homepage/assets/super-planet-logo.png" width="44" height="44" alt="">Super Planet</a>
-        <p>An open-source, self-hosted timeline for the apps, devices, and AI you use.</p>
+        <p>Open-source, self-hosted alerts for the apps, devices, and AI you use.</p>
       </div>
       <div>
         <h3>Explore</h3>
         <ul>
+          <li><a href="#alert-demo">See it in action</a></li>
           <li><a href="#platform">Connect your AI</a></li>
           <li><a href="#data-sources">Apps and devices</a></li>
           <li><a href="#proactive">AI follow-ups</a></li>
@@ -390,6 +468,7 @@
       <div>
         <h3>Get started</h3>
         <ul>
+          <li><a href="#cta">Set up your first alert</a></li>
           <li><a href="https://github.com/VitaCrew/Super-Planet#installation">Self-hosting guide</a></li>
           <li><a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-record.md">First MCP record</a></li>
           <li><a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/generic-event-ingestion.md">Connect a data source</a></li>
@@ -423,6 +502,7 @@
 <script src="https://cdn.jsdelivr.net/npm/lenis@1.3.4/dist/lenis.min.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/scene.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/life-setup.js"></script>
+<script type="module" src="/Super-Planet/homepage/js/first-alert.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/proactive-demo.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/correction-demo.js"></script>
 <script src="/Super-Planet/homepage/js/main.js"></script>
