@@ -171,19 +171,25 @@ pub(crate) fn allowed_fields(args: &Value, fields: &[&str]) -> Result<()> {
 }
 
 async fn processing_trace(pool: &Pool, args: &Value) -> Result<Value> {
+    crate::workload::bounded_query(|_| read_processing_trace(pool, args)).await
+}
+
+async fn read_processing_trace(pool: &Pool, args: &Value) -> Result<Value> {
     let domain = field(args, "domain_id")?;
     let subject = field(args, "subject_id")?;
-    let db = pool.get().await?;
+    let mut db = pool.get().await?;
+    let tx = db.build_transaction().read_only(true).start().await?;
+    tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
     if args.get("trace_id").is_none() {
         let state = args["state"].as_str().unwrap_or("error");
         ensure!(matches!(state, "error" | "slow"), "invalid trace state");
-        let rows=db.query("SELECT k.trace_id::text,k.reserved_at,k.queued_at,k.storage_failed_at
-            FROM watch_tower.ingest_event_key k JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
+        let rows=tx.query("SELECT k.trace_id::text,k.reserved_at,k.queued_at,k.storage_failed_at
+            FROM watch_tower.retained_event_receipt_status k
             WHERE (k.subject_id,k.domain_id)=($1,$2) AND k.trace_id IS NOT NULL
-                AND k.reserved_at>=now()-interval '7 days' AND k.occurred_at>=watch_tower.retention_cutoff(t.retention)
-                AND CASE WHEN $3='error' THEN k.storage_failed_at IS NOT NULL
-                         ELSE NOT k.persisted AND k.storage_failed_at IS NULL
-                           AND coalesce(k.queued_at,k.reserved_at)<now()-interval '5 minutes' END
+                AND k.reserved_at>=now()-interval '7 days'
+                AND CASE WHEN $3='error' THEN k.status='storage_failed'
+                         ELSE k.contract_enabled AND k.overdue
+                            AND k.status IN ('awaiting_storage','publication_unconfirmed') END
             ORDER BY coalesce(k.storage_failed_at,k.queued_at,k.reserved_at) DESC,k.trace_id LIMIT 100",
             &[&subject,&domain,&state]).await?;
         let items = rows
@@ -195,12 +201,13 @@ async fn processing_trace(pool: &Pool, args: &Value) -> Result<Value> {
             "storage_failed_at":row.get::<_,Option<chrono::DateTime<chrono::Utc>>>(3)})
             })
             .collect::<Vec<_>>();
+        tx.commit().await?;
         return Ok(json!({"state":state,"items":items}));
     }
     ensure!(args.get("state").is_none(), "select trace ID or state");
     let trace = field(args, "trace_id")?;
-    let row=db.query_opt(
-        "SELECT k.reserved_at,k.queued_at,e.received_at,k.storage_failed_at,q.state,
+    let row=tx.query_opt(
+        "SELECT k.reserved_at,k.queued_at,k.stored_at,k.storage_failed_at,k.quality_state,
             (SELECT min(f.processed_at) FROM watch_tower.state_machine_transition f
                WHERE (f.subject_id,f.domain_id,f.kind,f.source_id,f.event_key)=
                      (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key) AND f.input_kind='event'),
@@ -208,18 +215,11 @@ async fn processing_trace(pool: &Pool, args: &Value) -> Result<Value> {
                JOIN watch_tower.followup_request w USING(idempotency_key,subject_id,domain_id)
                WHERE (f.subject_id,f.domain_id,f.kind,f.source_id,f.input_key)=
                      (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key) AND f.input_kind='event')
-          FROM watch_tower.ingest_event_key k
-          JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
-          LEFT JOIN watch_tower.ingest_event e
-            ON (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key,e.occurred_at)=
-               (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key,k.occurred_at)
-          LEFT JOIN watch_tower.event_quality_decision q
-            ON (q.subject_id,q.domain_id,q.kind,q.source_id,q.event_key)=
-               (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)
-          WHERE (k.subject_id,k.domain_id,k.trace_id)=($1,$2,$3::text::uuid)
-            AND k.occurred_at>=watch_tower.retention_cutoff(t.retention)",
+          FROM watch_tower.retained_event_receipt_status k
+          WHERE (k.subject_id,k.domain_id,k.trace_id)=($1,$2,$3::text::uuid)",
         &[&subject,&domain,&trace],
     ).await?.context("trace unavailable")?;
+    tx.commit().await?;
     let at = |i| row.get::<_, Option<chrono::DateTime<chrono::Utc>>>(i);
     Ok(
         json!({"trace_id":trace,"admitted_at":at(0),"broker_confirmed_at":at(1),"stored_at":at(2),

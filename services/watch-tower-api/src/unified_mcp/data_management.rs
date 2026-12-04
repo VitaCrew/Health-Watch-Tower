@@ -165,13 +165,14 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
                 SELECT FROM watch_tower.pending_ingest_event_storage k
                 WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)),
             'last_event_storage_failure_at',CASE WHEN t.storage='event' THEN
-                (SELECT max(storage_failed_at) FROM watch_tower.ingest_event_key k
-                 WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id))
+                (SELECT max(storage_failed_at) FROM watch_tower.retained_event_receipt_status k
+                 WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)
+                   AND k.status='storage_failed')
                 END,
             'event_quality_held_count',CASE WHEN t.storage='event' THEN
-                (SELECT count(*) FROM watch_tower.event_quality_decision q
-                 WHERE (q.subject_id,q.domain_id,q.source_id,q.kind)=($1,$2,t.source_id,t.type_id)
-                   AND q.state='held' AND q.expires_at>now()) END,
+                (SELECT count(*) FROM watch_tower.retained_event_receipt_status k
+                 WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)
+                   AND k.status='quality_held' AND k.quality_expires_at>now()) END,
             'last_source_request_failure',CASE WHEN f.failed_at IS NOT NULL THEN jsonb_build_object(
                 'at',f.failed_at,'http_status',f.http_status,'reason_code',f.reason_code,'impact',f.impact,
                 'since_last_store',a.stored_at IS NULL OR f.failed_at>=a.stored_at) END

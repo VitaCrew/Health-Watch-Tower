@@ -204,6 +204,20 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             Ok(())
         },
     ).await?;
+    apply_checked_schema_change(
+        &tx,
+        apply,
+        "20261204-event-receipt-status",
+        include_str!("../migrations/event-receipt-status.sql"),
+        async {
+            let defined: bool = tx.query_one(
+                "SELECT to_regclass('watch_tower.retained_event_receipt_status') IS NOT NULL",
+                &[],
+            ).await?.get(0);
+            ensure!(defined, "retained event receipt status view is missing");
+            Ok(())
+        },
+    ).await?;
     tx.commit().await?;
     Ok(())
 }
