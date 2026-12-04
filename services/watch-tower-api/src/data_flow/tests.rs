@@ -97,9 +97,10 @@ async fn staged_publish_feed_and_effective_history_share_record_storage() -> Res
     );
     let mut blocker_db = pool.get().await?;
     let blocker = blocker_db.transaction().await?;
+    let known_at: DateTime<Utc> = blocker.query_one("SELECT clock_timestamp()", &[]).await?.get(0);
     blocker.batch_execute("LOCK TABLE watch_tower.record IN ACCESS EXCLUSIVE MODE").await?;
     let revisions = json!({"domain_id":domain,"record_type":kind,
-        "start":time-Duration::seconds(1),"end":time+Duration::seconds(1),"known_at":now()});
+        "start":time-Duration::seconds(1),"end":time+Duration::seconds(1),"known_at":known_at});
     let bindings = Default::default();
     let (blocked_feed, blocked_history) = tokio::join!(
         call(&pool, subject, "get_record_changes", feed(Some(&initial["next_cursor"]))),
