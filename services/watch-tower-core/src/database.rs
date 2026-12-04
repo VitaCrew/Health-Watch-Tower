@@ -218,6 +218,20 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             Ok(())
         },
     ).await?;
+    apply_checked_schema_change(
+        &tx,
+        apply,
+        "20261204-visible-record-revision",
+        include_str!("../migrations/visible-record-revision.sql"),
+        async {
+            let defined: bool = tx.query_one(
+                "SELECT to_regprocedure('watch_tower.visible_record_revision(text,text,text,bigint,jsonb)') IS NOT NULL",
+                &[],
+            ).await?.get(0);
+            ensure!(defined, "visible record revision function is missing");
+            Ok(())
+        },
+    ).await?;
     tx.commit().await?;
     Ok(())
 }

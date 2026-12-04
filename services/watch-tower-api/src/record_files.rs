@@ -118,20 +118,9 @@ pub(crate) async fn restore_ids(
 ) -> Result<Vec<String>> {
     let row = tx.query_opt(
         "SELECT ARRAY(SELECT file_id FROM watch_tower.record_revision_file f
-            WHERE (f.subject_id,f.domain_id,f.record_id,f.revision)=(v.subject_id,v.domain_id,v.record_id,v.revision)
+            WHERE (f.subject_id,f.domain_id,f.record_id,f.revision)=($1,$2,$3,$4)
             ORDER BY file_id)
-         FROM watch_tower.retained_record r
-         JOIN watch_tower.retained_record_revision v ON (v.subject_id,v.domain_id,v.record_id)=(r.subject_id,r.domain_id,r.id)
-         JOIN watch_tower.record_revision h ON (h.subject_id,h.domain_id,h.record_id,h.revision)=(v.subject_id,v.domain_id,v.record_id,v.revision)
-         JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
-         WHERE (r.subject_id,r.domain_id,r.id,v.revision)=($1,$2,$3,$4)
-           AND h.operation<>'deleted' AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
-           AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,v.snapshot->'payload')
-           AND (t.record_change_policy->>'owner_field' IS NULL OR
-                (coalesce(r.payload->>(t.record_change_policy->>'owner_field'),r.subject_id)
-                  =coalesce($5::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id)
-                 AND coalesce((v.snapshot->'payload')->>(t.record_change_policy->>'owner_field'),r.subject_id)
-                  =coalesce($5::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id)))",
+         FROM watch_tower.visible_record_revision($1,$2,$3,$4,$5)",
         &[&subject,&domain,&record,&revision,&json!(bindings)],
     ).await?.context("record revision is unavailable")?;
     Ok(row.get(0))

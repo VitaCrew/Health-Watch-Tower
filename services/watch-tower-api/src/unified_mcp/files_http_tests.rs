@@ -407,6 +407,45 @@ async fn original_files_follow_record_revisions_permissions_and_erasure() -> Res
     }
     assert_eq!(copied["items"][0]["payload"]["page"], 2);
 
+    db.execute(
+        "UPDATE watch_tower.timetable_record_type
+         SET record_change_policy='{\"owner_field\":\"owner\",\"owner_binding_type\":\"files.owner\"}'
+         WHERE (domain_id,id)=($1,$2)",
+        &[&domain, &kind],
+    ).await?;
+    db.execute(
+        "UPDATE watch_tower.record SET payload=payload||'{\"owner\":\"other-owner\"}'
+         WHERE (subject_id,domain_id,id)=($1,$2,$3)",
+        &[&subject, &domain, &record],
+    ).await?;
+    let history_clock = db.query_one(
+        "SELECT changed_at FROM watch_tower.record_revision
+         WHERE (subject_id,domain_id,record_id,revision)=($1,$2,$3,2)",
+        &[&subject, &domain, &record],
+    ).await?.get::<_, chrono::DateTime<chrono::Utc>>(0);
+    let event_time = chrono::DateTime::parse_from_rfc3339(&now)?.to_utc();
+    let history = json!({"domain_id":domain,"record_type":kind,
+        "start":event_time-chrono::Duration::hours(1),"end":event_time+chrono::Duration::hours(1),
+        "known_at":history_clock});
+    assert_eq!(list(2).await?["result"]["isError"], true);
+    let owner_binding = store::AccountBindings::from([("files.owner".into(), "other-owner".into())]);
+    assert_eq!(crate::historical_records::read(&pool, subject, &owner_binding, &history).await?["count"], 0);
+    let mut check_db = pool.get().await?;
+    let check_tx = check_db.transaction().await?;
+    let error = record_files::restore_ids(&check_tx, subject, domain, record, 2, &owner_binding)
+        .await.expect_err("current owner must also match the historical snapshot");
+    assert!(error.to_string().contains("record revision is unavailable"));
+    check_tx.rollback().await?;
+    db.execute(
+        "UPDATE watch_tower.record SET payload=payload-'owner' WHERE (subject_id,domain_id,id)=($1,$2,$3)",
+        &[&subject, &domain, &record],
+    ).await?;
+    db.execute(
+        "UPDATE watch_tower.timetable_record_type SET record_change_policy='{}' WHERE (domain_id,id)=($1,$2)",
+        &[&domain, &kind],
+    ).await?;
+    assert_eq!(crate::historical_records::read(&pool, subject, &Default::default(), &history).await?["count"], 1);
+
     let orphan = "b".repeat(48);
     tokio::fs::write(root.join(&orphan), b"orphan").await?;
     tokio::fs::write(root.join(second), vec![0; media.len()]).await?;

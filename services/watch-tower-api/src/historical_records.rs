@@ -40,26 +40,18 @@ pub(crate) async fn read(
         "known_at cannot be in the future of the database journal"
     );
     let rows=db.query(
-        "SELECT r.id,v.revision,h.changed_at,occurred.at,v.snapshot->'payload'
+        "SELECT r.id,h.revision,v.changed_at,occurred.at,v.snapshot->'payload'
         FROM watch_tower.retained_record r
-        JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
-        JOIN LATERAL (
-            SELECT history.revision,history.changed_at,history.operation
+        CROSS JOIN LATERAL (
+            SELECT history.revision
             FROM watch_tower.record_revision history
             WHERE (history.subject_id,history.domain_id,history.record_id)=(r.subject_id,r.domain_id,r.id)
               AND history.changed_at<=$6
             ORDER BY history.revision DESC LIMIT 1
-        ) h ON h.operation<>'deleted'
-        JOIN watch_tower.retained_record_revision v ON (v.subject_id,v.domain_id,v.record_id,v.revision)
-            =(r.subject_id,r.domain_id,r.id,h.revision)
+        ) h
+        CROSS JOIN LATERAL watch_tower.visible_record_revision(r.subject_id,r.domain_id,r.id,h.revision,$7) v
         CROSS JOIN LATERAL (SELECT (v.snapshot->>'occurred_at')::timestamptz AS at) occurred
         WHERE (r.subject_id,r.domain_id,r.record_type)=($1,$2,$3) AND occurred.at >= $4 AND occurred.at < $5
-          AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,v.snapshot->'payload')
-          AND (t.record_change_policy->>'owner_field' IS NULL OR
-              (coalesce(r.payload->>(t.record_change_policy->>'owner_field'),r.subject_id)
-                =coalesce($7::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id)
-               AND coalesce((v.snapshot->'payload')->>(t.record_change_policy->>'owner_field'),r.subject_id)
-                =coalesce($7::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id)))
         ORDER BY occurred.at,r.id LIMIT 501",
         &[&subject,&query.domain_id,&query.record_type,&query.start,&query.end,&query.known_at,&json!(bindings)],
     ).await?;

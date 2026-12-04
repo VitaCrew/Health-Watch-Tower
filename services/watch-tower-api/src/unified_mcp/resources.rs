@@ -206,21 +206,8 @@ pub(super) async fn read(
         let revision = version;
         let db = access.pool.get().await?;
         let row = db.query_opt(
-            "SELECT v.snapshot->'payload',v.snapshot->>'occurred_at',h.changed_at
-               FROM watch_tower.retained_record r
-               JOIN watch_tower.retained_record_revision v
-                 ON (v.subject_id,v.domain_id,v.record_id)=(r.subject_id,r.domain_id,r.id)
-               JOIN watch_tower.record_revision h
-                 ON (h.subject_id,h.domain_id,h.record_id,h.revision)=(v.subject_id,v.domain_id,v.record_id,v.revision)
-               JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
-              WHERE (r.subject_id,r.domain_id,r.id,v.revision)=($1,$2,$3,$4)
-                AND h.operation<>'deleted' AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
-                AND watch_tower.record_source_access_allowed(r.subject_id,r.domain_id,r.id,v.snapshot->'payload')
-                AND (t.record_change_policy->>'owner_field' IS NULL OR
-                    (coalesce(r.payload->>(t.record_change_policy->>'owner_field'),r.subject_id)
-                       =coalesce($5::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id)
-                    AND coalesce((v.snapshot->'payload')->>(t.record_change_policy->>'owner_field'),r.subject_id)
-                       =coalesce($5::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id)))",
+            "SELECT snapshot->'payload',snapshot->>'occurred_at',changed_at
+               FROM watch_tower.visible_record_revision($1,$2,$3,$4,$5)",
             &[&subject,&domain,&record,&revision,&json!(bindings)],
         ).await?;
         let Some(row) = row else { return Ok(None) };
