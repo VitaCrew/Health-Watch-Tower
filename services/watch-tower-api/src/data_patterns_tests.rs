@@ -275,7 +275,7 @@ async fn domain_policy_partial_edits_share_and_copy_withdrawal() -> Result<()> {
     crate::ingest::register_record_type(
         &pool,
         &json!({"domain_id":"study","kind":"session","unit":"minute",
-        "retention_seconds":86400,"schema":schema}),
+        "retention_seconds":259200,"schema":schema}),
     )
     .await?;
     let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
@@ -433,6 +433,33 @@ async fn domain_policy_partial_edits_share_and_copy_withdrawal() -> Result<()> {
         "SELECT revoked_at IS NULL AND sharing_policy_version=2 FROM watch_tower.external_copy
          WHERE (recipient,copy_id)=('recipient','new-policy-copy')", &[],
     ).await?.get::<_,bool>(0));
+    let aging = crate::ingest::write_registered_record(
+        &pool,"fixture","fixture",
+        &json!({"domain_id":"study","record_type":"session","operation":"create_record",
+            "request_key":"aging","occurred_at":now,"payload":{"note":"aging"}}),
+        &Default::default(),
+    ).await?;
+    let mut aging_copy = next.clone();
+    aging_copy["record_id"] = aging["id"].clone();
+    aging_copy["copy_id"] = json!("aging-copy");
+    crate::sharing::track_copy(fixture.url(), &serde_json::to_vec(&aging_copy)?).await?;
+    let backdated = now - chrono::Duration::days(2);
+    crate::ingest::write_registered_record(
+        &pool,"fixture","fixture",
+        &json!({"domain_id":"study","record_type":"session","operation":"update_record",
+            "id":aging["id"],"expected_revision":1,"occurred_at":backdated,"payload":{"note":"aging"}}),
+        &Default::default(),
+    ).await?;
+    assert!(db.query_one(
+        "SELECT EXISTS (SELECT FROM watch_tower.retained_record WHERE subject_id='fixture' AND id=$1)",
+        &[&aging["id"].as_str().context("aging record id")?],
+    ).await?.get::<_,bool>(0));
+    let visible = crate::sharing::read(
+        &pool,"fixture","recipient","read_shared_records",&read,&Default::default(),
+    ).await?;
+    assert_eq!(visible["records"], json!([{"payload":{"minutes":30}}]));
+    aging_copy["copy_id"] = json!("late-copy");
+    assert!(crate::sharing::track_copy(fixture.url(), &serde_json::to_vec(&aging_copy)?).await.is_err());
     crate::ingest::write_registered_record(
         &pool,
         "fixture",
@@ -447,7 +474,9 @@ async fn domain_policy_partial_edits_share_and_copy_withdrawal() -> Result<()> {
         br#"{"operation":"list","recipient":"recipient"}"#,
     )
     .await?;
-    assert_eq!(pending["pending"].as_array().context("pending copies")?.len(), 2);
+    let copies = pending["pending"].as_array().context("pending copies")?;
+    assert_eq!(copies.len(), 3);
+    assert!(copies.iter().any(|copy| copy["copy_id"] == "aging-copy"));
     assert_eq!(pending["pending"][0]["copy_id"], "opaque-copy");
     assert!(pending["pending"][0]["delivered_at"].is_null());
     let confirm = br#"{"operation":"confirmed","recipient":"recipient","copy_id":"opaque-copy"}"#;

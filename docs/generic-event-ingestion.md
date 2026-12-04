@@ -187,6 +187,8 @@ Run `compare-rule-release` with `subject_id`, `domain_id`, `rule_id`, candidate 
 
 Use the operator command `track-external-copy` with `operation: "register"` and `subject_id`, `domain_id`, `record_id`, `recipient` (the client ID), and an opaque `copy_id` before handing a copy to that recipient. For a restricted shared view, also send the `sharing_policy_version` returned with the records. If that policy changes before registration, read the records again. A policy change withdraws copies registered under the previous policy. The delivery worker retrieves pending withdrawals with `list` and the recipient. It reports `delivered` after sending a withdrawal and `confirmed` after the recipient acknowledges processing. A withdrawn copy remains pending until its recipient confirms. Track copy IDs independently of record IDs.
 
+Restricted copy registration uses the same `max_age_days` cutoff as shared reads. Once a registered copy falls outside that window, `list` includes it among pending withdrawals even while the underlying record remains within its retention period.
+
 HTTP event batches use the backfill capacity and single-event requests use interactive capacity. A busy source or lane returns HTTP 429. MCP record writes can select `workload: "backfill"` and receive a structured `workload_busy` result with `retry_after_seconds` when capacity is unavailable.
 
 ### Record history and source lineage

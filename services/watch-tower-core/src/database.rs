@@ -297,6 +297,11 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
              WHERE attrelid='watch_tower.external_copy'::regclass
                AND attname='sharing_policy_version' AND NOT attisdropped)",
         ),
+        (
+            "20261205-shared-record-age",
+            include_str!("../migrations/shared-record-age.sql"),
+            "SELECT to_regprocedure('watch_tower.shared_record_age_allows(timestamptz,integer)') IS NOT NULL",
+        ),
     ] {
         apply_checked_schema_change(&tx, apply, id, sql, async {
             let valid: bool = tx.query_one(verification, &[]).await?.get(0);

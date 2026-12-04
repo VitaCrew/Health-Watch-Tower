@@ -204,8 +204,9 @@ async fn read_shared(
           AND (t.record_change_policy->>'owner_field' IS NULL OR
                coalesce(r.payload->>(t.record_change_policy->>'owner_field'),r.subject_id)=
                coalesce($9::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id))
-          AND r.occurred_at>=greatest(clock_timestamp()-make_interval(days=>$4),$6::timestamptz)
-          AND r.occurred_at<least(clock_timestamp(),$7::timestamptz)
+          AND watch_tower.shared_record_age_allows(r.occurred_at,$4)
+          AND ($6::timestamptz IS NULL OR r.occurred_at>=$6)
+          AND ($7::timestamptz IS NULL OR r.occurred_at<$7)
         ORDER BY r.occurred_at DESC,r.id DESC LIMIT $8",
             &[
                 &subject,
@@ -376,7 +377,7 @@ pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value
             lock_policy(&tx, &subject_id, &domain_id, &recipient).await?;
             let row=tx.query_opt(
                 "WITH target AS MATERIALIZED (
-                    SELECT r.subject_id,r.domain_id,r.id,r.record_type FROM watch_tower.record r
+                    SELECT r.subject_id,r.domain_id,r.id,r.record_type,r.occurred_at FROM watch_tower.record r
                       JOIN watch_tower.retained_record visible USING(subject_id,domain_id,id)
                     WHERE (r.subject_id,r.domain_id,r.id)=($1,$2,$3) FOR UPDATE OF r),
                  grants AS (SELECT consent.grant_id FROM watch_tower.domain_grant($1,$4,$2,'records.read') selected
@@ -390,7 +391,8 @@ pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value
                  LEFT JOIN watch_tower.data_sharing_policy p
                    ON (p.subject_id,p.domain_id,p.client_id)=(t.subject_id,t.domain_id,$4)
                  WHERE p.policy_version IS NOT DISTINCT FROM $6::bigint
-                   AND (p.policy_version IS NULL OR p.policy ? t.record_type)
+                   AND (p.policy_version IS NULL OR watch_tower.shared_record_age_allows(
+                       t.occurred_at,(p.policy->t.record_type->>'max_age_days')::integer))
                  ON CONFLICT(recipient,copy_id) DO UPDATE SET copy_id=excluded.copy_id
                  WHERE copy.record_hash=excluded.record_hash AND copy.grant_id=excluded.grant_id
                    AND copy.sharing_policy_version IS NOT DISTINCT FROM excluded.sharing_policy_version
@@ -407,12 +409,15 @@ pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value
             ensure!(identifier(&recipient), "invalid recipient");
             db.execute("UPDATE watch_tower.external_copy copy SET revoked_at=now(),subject_id=NULL,record_id=NULL,grant_id=NULL
                 WHERE recipient=$1 AND revoked_at IS NULL AND (NOT EXISTS (
-                    SELECT FROM watch_tower.retained_record r WHERE (r.subject_id,r.domain_id,r.id)=(copy.subject_id,copy.domain_id,copy.record_id))
+                    SELECT FROM watch_tower.retained_record r
+                    LEFT JOIN watch_tower.data_sharing_policy p
+                      ON (p.subject_id,p.domain_id,p.client_id)=(r.subject_id,r.domain_id,copy.recipient)
+                    WHERE (r.subject_id,r.domain_id,r.id)=(copy.subject_id,copy.domain_id,copy.record_id)
+                      AND p.policy_version IS NOT DISTINCT FROM copy.sharing_policy_version
+                      AND (p.policy_version IS NULL OR watch_tower.shared_record_age_allows(
+                          r.occurred_at,(p.policy->r.record_type->>'max_age_days')::integer)))
                   OR NOT EXISTS (SELECT FROM watch_tower.domain_grant(copy.subject_id,copy.recipient,copy.domain_id,'records.read') current_grant
-                    WHERE active AND current_grant.grant_id=copy.grant_id)
-                  OR copy.sharing_policy_version IS DISTINCT FROM (
-                    SELECT p.policy_version FROM watch_tower.data_sharing_policy p
-                    WHERE (p.subject_id,p.domain_id,p.client_id)=(copy.subject_id,copy.domain_id,copy.recipient)))",
+                    WHERE active AND current_grant.grant_id=copy.grant_id))",
                 &[&recipient]).await?;
             let rows=db.query("SELECT copy_id,revoked_at,delivered_at FROM watch_tower.external_copy
                   WHERE recipient=$1 AND revoked_at IS NOT NULL AND confirmed_at IS NULL ORDER BY delivered_at NULLS FIRST,revoked_at,copy_id LIMIT 100",
