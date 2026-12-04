@@ -21,11 +21,13 @@ use subtle::ConstantTimeEq;
 use crate::jetstream::Event;
 
 pub(crate) mod admission;
+pub(crate) mod coverage;
 mod source_failure;
 pub(crate) mod connections;
 mod mqtt_http;
 mod mqtt_broker;
 mod series_http;
+pub(crate) mod rotation;
 use admission::Rejection;
 
 #[derive(Clone)]
@@ -41,9 +43,13 @@ pub fn router(pool: Pool, admin_token: String, event_ingest: bool) -> Router {
         .route("/ingest/v1/types", post(register_type))
         .route("/ingest/v1/sources", post(register_source))
         .route("/ingest/v1/source", get(source_scope))
+        .route("/ingest/v1/source/coverage", post(coverage::report))
+        .route("/ingest/v1/source/sync-runs", post(coverage::sync_run))
         .route("/ingest/v1/connections/claim", post(connections::claim))
         .route("/ingest/v1/connections/records/{operation}", post(connections::records))
         .route("/ingest/v1/sources/{source_id}/revoke", post(revoke_source))
+        .route("/ingest/v1/sources/{source_id}/rotation", post(rotation::change))
+        .route("/ingest/v1/source/series-empty-window", post(series_http::report_empty))
         .route("/ingest/v1/series", post(series_http::write));
     let app = if event_ingest {
         app.route("/ingest/v1/events", post(ingest_event))
@@ -74,7 +80,7 @@ fn mqtt_bridge_secret() -> Option<String> {
 pub(crate) fn write_tool(storage: &str) -> Option<Value> {
     Some(match storage {
         "event" => json!({"name":"write_data_event","description":"Validate and queue one event against its registered immutable JSON Schema. The authenticated person's subject is attached by Watch Tower. Optionally link it to a matching occurrence plan.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"schema_version":{"type":"integer","minimum":1},"source_id":{"type":"string"},"event_key":{"type":"string"},"occurred_at":{"type":"string","format":"date-time"},"payload":{},"plan_id":{"type":"string"}},
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"schema_version":{"type":"integer","minimum":1},"source_id":{"type":"string"},"event_key":{"type":"string"},"occurred_at":{"type":"string","format":"date-time"},"payload":{},"plan_id":{"type":"string"},"include_trace":{"type":"boolean"},"workload":{"enum":["interactive","backfill"]}},
             "required":["domain_id","kind","schema_version","source_id","event_key","occurred_at","payload"],"additionalProperties":false}}),
         "series" => json!({
             "name":"write_data_series",
@@ -83,7 +89,7 @@ pub(crate) fn write_tool(storage: &str) -> Option<Value> {
                 "type":"object",
                 "properties":{
                     "domain_id":{"type":"string"},"kind":{"type":"string"},
-                    "source_id":{"type":"string"},"request_key":{"type":"string"},
+                    "source_id":{"type":"string"},"request_key":{"type":"string"},"workload":{"enum":["interactive","backfill"]},
                     "parent_record_id":{"type":"string","description":"Link the batch to an active record in the same subject and domain."},
                     "parent_source_identity":{"type":"object","description":"Link by the upstream identity used to create the parent record.",
                         "properties":{"source_id":{"type":"string"},"source_record_id":{"type":"string"}},
@@ -100,8 +106,10 @@ pub(crate) fn write_tool(storage: &str) -> Option<Value> {
                 "additionalProperties":false
             }
         }),
-        "record" => json!({"name":"write_data_record","description":"Create, correct, or delete a versioned record of a registered type in any authorized domain. The domain's registered record contract validates payloads; records share revision history, plan links, retention controls, and domain-scoped consent.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},"operation":{"enum":["create_record","update_record","delete_record"]},"request_key":{"type":"string"},"id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"occurred_at":{"type":"string","format":"date-time"},"plan_id":{"type":"string"},"payload":{"type":"object"},
+        "record" => {
+            let mut definition = json!({"name":"write_data_record","description":"Create, correct, or delete a versioned record of a registered type in any authorized domain. The domain's registered record contract validates payloads; records share revision history, plan links, retention controls, and domain-scoped consent.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},"operation":{"enum":["create_record","update_record","delete_record"]},"request_key":{"type":"string"},"id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"source_mapping":{"type":"object","properties":{"source_id":{"type":"string"},
+                "version":{"type":"string"},"code":{"type":"string"}},"required":["source_id","version","code"],"additionalProperties":false},"payload_patch":{"type":"object"},"source_change_id":{"type":"string"},"source_order":{"type":"object","properties":{"upstream_id":{"type":"string"},"position":{"type":"integer","minimum":0}},"required":["upstream_id","position"],"additionalProperties":false},"workload":{"enum":["interactive","backfill"]},"occurred_at":{"type":"string","format":"date-time"},"plan_id":{"type":"string"},"payload":{"type":"object"},
                 "source_identity":{"type":"object","description":"Stable upstream identity supplied on record creation. Reuse it on retries. A permanent erasure blocks new imports of this identity.","properties":{
                     "source_id":{"type":"string","minLength":1,"maxLength":160},
                     "source_record_id":{"type":"string","minLength":1,"maxLength":160}},
@@ -113,7 +121,16 @@ pub(crate) fn write_tool(storage: &str) -> Option<Value> {
                         "position":{"type":"integer","minimum":1,"maximum":30}
                     },"required":["plan_id","plan_revision","position"],"additionalProperties":false}},
                     "required":["payload"],"additionalProperties":false}}},
-            "required":["domain_id","record_type","operation"],"additionalProperties":false}}),
+            "required":["domain_id","record_type","operation"],"additionalProperties":false}});
+            definition["inputSchema"]["properties"]["attachment_ids"] = json!({"type":"array",
+                "maxItems":20,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-f0-9]{48}$"},
+                "description":"Replace this revision's attachment list. Omit to retain existing attachments."});
+            definition["inputSchema"]["properties"]["restore_attachments_from"] = json!({
+                "type":"integer","minimum":1,
+                "description":"Copy the attachments of this earlier revision into a new revision. Requires update_record, id and expected_revision. Omit payload, timestamps, items and attachment_ids."
+            });
+            definition
+        },
         _ => return None,
     })
 }
@@ -125,8 +142,34 @@ pub fn mcp_tools() -> Vec<Value> {
             "annotations":{"readOnlyHint":true}}),
         write_tool("event").expect("registered write tool"),
         json!({"name":"get_data_events","description":"Read a bounded time range of events for a registered data type.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":1000},"offset":{"type":"integer","minimum":0}},
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":1000},"offset":{"type":"integer","minimum":0},"pagination":{"enum":["cursor","snapshot"]},"cursor":{"type":"string","maxLength":4096}},
             "required":["domain_id","kind","start","end"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"issue_followup_delegation","description":"Approve a short-lived execution check for one leased follow-up and executor.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"idempotency_key":{"type":"string"},
+                "worker_id":{"type":"string"},"executor_actor":{"type":"string"},"executor_client":{"type":"string"},
+                "ttl_seconds":{"type":"integer","minimum":15,"maximum":300}},
+                "required":["domain_id","idempotency_key","worker_id","executor_actor","executor_client"],"additionalProperties":false}}),
+        json!({"name":"check_followup_delegation","description":"Check a delegation bound to this executor for this exact follow-up.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"idempotency_key":{"type":"string"},
+                "token":{"type":"string"},"action":{"const":"execute_followup"}},
+                "required":["domain_id","idempotency_key","token","action"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"get_data_record_history","description":"Read the latest retained record revisions known at a historical cutoff.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},
+                "start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"},
+                "known_at":{"type":"string","format":"date-time"},"sum_field":{"type":"string"}},
+                "required":["domain_id","record_type","start","end","known_at"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"read_shared_records","description":"Read a time-bounded record view for this client.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},
+                "start":{"type":"string"},"end":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},
+                "required":["domain_id","record_type"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"export_shared_records","description":"Export up to 1000 projected records from one shared type and time range.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},
+                "start":{"type":"string"},"end":{"type":"string"}},
+                "required":["domain_id","record_type","start","end"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"summarize_shared_records","description":"Summarize only fields allowed by this client's share.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"record_type":{"type":"string"},
+                "start":{"type":"string"},"end":{"type":"string"},"sum_field":{"type":"string"},"include_evidence":{"type":"boolean"}},
+                "required":["domain_id","record_type"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
         write_tool("series").expect("registered write tool"),
         json!({
             "name":"get_data_series",
@@ -137,7 +180,7 @@ pub fn mcp_tools() -> Vec<Value> {
                     "domain_id":{"type":"string"},"kind":{"type":"string"},
                     "source_id":{"type":"string"},"start":{"type":"string","format":"date-time"},
                     "end":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":1000},
-                    "offset":{"type":"integer","minimum":0}
+                    "offset":{"type":"integer","minimum":0},"pagination":{"enum":["cursor","snapshot"]},"cursor":{"type":"string","maxLength":4096}
                 },
                 "required":["domain_id","kind","start","end"],
                 "additionalProperties":false
@@ -150,13 +193,15 @@ pub fn mcp_tools() -> Vec<Value> {
                 "schema":{"type":"object"},"retention_seconds":{"type":"integer","minimum":1,"maximum":31536000000_i64},
                 "requires_record":{"type":"boolean","description":"Require batches to link to a parent record and erase them with that record."}
             },"required":["domain_id","kind","unit","schema","retention_seconds"],"additionalProperties":false}}),
-        json!({"name":"create_data_habit","description":"Create a daily or weekly habit over either versioned records or immutable events in any authorized domain. CEL filters and local-time occurrence schedules are optional.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"record_type":{"type":"string"},"aggregation":{"enum":["count","sum","event_count","event_sum","checkin","plan_completion"]},"quantity_field":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":120},"cadence":{"enum":["daily","weekly"]},"target_value":{"type":"integer","minimum":1,"maximum":1000000},"timezone":{"type":"string"},"starts_on":{"type":"string","format":"date"},"followup_role":{"type":"string","pattern":"^[a-z0-9_]{1,64}$","description":"Optional registered review role for missed periods."},"filter":{"type":"string","minLength":1,"maxLength":2048,"description":"Optional CEL predicate over data, the record or event payload."},"schedule":{"type":"object","properties":{"local_time":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},"weekdays":{"type":"array","items":{"type":"integer","minimum":1,"maximum":7},"minItems":1,"maxItems":7,"uniqueItems":true},"payload":{"type":"object"}},"required":["local_time"],"additionalProperties":false}},
+        json!({"name":"create_data_habit","description":"Create a daily or weekly habit. Set coverage_source_id on event goals to require confirmed source coverage before making a closed-period decision.",
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"kind":{"type":"string"},"record_type":{"type":"string"},"aggregation":{"enum":["count","sum","event_count","event_sum","checkin","plan_completion"]},"quantity_field":{"type":"string"},"coverage_source_id":{"type":"string","minLength":1,"maxLength":160},"title":{"type":"string","minLength":1,"maxLength":120},"cadence":{"enum":["daily","weekly"]},"target_value":{"type":"integer","minimum":1,"maximum":1000000},"timezone":{"type":"string"},"starts_on":{"type":"string","format":"date"},"followup_role":{"type":"string","pattern":"^[a-z0-9_]{1,64}$","description":"Optional registered review role for missed periods."},"filter":{"type":"string","minLength":1,"maxLength":2048,"description":"Optional CEL predicate over data, the record or event payload."},"schedule":{"type":"object","properties":{"local_time":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},"weekdays":{"type":"array","items":{"type":"integer","minimum":1,"maximum":7},"minItems":1,"maxItems":7,"uniqueItems":true},"payload":{"type":"object"},"exceptions":{"type":"object","maxProperties":366}},"required":["local_time"],"additionalProperties":false}},
             "required":["domain_id","aggregation","title","cadence","target_value","timezone","starts_on"],"additionalProperties":false}}),
         json!({"name":"write_data_habit","description":"Update or retire a habit, or record a manual check-in in a selected domain.",
             "inputSchema":{"type":"object","properties":{
                 "domain_id":{"type":"string"},"recurring_action_id":{"type":"string"},
-                "operation":{"enum":["update_habit","delete_habit","check_in"]},
+                "operation":{"enum":["update_habit","delete_habit","check_in","set_occurrence_exception"]},
+                "occurrence_date":{"type":"string","format":"date"},
+                "exception":{"oneOf":[{"type":"null"},{"type":"object","properties":{"action":{"enum":["skip","move"]},"planned_at":{"type":"string","format":"date-time"}},"required":["action"],"additionalProperties":false}]},
                 "expected_revision":{"type":"integer","minimum":1},
                 "title":{"type":"string","minLength":1,"maxLength":120},
                 "target_value":{"type":"integer","minimum":1,"maximum":1000000},
@@ -165,6 +210,18 @@ pub fn mcp_tools() -> Vec<Value> {
         json!({"name":"get_data_habits","description":"Read daily or weekly progress for habits in an authorized domain.",
             "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"start":{"type":"string","format":"date"},"end":{"type":"string","format":"date"}},
             "required":["domain_id","start","end"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"summarize_data_intervals","description":"Measure visible record time intervals in one authorized domain. Clip started_at and ended_at to the requested range. Return seconds per source, total elapsed seconds counting each instant once, and overlap seconds with two or more distinct sources. This measures stored observations; an empty result does not establish source coverage.",
+            "inputSchema":{"type":"object","properties":{
+                "domain_id":{"type":"string"},"record_types":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,
+                    "items":{"type":"string","minLength":1,"maxLength":160}},
+                "start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"},
+                "sources":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,
+                    "items":{"type":"string","minLength":1,"maxLength":160}},
+                "filter":{"type":"string","minLength":1,"maxLength":2048},
+                "target_seconds":{"type":"integer","minimum":0,"maximum":4294967295_i64},
+                "include_evidence":{"type":"boolean","description":"Return up to 100 contributing record IDs, revisions, and sources."}
+            },"required":["domain_id","record_types","start","end"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":true}}),
         json!({"name":"get_data_records","description":"Read current records of one registered type in an authorized domain. Look up a record by ID or match exact fields in its payload, including nested fields such as provenance.",
             "inputSchema":{"type":"object","properties":{
                 "domain_id":{"type":"string","minLength":1,"maxLength":160},
@@ -360,11 +417,12 @@ pub async fn register_record_type(pool: &Pool, args: &Value) -> Result<Value> {
            AND ($11 IS NULL OR record_type.confirm_once_per_plan=excluded.confirm_once_per_plan)
            AND ($12 IS NULL OR record_type.plan_item_policy=excluded.plan_item_policy)
            AND ($13 IS NULL OR record_type.item_schema=excluded.item_schema)
-         RETURNING id,correction_requires_approval",
+         RETURNING id,correction_requires_approval,contract_version",
         &[&domain,&kind,&quantity_field,&record_unit,&request.schema,&retention,&plan_schema,&requires_plan,&allowed_responses,&deduplicate_interval,&confirm_once_per_plan,&plan_item_policy,&item_schema,&correction_requires_approval],
     ).await?.context("record type is already registered with different semantics in this domain")?;
     Ok(json!({"domain_id":domain,"kind":kind,"record_type":registered.get::<_,String>(0),
-        "schema":request.schema,"correction_requires_approval":registered.get::<_,bool>(1)}))
+        "schema":request.schema,"correction_requires_approval":registered.get::<_,bool>(1),
+        "contract_version":registered.get::<_,i64>(2)}))
 }
 
 async fn register_type_shared(
@@ -524,8 +582,24 @@ pub async fn create_habit(
         ensure_event_habit_rules(&tx, domain, kind, registered.get(0), quantity_field).await?;
         habit_rule_id(aggregation, domain, kind, field)
     };
-    let result =
+    let mut result =
         crate::timetable::goals::create_for_domain(&*tx, subject, domain, &goal_rule_id, args).await?;
+    if args.get("coverage_source_id").is_some() {
+        anyhow::ensure!(matches!(aggregation, "event_count" | "event_sum"),
+            "coverage_source_id requires an automatic event goal");
+        let source = required(args, "coverage_source_id")?;
+        let kind = required(args, "kind")?;
+        anyhow::ensure!(tx.query_one(
+            "SELECT EXISTS(SELECT FROM watch_tower.ingest_source s
+                WHERE (subject_id,domain_id,source_id)=($1,$2,$3)
+                AND $4=ANY(s.allowed_kinds) AND watch_tower.ingest_source_active(s))",
+            &[&subject,&domain,&source,&kind],
+        ).await?.get::<_,bool>(0), "source is unavailable for the goal event type");
+        let action = required(&result,"recurring_action_id")?;
+        tx.execute("UPDATE watch_tower.recurring_action SET coverage_source_id=$4
+            WHERE (subject_id,domain_id,id)=($1,$2,$3)", &[&subject,&domain,&action,&source]).await?;
+        result["coverage_source_id"] = json!(source);
+    }
     tx.commit().await?;
     Ok(result)
 }
@@ -646,7 +720,7 @@ async fn type_entries(
         let record_rows = db.query(
         "SELECT id,domain_id,record_schema,unit,quantity_field,extract(epoch from retention)::bigint,
                 plan_schema,requires_plan,allowed_responses,deduplicate_interval,confirm_once_per_plan,plan_item_policy,item_schema,
-                correction_requires_approval
+                correction_requires_approval,contract_version
            FROM watch_tower.timetable_record_type
           WHERE ($1::text IS NULL OR domain_id=$1)
             AND ($2::text IS NULL OR id=$2)
@@ -661,12 +735,13 @@ async fn type_entries(
         "plan_schema":row.get::<_,Option<Value>>(6),"requires_plan":row.get::<_,bool>(7),
         "allowed_responses":row.get::<_,Option<Vec<String>>>(8),"deduplicate_interval":row.get::<_,bool>(9),
         "confirm_once_per_plan":row.get::<_,bool>(10),"plan_item_policy":row.get::<_,Option<Value>>(11),
-        "item_schema":row.get::<_,Option<Value>>(12),"correction_requires_approval":row.get::<_,bool>(13)
+        "item_schema":row.get::<_,Option<Value>>(12),"correction_requires_approval":row.get::<_,bool>(13),
+        "contract_version":row.get::<_,i64>(14)
     })));
     }
     if includes("series") {
         let profiles = db.query(
-        "SELECT domain_id,kind,unit,extract(epoch from retention)::bigint,sample_schema,requires_record
+        "SELECT domain_id,kind,unit,extract(epoch from retention)::bigint,sample_schema,requires_record,contract_version
            FROM watch_tower.series_profile WHERE ($1::text IS NULL OR domain_id=$1)
              AND ($2::text IS NULL OR kind=$2)
           ORDER BY domain_id,kind",
@@ -675,7 +750,7 @@ async fn type_entries(
     types.extend(profiles.iter().map(|row|json!({
         "storage":"series","domain_id":row.get::<_,String>(0),"kind":row.get::<_,String>(1),
         "unit":row.get::<_,String>(2),"retention_seconds":row.get::<_,i64>(3),"schema":row.get::<_,Value>(4),
-        "requires_record":row.get::<_,bool>(5)
+        "requires_record":row.get::<_,bool>(5),"contract_version":row.get::<_,i64>(6)
     })));
     }
     Ok(types)
@@ -723,11 +798,15 @@ pub async fn write_mcp_event(pool: &Pool, subject: &str, args: &Value) -> Result
     let tx = db.transaction().await?;
     anyhow::ensure!(crate::store::lock_active_subject(&*tx,subject).await?, "subject is unavailable");
     let rejection = |error: Rejection| error.into_error("payload does not match registered JSON Schema");
-    admission::admit(&tx, std::slice::from_ref(&event)).await.map_err(rejection)?;
+    admission::admit(&tx,std::slice::from_ref(&event)).await.map_err(|error| rejection(error.rejection))?;
     tx.commit().await?;
     drop(db);
     let stream = crate::jetstream::enqueue(pool, &event).await?;
-    Ok(json!({"status":"queued","stream":stream,"event_key":event.event_key}))
+    let mut result=json!({"status":"queued","stream":stream,"event_key":event.event_key});
+    if args["include_trace"]==true {
+        result["trace_id"]=json!(crate::jetstream::trace_id(pool,&event).await.ok().flatten());
+    }
+    Ok(result)
 }
 
 pub async fn read_events(pool: &Pool, subject: &str, args: &Value) -> Result<Value> {
@@ -999,6 +1078,7 @@ async fn issue_source(
            SET token_hash=excluded.token_hash,allowed_kinds=excluded.allowed_kinds,
                allowed_series_kinds=excluded.allowed_series_kinds,
                allowed_record_types=excluded.allowed_record_types,enabled=true,created_at=now(),
+               next_token_hash=NULL,rotation_expires_at=NULL,completed_rotation_hash=NULL,
                 issuer=excluded.issuer,issuer_client_id=excluded.issuer_client_id,
                 issuer_subject=excluded.issuer_subject,write_grant_id=excluded.write_grant_id
            WHERE $11::text IS NULL OR ($12 AND NOT ingest_source.enabled AND
@@ -1031,7 +1111,7 @@ async fn revoke_source(
     ensure_identifier(&request.domain_id, "domain_id")?;
     ensure_identifier(&source_id, "source_id")?;
     let changed=state.pool.get().await.map_err(internal)?.execute(
-        "UPDATE watch_tower.ingest_source SET enabled=false WHERE subject_id=$1 AND domain_id=$2 AND source_id=$3 AND enabled",
+        "UPDATE watch_tower.ingest_source SET enabled=false,next_token_hash=NULL,rotation_expires_at=NULL,completed_rotation_hash=NULL WHERE subject_id=$1 AND domain_id=$2 AND source_id=$3 AND enabled",
         &[&request.subject_id,&request.domain_id,&source_id],
     ).await.map_err(internal)?;
     if changed == 0 {
@@ -1071,7 +1151,8 @@ async fn ingest_event(
     State(state): State<StateData>,
     headers: HeaderMap,
     Json(request): Json<EventIntake>,
-) -> std::result::Result<(StatusCode, Json<Value>), (StatusCode, String)> {
+) -> std::result::Result<axum::response::Response, (StatusCode, String)> {
+    use axum::response::IntoResponse;
     let hash = mqtt_http::ingest_source_hash(&state, &headers, "event").await?;
     let (requests, batch) = match request {
         EventIntake::Single(event) => (vec![event], false),
@@ -1080,13 +1161,23 @@ async fn ingest_event(
             return Err((StatusCode::BAD_REQUEST, "event batches must contain 1 to 500 events".into()));
         }
     };
+    let _permit=crate::workload::acquire(batch,&hash).map_err(|error|(StatusCode::TOO_MANY_REQUESTS,error.to_string()))?;
     let kinds: Vec<_> = requests.iter().map(|request| request.kind.clone()).collect();
-    let response = ingest_authorized_events(&state.pool, &hash, requests, batch).await;
-    if let Err((status, _)) = &response {
+    let trace = headers.get("x-watch-tower-include-trace").is_some_and(|value|value=="true");
+    let response = ingest_authorized_events(&state.pool, &hash, requests, batch, trace).await;
+    if let Err(error) = &response {
         let kinds: Vec<_> = kinds.iter().map(String::as_str).collect();
-        source_failure::record(&state.pool, &hash, "event", &kinds, *status).await;
+        source_failure::record(&state.pool,&hash,"event",&kinds,error.response.0,
+            error.reason,error.rejected_kind.as_deref()).await;
     }
-    response
+    match response {
+        Ok(receipt) => Ok(receipt.into_response()),
+        Err(error) if error.reason=="event_ingest_temporarily_unavailable" => Ok((
+            StatusCode::SERVICE_UNAVAILABLE, [(axum::http::header::RETRY_AFTER,"2")],
+            Json(json!({"code":error.reason,"retryable":true,"retry_after_seconds":2})),
+        ).into_response()),
+        Err(error) => Err(error.response),
+    }
 }
 
 async fn ingest_authorized_events(
@@ -1094,12 +1185,14 @@ async fn ingest_authorized_events(
     hash: &[u8],
     requests: Vec<EventRequest>,
     batch: bool,
-) -> std::result::Result<(StatusCode, Json<Value>), (StatusCode, String)> {
+    trace: bool,
+) -> std::result::Result<(StatusCode, Json<Value>), source_failure::RequestFailure> {
     let mut client = pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
     let row = tx
         .query_opt(
-            "SELECT subject_id,domain_id,source_id,allowed_kinds FROM watch_tower.lock_ingest_source($1)",
+            "SELECT subject_id,domain_id,source_id,allowed_kinds,coalesce(next_token_hash=$1,false)
+               FROM watch_tower.lock_ingest_source($1)",
             &[&hash],
         )
         .await
@@ -1112,7 +1205,7 @@ async fn ingest_authorized_events(
     let mut events = Vec::with_capacity(requests.len());
     for request in requests {
         if !allowed.contains(&request.kind) {
-            return Err((StatusCode::FORBIDDEN, "source is not allowed to write this kind".into()));
+            return Err((StatusCode::FORBIDDEN, "source is not allowed to write this kind".into()).into());
         }
         ensure_identifier(&request.kind, "kind")?;
         ensure_identifier(&request.event_key, "event_key")?;
@@ -1129,18 +1222,40 @@ async fn ingest_authorized_events(
         };
         events.push(event);
     }
-    admission::admit(&tx,&events).await
-        .map_err(|error| admission_http_error(error, "payload does not match registered JSON Schema"))?;
+    let rotation_hash = row.get::<_,bool>(4).then_some(hash);
+    admission::admit_with_token(&tx,&events,rotation_hash).await
+        .map_err(|error| source_failure::RequestFailure {
+            reason:error.rejection.code(),
+            rejected_kind:Some(error.kind.to_owned()),
+            response:admission_http_error(error.rejection,"payload does not match registered JSON Schema"),
+        })?;
+    let kinds: Vec<_> = events.iter().map(|event| event.kind.as_str()).collect();
+    let keys: Vec<_> = events.iter().map(|event| event.event_key.as_str()).collect();
+    tx.execute(
+        "UPDATE watch_tower.ingest_event_key k SET authenticated_source=true
+         FROM unnest($4::text[],$5::text[]) e(kind,event_key)
+         WHERE (k.subject_id,k.domain_id,k.source_id,k.kind,k.event_key)=($1,$2,$3,e.kind,e.event_key)
+           AND NOT k.authenticated_source",
+        &[&subject_id,&domain_id,&source_id,&kinds,&keys],
+    ).await.map_err(internal)?;
     // A retry can publish the same reservation after interrupted publication.
     tx.commit().await.map_err(internal)?;
     drop(client);
+    let unavailable = |_error: anyhow::Error| source_failure::RequestFailure {
+        response:(StatusCode::SERVICE_UNAVAILABLE,"event broker could not confirm admission".into()),
+        reason:"event_ingest_temporarily_unavailable", rejected_kind:None,
+    };
     let receipt = if batch {
-        crate::jetstream::enqueue_many(pool, &events).await.map_err(internal)?;
+        crate::jetstream::enqueue_many(pool, &events).await.map_err(unavailable)?;
         json!({"status":"queued","accepted":events.len()})
     } else {
         let event = &events[0];
-        let stream = crate::jetstream::enqueue(pool, event).await.map_err(internal)?;
-        json!({"status":"queued","stream":stream,"event_key":event.event_key})
+        let stream = crate::jetstream::enqueue(pool, event).await.map_err(unavailable)?;
+        let mut result=json!({"status":"queued","stream":stream,"event_key":event.event_key});
+        if trace {
+            result["trace_id"]=json!(crate::jetstream::trace_id(pool,event).await.ok().flatten());
+        }
+        result
     };
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
@@ -1162,7 +1277,7 @@ async fn source_scope(
     let source = state.pool.get().await.map_err(internal)?.query_opt(
         "SELECT s.subject_id,s.domain_id,s.source_id
            FROM watch_tower.ingest_source s
-          WHERE s.token_hash=$1 AND watch_tower.ingest_source_active(s)",
+          WHERE (s.token_hash=$1 OR s.next_token_hash=$1) AND watch_tower.source_token_matches(s,$1) AND watch_tower.ingest_source_active(s)",
         &[&hash],
     ).await.map_err(internal)?
         .ok_or((StatusCode::UNAUTHORIZED,"invalid source token".into()))?;

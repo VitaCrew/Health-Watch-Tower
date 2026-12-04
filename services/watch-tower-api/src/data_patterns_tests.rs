@@ -1,0 +1,331 @@
+use anyhow::Result;
+use chrono::{Duration, Utc};
+use serde_json::{json, Value};
+
+#[tokio::test]
+#[ignore = "requires disposable TimescaleDB in TIMETABLE_TEST_DATABASE_URL"]
+async fn source_sync_completes_501_keys_and_fences_retries() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let db = pool.get().await?;
+    db.batch_execute(
+        "INSERT INTO watch_tower.subject(id,timezone) VALUES('fixture','UTC');
+        INSERT INTO watch_tower.ingest_type(domain_id,kind,schema_version,schema,unit,retention)
+        VALUES('study','session',1,'{}','minute',interval '1 day');",
+    )
+    .await?;
+    let token = "fixture-sync-coverage-local-source-token";
+    let hash = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+    db.execute("INSERT INTO watch_tower.ingest_source(token_hash,subject_id,domain_id,source_id,allowed_kinds)
+        VALUES($1,'fixture','study','source',ARRAY['session'])",&[&hash.as_ref()]).await?;
+    let occurred = Utc::now() - Duration::minutes(5);
+    db.execute("INSERT INTO watch_tower.ingest_event_key(subject_id,domain_id,kind,source_id,event_key,schema_version,
+        occurred_at,payload_hash,persisted,authenticated_source)
+        SELECT 'fixture','study','session','source','key-' || key,1,$1,decode(repeat('aa',32),'hex'),true,true
+        FROM generate_series(1,501) key",&[&occurred]).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!(
+        "http://{}/ingest/v1/source/sync-runs",
+        listener.local_addr()?
+    );
+    let router = crate::ingest::router(pool.clone(), "fixture".into(), false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let http = reqwest::Client::new();
+    let call = |body: Value| http.post(&url).bearer_auth(token).json(&body).send();
+    let start = occurred - Duration::seconds(1);
+    let end = occurred + Duration::seconds(1);
+    assert!(call(
+        json!({"operation":"start","run_id":"run","kind":"session","start":start,"end":end})
+    )
+    .await?
+    .status()
+    .is_success());
+    let page = json!({"operation":"page","run_id":"run","page":1,"event_keys":(1..=500).map(|n|format!("key-{n}")).collect::<Vec<_>>()});
+    assert_eq!(
+        call(page.clone())
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?["replayed"],
+        false
+    );
+    assert_eq!(
+        call(page)
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?["replayed"],
+        true
+    );
+    let finish =
+        json!({"operation":"finalize","run_id":"run","page_count":2,"upstream_exhausted":true});
+    assert_eq!(call(finish.clone()).await?.status(), 409);
+    assert!(
+        call(json!({"operation":"page","run_id":"run","page":2,"event_keys":["key-501"]}))
+            .await?
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        call(finish.clone())
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?["status"],
+        "complete"
+    );
+    assert!(call(finish.clone()).await?.status().is_success());
+    db.execute(
+        "UPDATE watch_tower.ingest_source SET enabled=false WHERE token_hash=$1",
+        &[&hash.as_ref()],
+    )
+    .await?;
+    assert_eq!(call(finish).await?.status(), 401);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TimescaleDB in TIMETABLE_TEST_DATABASE_URL"]
+async fn cursors_exports_measure_and_release_are_live_on_existing_storage() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let mut db = pool.get().await?;
+    db.batch_execute("INSERT INTO watch_tower.subject(id,timezone) VALUES('fixture','UTC');")
+        .await?;
+    crate::series::register(
+        &pool,
+        &json!({"domain_id":"study","kind":"meter","unit":"count",
+        "retention_seconds":86400,"schema":{"type":"number"}}),
+    )
+    .await?;
+    let before = chrono::DateTime::from_timestamp_micros(
+        (Utc::now() - Duration::minutes(5)).timestamp_micros(),
+    )
+    .unwrap();
+    let input = json!({"domain_id":"study","kind":"meter","source_id":"user","request_key":"initial",
+        "samples":[{"sample_key":"a","occurred_at":before,"value":10},
+            {"sample_key":"b","occurred_at":before+Duration::seconds(10),"value":18},
+            {"sample_key":"c","occurred_at":before+Duration::seconds(20),"value":20}]});
+    let tx = db.transaction().await?;
+    crate::series::ingest(
+        &tx,
+        "fixture",
+        "user",
+        "study",
+        "meter",
+        &input,
+        crate::series::WriteOrigin::Mcp,
+    )
+    .await?;
+    tx.commit().await?;
+    let release = json!({"manifest":{"domain_id":"study","version":"v1","actor":"operator",
+        "measures":[{"kind":"meter","policy":{"kind":"counter","unit":"count","max_gap_seconds":60}}]}});
+    let checked =
+        crate::domain_release::run(fixture.url(), &serde_json::to_vec(&release)?, false).await?;
+    let mut apply = release;
+    apply["candidate_digest"] = checked["candidate_digest"].clone();
+    assert_eq!(
+        crate::domain_release::run(fixture.url(), &serde_json::to_vec(&apply)?, true).await?
+            ["status"],
+        "active"
+    );
+    let mut query = json!({"domain_id":"study","kind":"meter","source_id":"user","start":before-Duration::seconds(1),
+        "end":before+Duration::seconds(30),"limit":1,"pagination":"cursor"});
+    assert_eq!(
+        crate::measure::summarize(&pool, "fixture", &query).await?["value"],
+        json!(10.0)
+    );
+    let first = crate::pagination::read(&pool, "fixture", "client", &query, true).await?;
+    assert_eq!(first["samples"][0]["sample_key"], "a");
+    query["cursor"] = first["next_cursor"].clone();
+    assert!(
+        crate::pagination::read(&pool, "fixture", "other-client", &query, true)
+            .await
+            .is_err()
+    );
+    let mut export = query.clone();
+    export["pagination"] = json!("snapshot");
+    export.as_object_mut().unwrap().remove("cursor");
+    let frozen = crate::pagination::read(&pool, "fixture", "client", &export, true).await?;
+    export["cursor"] = frozen["next_cursor"].clone();
+    let inserted = json!({"domain_id":"study","kind":"meter","source_id":"user","request_key":"late","samples":[
+        {"sample_key":"late","occurred_at":before+Duration::seconds(5),"value":15}]});
+    let tx = db.transaction().await?;
+    crate::series::ingest(
+        &tx,
+        "fixture",
+        "user",
+        "study",
+        "meter",
+        &inserted,
+        crate::series::WriteOrigin::Mcp,
+    )
+    .await?;
+    tx.commit().await?;
+    assert_eq!(
+        crate::pagination::read(&pool, "fixture", "client", &export, true).await?["samples"][0]
+            ["sample_key"],
+        "b"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TimescaleDB in TIMETABLE_TEST_DATABASE_URL"]
+async fn domain_policy_partial_edits_share_and_copy_withdrawal() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let db = pool.get().await?;
+    db.batch_execute("INSERT INTO watch_tower.subject(id,timezone) VALUES('fixture','UTC');
+        INSERT INTO watch_tower.consent_grant(grant_id,subject_id,client_id,scope,version,granted_by_identity)
+        VALUES('reader','fixture','recipient','study.read',1,'fixture');").await?;
+    let schema = json!({"type":"object","properties":{"minutes":{"type":"integer"},"note":{"type":"string"}},
+        "additionalProperties":false});
+    crate::ingest::register_record_type(
+        &pool,
+        &json!({"domain_id":"study","kind":"session","unit":"minute",
+        "retention_seconds":86400,"schema":schema}),
+    )
+    .await?;
+    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let record = crate::ingest::write_registered_record(
+        &pool,
+        "fixture",
+        "fixture",
+        &json!({"domain_id":"study",
+        "record_type":"session","operation":"create_record","request_key":"first","occurred_at":now,
+        "payload":{"minutes":30,"note":"old"}}),
+        &Default::default(),
+    )
+    .await?;
+    let id = record["id"].as_str().unwrap();
+    let mut release = json!({"manifest":{"domain_id":"study","version":"field-v1","actor":"operator",
+        "field_edit":[{"record_type":"session","fields":{"minutes":"source","note":"user"}}]}});
+    let checked =
+        crate::domain_release::run(fixture.url(), &serde_json::to_vec(&release)?, false).await?;
+    release["candidate_digest"] = checked["candidate_digest"].clone();
+    crate::domain_release::run(fixture.url(), &serde_json::to_vec(&release)?, true).await?;
+    let mut edit = json!({"domain_id":"study","record_type":"session","operation":"update_record","id":id,
+        "expected_revision":1,"occurred_at":now,"payload_patch":{"note":"updated"}});
+    assert_eq!(
+        crate::ingest::write_registered_record(
+            &pool,
+            "fixture",
+            "fixture",
+            &edit,
+            &Default::default()
+        )
+        .await?["revision"],
+        2
+    );
+    edit["payload_patch"] = json!({"note":"stale conflict"});
+    assert!(crate::ingest::write_registered_record(
+        &pool,
+        "fixture",
+        "fixture",
+        &edit,
+        &Default::default()
+    )
+    .await
+    .is_err());
+    edit["expected_revision"] = json!(2);
+    edit["payload_patch"] = json!({"minutes":1});
+    assert!(crate::ingest::write_registered_record(
+        &pool,
+        "fixture",
+        "fixture",
+        &edit,
+        &Default::default()
+    )
+    .await
+    .is_err());
+
+    let baseline = json!({"domain_id":"study","rule_id":"summary","version":"v1","record_types":["session"],
+        "result_cel":"{'total': data.minutes}","actor":"operator"});
+    crate::rules::publish(fixture.url(), &serde_json::to_vec(&baseline)?).await?;
+    let mut candidate = baseline;
+    candidate["version"] = json!("v2");
+    candidate["result_cel"] = json!("{'total': data.minutes + 1}");
+    crate::rules::stage(fixture.url(), &serde_json::to_vec(&candidate)?).await?;
+    let comparison = json!({"subject_id":"fixture","domain_id":"study","rule_id":"summary","version":"v2",
+        "start":now-Duration::seconds(5),"end":now+Duration::seconds(5)});
+    let comparison = serde_json::to_vec(&comparison)?;
+    let result = crate::rules::compare_release(fixture.url(), &comparison).await?;
+    assert_eq!(result["partitions"][0]["changed"], 1);
+    assert_eq!(result["evaluated_partitions"], 1);
+    assert_eq!(
+        crate::rules::compare_release(fixture.url(), &comparison).await?["reused_partitions"],
+        1
+    );
+
+    let share = json!({"subject_id":"fixture","domain_id":"study","client_id":"recipient","records":{
+        "session":{"max_age_days":7,"fields":["minutes"],"aggregates":true}}});
+    crate::sharing::configure(fixture.url(), &serde_json::to_vec(&share)?).await?;
+    let read = json!({"domain_id":"study","record_type":"session","sum_field":"minutes","include_evidence":true});
+    let visible = crate::sharing::read(
+        &pool,
+        "fixture",
+        "recipient",
+        "read_shared_records",
+        &read,
+        &Default::default(),
+    )
+    .await?;
+    assert_eq!(visible["records"][0], json!({"payload":{"minutes":30}}));
+    let summary = crate::sharing::read(
+        &pool,
+        "fixture",
+        "recipient",
+        "summarize_shared_records",
+        &read,
+        &Default::default(),
+    )
+    .await?;
+    assert_eq!(summary["sum"], json!(30.0));
+    assert!(summary["evidence"].as_array().unwrap().is_empty());
+    let register = json!({"operation":"register","subject_id":"fixture","domain_id":"study","record_id":id,
+        "recipient":"recipient","copy_id":"opaque-copy"});
+    crate::sharing::track_copy(fixture.url(), &serde_json::to_vec(&register)?).await?;
+    crate::ingest::write_registered_record(
+        &pool,
+        "fixture",
+        "fixture",
+        &json!({"domain_id":"study",
+        "record_type":"session","operation":"delete_record","id":id,"expected_revision":2}),
+        &Default::default(),
+    )
+    .await?;
+    let pending = crate::sharing::track_copy(
+        fixture.url(),
+        br#"{"operation":"list","recipient":"recipient"}"#,
+    )
+    .await?;
+    assert_eq!(pending["pending"][0]["copy_id"], "opaque-copy");
+    assert!(pending["pending"][0]["delivered_at"].is_null());
+    let confirm = br#"{"operation":"confirmed","recipient":"recipient","copy_id":"opaque-copy"}"#;
+    assert!(crate::sharing::track_copy(fixture.url(), confirm)
+        .await
+        .is_err());
+    crate::sharing::track_copy(
+        fixture.url(),
+        br#"{"operation":"delivered","recipient":"recipient","copy_id":"opaque-copy"}"#,
+    )
+    .await?;
+    assert_eq!(
+        crate::sharing::track_copy(fixture.url(), confirm).await?["status"],
+        "confirmed"
+    );
+    Ok(())
+}
+
+#[test]
+fn backfill_capacity_is_separate_from_interactive_capacity() -> Result<()> {
+    let a = crate::workload::acquire(true, b"one")?;
+    let b = crate::workload::acquire(true, b"two")?;
+    assert!(crate::workload::acquire(true, b"three").is_err());
+    assert!(crate::workload::acquire(false, b"three").is_ok());
+    drop((a, b));
+    assert!(crate::workload::acquire(true, b"three").is_ok());
+    Ok(())
+}

@@ -265,7 +265,7 @@ async fn common_timetable_combines_plans_records_and_registered_goals() -> anyho
             }),
         ).await?;
         if aggregation == "checkin" {
-            goals::change(&pool, subject, "health", &json!({
+            goals::change(&pool, subject, "health", "fixture", &json!({
                 "operation":"check_in","recurring_action_id":result["recurring_action_id"],
                 "local_date":"2026-11-29","status":"completed"
             })).await?;

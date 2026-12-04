@@ -6,7 +6,16 @@ const SERIES_POLICY: &str = include_str!("../migrations/series-policy.sql");
 
 /// Create the current shared schema once, or verify an existing installation.
 pub async fn initialize_database(client: &mut Client) -> Result<()> {
-    let tx = client.transaction().await?;
+    prepare_database(client, true).await
+}
+
+/// Check the installed schema without creating objects or changing the ledger.
+pub async fn verify_database(client: &mut Client) -> Result<()> {
+    prepare_database(client, false).await
+}
+
+async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
+    let tx = client.build_transaction().read_only(!apply).start().await?;
     tx.query_one("SELECT pg_advisory_xact_lock(17842, 1)", &[])
         .await?;
     let layout = tx
@@ -17,6 +26,7 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
         )
         .await?;
     if layout.get::<_, bool>(0) {
+        ensure!(apply, "Watch Tower schema is missing; run migrate-database");
         tx.batch_execute(SCHEMA)
             .await
             .context("installing the current Watch Tower schema")?;
@@ -71,6 +81,7 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
         .await?
         .get(0);
     if !has_connections {
+        ensure!(apply, "data connection migration is missing");
         tx.batch_execute(include_str!("../migrations/data-connections.sql"))
             .await
             .context("installing data connection lifecycle")?;
@@ -80,6 +91,7 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
         .await?
         .get(0);
     if !has_source_overview {
+        ensure!(apply, "data source overview migration is missing");
         tx.batch_execute(include_str!("../migrations/data-source-overview.sql"))
             .await
             .context("installing data source status and series storage timestamps")?;
@@ -89,6 +101,7 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
         .await?
         .get(0);
     if !has_mqtt_binding {
+        ensure!(apply, "MQTT source binding migration is missing");
         tx.batch_execute(include_str!("../migrations/mqtt-source-binding.sql"))
             .await
             .context("installing scoped MQTT bindings")?;
@@ -98,6 +111,7 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
                         AND attname='broker_requested' AND NOT attisdropped)", &[],
     ).await?.get(0);
     if !has_broker_state {
+        ensure!(apply, "MQTT broker state migration is missing");
         tx.batch_execute(include_str!("../migrations/mqtt-broker-state.sql"))
             .await.context("installing MQTT broker reconciliation state")?;
     }
@@ -106,19 +120,197 @@ pub async fn initialize_database(client: &mut Client) -> Result<()> {
         .await?
         .get(0);
     if !has_correction_approvals {
+        ensure!(apply, "record correction approvals migration is missing");
         tx.batch_execute(include_str!("../migrations/record-correction-approval.sql"))
             .await
             .context("installing record correction approvals")?;
+    }
+    let has_review_evidence: bool = tx.query_one(
+        "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='watch_tower.record_correction_proposal'::regclass
+                        AND attname='preview' AND NOT attisdropped)", &[],
+    ).await?.get(0);
+    if !has_review_evidence {
+        ensure!(apply, "record correction evidence migration is missing");
+        tx.batch_execute("ALTER TABLE watch_tower.record_correction_proposal
+            ADD COLUMN preview jsonb NOT NULL DEFAULT 'null'::jsonb;
+            UPDATE watch_tower.record_correction_proposal SET status='stale'
+            WHERE status='pendingApproval';").await?;
+    }
+    let has_source_error_metadata: bool = tx.query_one(
+        "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='watch_tower.ingest_source_failure'::regclass
+                        AND attname='reason_code' AND NOT attisdropped)", &[],
+    ).await?.get(0);
+    if !has_source_error_metadata {
+        ensure!(apply, "source error metadata migration is missing");
+        tx.batch_execute("ALTER TABLE watch_tower.ingest_source_failure
+            ADD COLUMN reason_code text NOT NULL DEFAULT 'source_request_failed',
+            ADD COLUMN impact text NOT NULL DEFAULT 'request'
+                CHECK (impact IN ('request','direct','batch_aborted'));").await?;
     }
     let has_queue_receipts: bool = tx.query_one(
         "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='watch_tower.ingest_event_key'::regclass
                         AND attname='queued_at' AND NOT attisdropped)", &[],
     ).await?.get(0);
     if !has_queue_receipts {
+        ensure!(apply, "event queue receipt migration is missing");
         tx.batch_execute(include_str!("../migrations/event-queue-receipts.sql"))
             .await.context("installing event queue receipts")?;
     }
+    if !tx.query_one("SELECT to_regclass('watch_tower.source_sync_window') IS NOT NULL", &[]).await?.get::<_,bool>(0) {
+        ensure!(apply, "schema object source_sync_window is missing");
+        tx.batch_execute(include_str!("../migrations/source-sync-coverage.sql")).await?;
+    }
+    if !tx.query_one("SELECT to_regclass('watch_tower.data_contract_version') IS NOT NULL", &[]).await?.get::<_,bool>(0) {
+        ensure!(apply, "schema object data_contract_version is missing");
+        tx.batch_execute(include_str!("../migrations/data-contract-versions.sql")).await?;
+    }
+    if !tx.query_one("SELECT to_regclass('watch_tower.source_sync_run') IS NOT NULL", &[]).await?.get::<_,bool>(0) {
+        ensure!(apply, "schema object source_sync_run is missing");
+        tx.batch_execute(include_str!("../migrations/data-patterns.sql")).await?;
+    }
+    apply_follow_on_migration(&tx, apply).await?;
+    apply_runtime_migration(&tx, apply).await?;
+    apply_data_flow_migration(&tx, apply).await?;
+    apply_record_attachment_migration(&tx, apply).await?;
+    apply_record_file_transfer_migration(&tx, apply).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+async fn apply_follow_on_migration(tx: &tokio_postgres::Transaction<'_>, apply: bool) -> Result<()> {
+    const ID: &str = "20261201-follow-on-patterns";
+    const SQL: &str = include_str!("../migrations/follow-on-patterns.sql");
+    if apply {
+        tx.batch_execute("CREATE TABLE IF NOT EXISTS watch_tower.schema_change_ledger (
+            id text PRIMARY KEY, sql_sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            verified_at timestamptz NOT NULL DEFAULT clock_timestamp())").await?;
+    }
+    let sql=SQL.replace("\r\n","\n");
+    let hash:String=tx.query_one("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')",&[&sql]).await?.get(0);
+    let installed=tx.query_opt("SELECT sql_sha256 FROM watch_tower.schema_change_ledger WHERE id=$1",&[&ID]).await?;
+    if let Some(ref installed)=installed {
+        ensure!(installed.get::<_,String>(0)==hash,"schema change {ID} SQL checksum changed");
+    } else {
+        ensure!(apply, "schema change {ID} is missing");
+        tx.batch_execute(&sql).await.with_context(||format!("applying schema change {ID}"))?;
+    }
+    let problems:Vec<String>=tx.query_one("SELECT ARRAY(
+        SELECT requirements.name FROM (VALUES
+          ('source_sync_run',to_regclass('watch_tower.source_sync_run') IS NOT NULL),
+          ('source_sync_page',to_regclass('watch_tower.source_sync_page') IS NOT NULL),
+          ('domain_data_release',to_regclass('watch_tower.domain_data_release') IS NOT NULL),
+          ('record_source_bindings',to_regclass('watch_tower.record_source_bindings') IS NOT NULL),
+          ('record_source_alias_record valid index',EXISTS(SELECT FROM pg_index WHERE indexrelid=to_regclass('watch_tower.record_source_alias_record') AND indisvalid)),
+          ('alias erasure trigger',EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('watch_tower.record_erasure_tombstone')
+                  AND tgname='erase_record_source_aliases' AND tgenabled IN ('O','A'))),
+          ('external-copy revocation trigger',EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('watch_tower.record')
+                  AND tgname='revoke_external_record_copies' AND tgenabled IN ('O','A'))),
+          ('event_quality_policy foreign key',EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('watch_tower.event_quality_policy') AND contype='f' AND convalidated)),
+          ('source_record_change_receipt',to_regclass('watch_tower.source_record_change_receipt') IS NOT NULL),
+          ('event_quality_decision',to_regclass('watch_tower.event_quality_decision') IS NOT NULL),
+          ('source_value_map',to_regclass('watch_tower.source_value_map') IS NOT NULL),
+          ('record_source_mapping_receipt',to_regclass('watch_tower.record_source_mapping_receipt') IS NOT NULL),
+          ('followup_execution_grant',to_regclass('watch_tower.followup_execution_grant') IS NOT NULL)
+        ) requirements(name, present) WHERE NOT requirements.present)",&[]).await?.get(0);
+    ensure!(problems.is_empty(),"schema change {ID} verification failed: {}",problems.join(", "));
+    if apply {
+        tx.execute("INSERT INTO watch_tower.schema_change_ledger(id,sql_sha256) VALUES($1,$2)
+            ON CONFLICT(id) DO UPDATE SET verified_at=clock_timestamp()",&[&ID,&hash]).await?;
+    }
+    Ok(())
+}
+
+async fn apply_runtime_migration(tx: &tokio_postgres::Transaction<'_>, apply: bool) -> Result<()> {
+    const ID: &str = "20261201-runtime-patterns";
+    let sql = include_str!("../migrations/runtime-patterns.sql").replace("\r\n","\n");
+    let hash: String = tx.query_one("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')",&[&sql]).await?.get(0);
+    if let Some(row) = tx.query_opt("SELECT sql_sha256 FROM watch_tower.schema_change_ledger WHERE id=$1",&[&ID]).await? {
+        ensure!(row.get::<_,String>(0)==hash,"schema change {ID} SQL checksum changed");
+    } else {
+        ensure!(apply, "schema change {ID} is missing");
+        tx.batch_execute(&sql).await.with_context(||format!("applying schema change {ID}"))?;
+    }
+    let valid: bool = tx.query_one("SELECT
+         to_regclass('watch_tower.series_empty_window') IS NOT NULL
+         AND to_regclass('watch_tower.source_rotation_receipt') IS NOT NULL
+         AND to_regprocedure('watch_tower.source_token_matches(watch_tower.ingest_source,bytea)') IS NOT NULL
+         AND EXISTS(SELECT FROM pg_index WHERE indexrelid=to_regclass('watch_tower.ingest_event_rotation_confirmed') AND indisvalid)
+         AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='watch_tower.timetable_plan'::regclass
+                    AND attname='occurrence_skipped' AND NOT attisdropped)",&[]).await?.get(0);
+    ensure!(valid,"schema change {ID} verification failed");
+    if apply {
+        tx.execute("INSERT INTO watch_tower.schema_change_ledger(id,sql_sha256) VALUES($1,$2)
+            ON CONFLICT(id) DO UPDATE SET verified_at=clock_timestamp()",&[&ID,&hash]).await?;
+    }
+    Ok(())
+}
+
+async fn apply_data_flow_migration(tx: &tokio_postgres::Transaction<'_>, apply: bool) -> Result<()> {
+    const ID: &str = "20261201-data-flow-patterns";
+    let sql = include_str!("../migrations/data-flow-patterns.sql").replace("\r\n","\n");
+    let hash: String = tx.query_one("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')",&[&sql]).await?.get(0);
+    match tx.query_opt("SELECT sql_sha256 FROM watch_tower.schema_change_ledger WHERE id=$1",&[&ID]).await? {
+        Some(row) => ensure!(row.get::<_,String>(0)==hash,"schema change {ID} SQL checksum changed"),
+        None => {
+            ensure!(apply, "schema change {ID} is missing");
+            tx.batch_execute(&sql).await.with_context(||format!("applying schema change {ID}"))?;
+        }
+    }
+    let valid: bool = tx.query_one("SELECT NOT EXISTS(SELECT FROM unnest(ARRAY[
+        'source_position_fence','source_freshness_policy','record_feed_entry','record_import_batch',
+        'event_trace_id','event_count_bucket','record_validity','private_count_release'
+        ]) names(name) WHERE to_regclass('watch_tower.'||names.name) IS NULL)
+        AND NOT EXISTS(SELECT FROM (VALUES
+            ('watch_tower.record_revision'::regclass,'publish_record_feed'),
+            ('watch_tower.record'::regclass,'publish_record_feed_removal'),
+            ('watch_tower.ingest_event'::regclass,'invalidate_event_count')
+        ) required(rel,name)
+        WHERE NOT EXISTS(SELECT FROM pg_trigger
+            WHERE tgrelid=required.rel AND tgname=required.name AND tgenabled IN ('O','A')))",&[]).await?.get(0);
+    ensure!(valid,"schema change {ID} verification failed");
+    if apply {
+        tx.execute("INSERT INTO watch_tower.schema_change_ledger(id,sql_sha256) VALUES($1,$2)
+            ON CONFLICT(id) DO UPDATE SET verified_at=clock_timestamp()",&[&ID,&hash]).await?;
+    }
+    Ok(())
+}
+
+async fn apply_record_attachment_migration(tx: &tokio_postgres::Transaction<'_>, apply: bool) -> Result<()> {
+    const ID: &str = "20261203-record-attachments";
+    let sql = include_str!("../migrations/record-attachments.sql").replace("\r\n", "\n");
+    let hash: String = tx.query_one("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')", &[&sql]).await?.get(0);
+    match tx.query_opt("SELECT sql_sha256 FROM watch_tower.schema_change_ledger WHERE id=$1", &[&ID]).await? {
+        Some(row) => ensure!(row.get::<_, String>(0) == hash, "schema change {ID} SQL checksum changed"),
+        None => {
+            ensure!(apply, "schema change {ID} is missing");
+            tx.batch_execute(&sql).await.with_context(|| format!("applying schema change {ID}"))?;
+        }
+    }
+    let valid: bool = tx.query_one("SELECT to_regclass('watch_tower.record_file_deletion') IS NOT NULL
+        AND to_regclass('watch_tower.record_revision_file') IS NOT NULL
+        AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('watch_tower.record_file')
+            AND tgname='queue_record_file_deletion' AND tgenabled IN ('O','A'))
+        AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('watch_tower.record_revision')
+            AND tgname='carry_record_revision_files' AND tgenabled IN ('O','A'))", &[]).await?.get(0);
+    ensure!(valid, "schema change {ID} verification failed");
+    if apply {
+        tx.execute("INSERT INTO watch_tower.schema_change_ledger(id,sql_sha256) VALUES($1,$2)
+            ON CONFLICT(id) DO UPDATE SET verified_at=clock_timestamp()", &[&ID, &hash]).await?;
+    }
+    Ok(())
+}
+
+async fn apply_record_file_transfer_migration(tx: &tokio_postgres::Transaction<'_>, apply: bool) -> Result<()> {
+    const ID: &str = "20261204-record-file-transfers";
+    let sql = include_str!("../migrations/record-file-transfers.sql").replace("\r\n", "\n");
+    let hash: String = tx.query_one("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')", &[&sql]).await?.get(0);
+    if let Some(row) = tx.query_opt("SELECT sql_sha256 FROM watch_tower.schema_change_ledger WHERE id=$1", &[&ID]).await? {
+        ensure!(row.get::<_, String>(0) == hash, "schema change {ID} SQL checksum changed");
+    } else {
+        ensure!(apply, "schema change {ID} is missing");
+        tx.batch_execute(&sql).await.with_context(|| format!("applying schema change {ID}"))?;
+        tx.execute("INSERT INTO watch_tower.schema_change_ledger(id,sql_sha256) VALUES($1,$2)", &[&ID, &hash]).await?;
+    }
     Ok(())
 }
 
@@ -139,6 +331,15 @@ pub async fn purge_expired_series(db: &impl GenericClient) -> Result<()> {
            WHERE b.recorded_at<watch_tower.retention_cutoff(p.retention)-interval '5 minutes'
            ORDER BY b.recorded_at LIMIT 2000 FOR UPDATE OF b SKIP LOCKED
          ) DELETE FROM watch_tower.series_batch b USING expired e WHERE b.ctid=e.ctid",
+        &[],
+    ).await?;
+    db.execute(
+        "WITH expired AS (
+           SELECT w.ctid FROM watch_tower.series_empty_window w
+           LEFT JOIN watch_tower.series_profile p USING(domain_id,kind)
+           WHERE p.kind IS NULL OR w.window_end<greatest(now()-interval '8 days',watch_tower.retention_cutoff(p.retention))
+           ORDER BY w.window_end LIMIT 2000 FOR UPDATE OF w SKIP LOCKED
+         ) DELETE FROM watch_tower.series_empty_window w USING expired e WHERE w.ctid=e.ctid",
         &[],
     ).await?;
     Ok(())

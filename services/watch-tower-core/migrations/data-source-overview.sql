@@ -25,6 +25,8 @@ CREATE TABLE watch_tower.ingest_source_failure (
     type_id text NOT NULL,
     failed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     http_status integer NOT NULL,
+    reason_code text NOT NULL,
+    impact text NOT NULL CHECK (impact IN ('request','direct','batch_aborted')),
     PRIMARY KEY (subject_id,domain_id,source_id,storage,type_id),
     FOREIGN KEY (subject_id,domain_id,source_id)
         REFERENCES watch_tower.ingest_source(subject_id,domain_id,source_id) ON DELETE CASCADE

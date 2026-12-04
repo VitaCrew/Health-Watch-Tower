@@ -111,6 +111,65 @@ impl Expression {
         Ok(guard)
     }
 
+    /// Collect field paths under data and input.payload. A bare or computed
+    /// access conservatively depends on the whole payload.
+    pub fn payload_fields(&self) -> (Vec<Vec<String>>, bool) {
+        use cel::common::ast::{EntryExpr, Expr};
+        fn path(value: &IdedExpr) -> Option<Vec<String>> {
+            match &value.expr {
+                Expr::Ident(name) => Some(vec![name.trim_start_matches('.').to_owned()]),
+                Expr::Select(select) => {
+                    let mut result = path(&select.operand)?;
+                    result.push(select.field.clone());
+                    Some(result)
+                }
+                _ => None,
+            }
+        }
+        fn visit(value: &IdedExpr, fields: &mut std::collections::BTreeSet<Vec<String>>, wide: &mut bool) {
+            if let Some(segments) = path(value) {
+                let payload = match segments.first().map(String::as_str) {
+                    Some("data") => Some(&segments[1..]),
+                    Some("input") if segments.get(1).is_some_and(|s| s == "payload") => Some(&segments[2..]),
+                    Some("input") if segments.len() == 1 => Some(&segments[1..]),
+                    _ => None,
+                };
+                if let Some(payload) = payload {
+                    if payload.is_empty() { *wide = true; }
+                    else { fields.insert(payload.to_vec()); }
+                }
+                return;
+            }
+            let mut child = |node| visit(node, fields, wide);
+            match &value.expr {
+                Expr::Call(call) => {
+                    if let Some(target) = &call.target { child(target); }
+                    for arg in &call.args { child(arg); }
+                }
+                Expr::Select(select) => child(&select.operand),
+                Expr::List(list) => { for item in &list.elements { child(item); } }
+                Expr::Map(map) => {
+                    for entry in &map.entries {
+                        if let EntryExpr::MapEntry(entry) = &entry.expr { child(&entry.key); child(&entry.value); }
+                    }
+                }
+                Expr::Struct(object) => {
+                    for entry in &object.entries {
+                        if let EntryExpr::StructField(entry) = &entry.expr { child(&entry.value); }
+                    }
+                }
+                Expr::Comprehension(expr) => {
+                    for node in [&expr.iter_range,&expr.accu_init,&expr.loop_cond,&expr.loop_step,&expr.result] { child(node); }
+                }
+                _ => {}
+            }
+        }
+        let mut paths = std::collections::BTreeSet::new();
+        let mut wide = false;
+        visit(&self.0,&mut paths,&mut wide);
+        (paths.into_iter().collect(),wide)
+    }
+
     pub fn references_state(&self) -> bool {
         self.0.references().has_variable("state")
     }

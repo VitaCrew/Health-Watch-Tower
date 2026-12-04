@@ -80,6 +80,9 @@ async fn failed_delivery_does_not_block_other_domains_and_only_transient_errors_
             "occurred_at":chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros()),
             "payload":{"pages":8}
         })).await?;
+        // The delivery cases below control retry eligibility explicitly.
+        db.execute("UPDATE watch_tower.rule_evaluation_queue SET available_at=now()-interval '10 seconds'
+            WHERE status='pending' AND domain_id=$1",&[&domain]).await?;
         let work = super::claim(&pool).await?.context("published rule claim")?;
         super::process(&pool, work).await?;
     }

@@ -106,9 +106,19 @@ pub async fn run_from_stdin(command: &str) -> Result<()> {
     let mut stdin = std::io::stdin();
     std::io::Read::read_to_end(&mut stdin, &mut input)
         .context("reading operator provisioning JSON from stdin")?;
-    let database_url = env::var("WATCH_TOWER_DATABASE_URL")
-        .context("set WATCH_TOWER_DATABASE_URL to the Watch Tower PostgreSQL database")?;
+    let database_url = crate::settings::secret("WATCH_TOWER_DATABASE_URL")?;
     let result = match command {
+        "register-event-quality" => crate::data_quality::register(&database_url,&input).await?,
+        "review-event-quality" => crate::data_quality::review(&database_url,&input).await?,
+        "link-source-alias" => crate::data_lineage::link_alias(&database_url,&input).await?,
+        "register-source-map" => crate::data_lineage::register_map(&database_url,&input).await?,
+        "export-data-package" => crate::data_portability::export(&database_url,&input).await?,
+        "import-data-package" => crate::data_portability::import(&database_url,&input).await?,
+        "check-domain-release" | "activate-domain-release" =>
+            crate::domain_release::run(&database_url, &input, command=="activate-domain-release").await?,
+        "compare-rule-release" => crate::rules::compare_release(&database_url,&input).await?,
+        "set-data-sharing" => crate::sharing::configure(&database_url,&input).await?,
+        "track-external-copy" => crate::sharing::track_copy(&database_url,&input).await?,
         "provision-person" => {
             let request: ProvisionRequest = serde_json::from_slice(&input)
                 .context("operator provisioning input must be one JSON object")?;
@@ -331,6 +341,8 @@ async fn reapply_erasure_manifest(
                 "erased":erased["erased"],
                 "awaiting_workflow_cancellation":erased["awaiting_workflow_cancellation"],
                 "pending_workflows":erased["pending_workflows"],
+                "awaiting_file_deletion":erased["awaiting_file_deletion"],
+                "pending_files":erased["pending_files"],
             }));
         } else {
             tx.execute(
@@ -345,8 +357,10 @@ async fn reapply_erasure_manifest(
                 &[&request.actor_identity],
             )
             .await?;
+            let mut result = json!({"subject_hash":subject_hash,"erased":true,"already_absent":true});
+            crate::record_files::report_pending(&mut result, crate::record_files::pending(&tx, Some(subject_hash), None).await?);
             tx.commit().await?;
-            results.push(json!({"subject_hash":subject_hash,"erased":true,"already_absent":true}));
+            results.push(result);
         }
     }
     for record_hash in request
@@ -380,14 +394,18 @@ async fn reapply_erasure_manifest(
             .await?;
             results.push(json!({"record_hash":record_hash,"erased":erased["erased"],
                 "awaiting_workflow_cancellation":erased["awaiting_workflow_cancellation"],
-                "pending_workflows":erased["pending_workflows"]}));
+                "pending_workflows":erased["pending_workflows"],
+                "awaiting_file_deletion":erased["awaiting_file_deletion"],
+                "pending_files":erased["pending_files"]}));
         } else {
             tx.execute(
                 "INSERT INTO watch_tower.record_erasure_tombstone(record_hash) VALUES($1) ON CONFLICT(record_hash) DO NOTHING",
                 &[record_hash],
             ).await?;
+            let mut result = json!({"record_hash":record_hash,"erased":true,"already_absent":true});
+            crate::record_files::report_pending(&mut result, crate::record_files::pending(&tx, None, Some(record_hash)).await?);
             tx.commit().await?;
-            results.push(json!({"record_hash":record_hash,"erased":true,"already_absent":true}));
+            results.push(result);
         }
     }
     Ok(json!({"reapplied":results.len(),"results":results}))
@@ -438,8 +456,10 @@ pub(crate) async fn erase_record(
             &[&record_hash],
         ).await?.get(0);
         if erased {
+            let mut result = json!({"erased":true,"already_absent":true,"record_hash":record_hash});
+            crate::record_files::report_pending(&mut result, crate::record_files::pending(&tx, None, Some(&record_hash)).await?);
             tx.commit().await?;
-            return Ok(json!({"erased":true,"already_absent":true,"record_hash":record_hash}));
+            return Ok(result);
         }
         bail!("record does not exist");
     };
@@ -506,11 +526,11 @@ pub(crate) async fn erase_record(
          VALUES('operator','privacy_erasure','erase-record','succeeded',now(),$1,$2,true)",
         &[&request.actor_identity,&request.subject_id],
     ).await?;
+    let mut result = json!({"erased":true,"subject_id":request.subject_id,"domain_id":domain,"record_type":record_type,
+         "record_hash":record_hash,"updated_consumers":updated_consumers});
+    crate::record_files::report_pending(&mut result, crate::record_files::pending(&tx, None, Some(&record_hash)).await?);
     tx.commit().await?;
-    Ok(
-        json!({"erased":true,"subject_id":request.subject_id,"domain_id":domain,"record_type":record_type,
-        "record_hash":record_hash,"updated_consumers":updated_consumers}),
-    )
+    Ok(result)
 }
 
 #[derive(Clone)]
@@ -554,9 +574,7 @@ async fn erase_subject(
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .build()?;
-    let api_token = env::var("OPENFGA_API_TOKEN")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
+    let api_token = crate::settings::optional_secret("OPENFGA_API_TOKEN")?;
 
     let pool = store::connect(database_url).await?;
     let mut db = pool.get().await?;
@@ -619,8 +637,16 @@ async fn erase_subject_transaction(
             "SELECT lifecycle_state FROM watch_tower.subject WHERE id=$1 FOR UPDATE",
             &[&request.subject_id],
         )
-        .await?
-        .context("subject does not exist in the Watch Tower identity store")?;
+        .await?;
+    let Some(subject) = subject else {
+        let erased: bool = tx.query_one("SELECT EXISTS(SELECT FROM watch_tower.erased_subject WHERE subject_hash=$1)",
+            &[&subject_hash]).await?.get(0);
+        ensure!(erased, "subject does not exist in the Watch Tower identity store");
+        let mut result = json!({"erased":true,"already_absent":true,"subject_hash":subject_hash});
+        crate::record_files::report_pending(&mut result, crate::record_files::pending(&tx, Some(&subject_hash), None).await?);
+        tx.commit().await?;
+        return Ok(result);
+    };
     let lifecycle_state: String = subject.get(0);
     ensure!(
         lifecycle_state == "active" || lifecycle_state == "erasing",
@@ -649,6 +675,8 @@ async fn erase_subject_transaction(
         &[&subject_hash],
     )
     .await?;
+    tx.execute("UPDATE watch_tower.external_copy SET revoked_at=now(),subject_id=NULL,record_id=NULL
+        WHERE subject_id=$1 AND revoked_at IS NULL",&[&request.subject_id]).await?;
     // Persist the tombstone before calling OpenFGA. Failures remain retryable,
     // while concurrent provisioning can no longer recreate the erased identity.
     tx.commit().await?;
@@ -855,13 +883,13 @@ async fn erase_subject_transaction(
          VALUES('operator','privacy_erasure','erase-subject','succeeded',now(),'service:privacy-erasure',NULL,true)",
         &[],
     ).await?;
-    tx.commit().await?;
-    Ok(
-        json!({"erased":true,"subject_id":request.subject_id,"subject_hash":subject_hash,
+    let mut result = json!({"erased":true,"subject_id":request.subject_id,"subject_hash":subject_hash,
         "deleted_tables":deleted_tables,
         "deleted_rows":deleted_rows,"openfga_relationships_removed":tuple_keys.len(),
-        "source_connections_removed":connections,"external_provider_and_backup_erasure":"separate provider and backup retention procedures still required"}),
-    )
+        "source_connections_removed":connections,"external_provider_and_backup_erasure":"separate provider and backup retention procedures still required"});
+    crate::record_files::report_pending(&mut result, crate::record_files::pending(&tx, Some(&subject_hash), None).await?);
+    tx.commit().await?;
+    Ok(result)
 }
 
 async fn subject_erasure_tables(tx: &tokio_postgres::Transaction<'_>) -> Result<Vec<EraseTable>> {
@@ -1119,10 +1147,8 @@ async fn change_role(
         .timeout(Duration::from_secs(5))
         .build()?;
     let mut outbound = http.post(endpoint).json(&body);
-    if let Ok(token) = env::var("OPENFGA_API_TOKEN") {
-        if !token.trim().is_empty() {
-            outbound = outbound.bearer_auth(token);
-        }
+    if let Some(token) = crate::settings::optional_secret("OPENFGA_API_TOKEN")? {
+        outbound = outbound.bearer_auth(token);
     }
     let fga_result = outbound
         .send()
@@ -1710,7 +1736,7 @@ mod tests {
                 "domain_id":"library","aggregation":"checkin","title":"Book returned",
                 "cadence":"daily","target_value":1,"timezone":"UTC","starts_on":date
             })).await?;
-            crate::timetable::goals::change(&pool, subject, "library", &json!({
+            crate::timetable::goals::change(&pool, subject, "library", "fixture", &json!({
                 "recurring_action_id":habit["recurring_action_id"],"operation":"check_in","local_date":date,"status":"completed"
             })).await?;
         }
@@ -1859,6 +1885,17 @@ mod tests {
         let library: String = fingerprints.get(1);
         let source: String = fingerprints.get(2);
         let absent: String = fingerprints.get(3);
+        let file = "a".repeat(48);
+        let root = std::env::temp_dir().join(format!("watch-tower-restored-files-{}-{}",
+            std::process::id(), chrono::Utc::now().timestamp_micros()));
+        tokio::fs::create_dir(&root).await?;
+        tokio::fs::write(root.join(&file), b"restored original").await?;
+        db.execute("INSERT INTO watch_tower.record_file
+            (id,subject_id,domain_id,record_type,uploader,request_key,filename,media_type,byte_count,sha256,ready_at,record_id,committed_offset)
+          VALUES ($1,'synthetic-mvp','archive','manifest-note','fixture','original','restored.pdf','application/pdf',
+            17,encode(sha256(convert_to('restored original','UTF8')),'hex'),now(),'restored-note',17)", &[&file]).await?;
+        db.execute("INSERT INTO watch_tower.record_revision_file(subject_id,domain_id,record_id,revision,file_id)
+            VALUES ('synthetic-mvp','archive','restored-note',1,$1)", &[&file]).await?;
         let manifest_request = |format: &str| ErasureManifestRequest {
             format:format.into(),
             subject_hashes:Vec::new(),
@@ -1890,6 +1927,12 @@ mod tests {
         assert_eq!(retry["record_hash"],archive);
         assert_eq!(retry["already_absent"],true);
         assert_eq!(report["reapplied"],3);
+        assert_eq!(retry["awaiting_file_deletion"],true);
+        assert!(root.join(&file).exists());
+        crate::record_files::reap(&pool,&root).await?;
+        assert!(!root.join(&file).exists());
+        tokio::fs::remove_dir(root).await?;
+        let report = reapply_erasure_manifest(&url,manifest_request(ERASURE_MANIFEST_FORMAT)).await?;
         assert!(report["results"].as_array().unwrap().iter().all(|item| item["erased"]==true));
         let remaining = db.query(
             "SELECT domain_id FROM watch_tower.record WHERE subject_id='synthetic-mvp' AND id='restored-note'", &[],

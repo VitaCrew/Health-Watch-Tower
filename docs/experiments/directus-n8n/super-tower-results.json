@@ -1,0 +1,37 @@
+{
+  "identity": "local RS256 issuer and real OpenFGA; two clients for one subject",
+  "recurrence": [
+    2,
+    2
+  ],
+  "occurrence_ids_preserved": true,
+  "plans_linked_to_actuals": 2,
+  "intake": {
+    "replay": "replayed",
+    "same_record_id": true,
+    "different_payload_status": 422,
+    "wrong_scope_status": 403,
+    "consumed_claim_status": 401
+  },
+  "goals": {
+    "study_before": 20,
+    "study_after": 45,
+    "work": 1
+  },
+  "correction": {
+    "revision": 2,
+    "stale_mcp_rejected": true,
+    "stale_mcp_call_http_status": 200
+  },
+  "followup": {
+    "initial": "pending",
+    "bound": true,
+    "after_correction": "cancelled:true",
+    "worker_ack": true
+  },
+  "permissions": {
+    "cross_domain_denied_status": 403,
+    "revoked_status": 403,
+    "other_client_preserved": true
+  }
+}

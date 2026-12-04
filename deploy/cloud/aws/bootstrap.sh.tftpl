@@ -1,0 +1,101 @@
+#!/bin/sh
+set -eu
+umask 077
+install -d -m 0700 /var/lib/super-tower /var/lib/super-tower/state /var/lib/super-tower/checkpoints
+install -d -m 0755 /opt/super-tower
+systemctl enable --now docker
+
+cat >/usr/local/sbin/super-tower-apply <<'SCRIPT'
+#!/bin/sh
+set -eu
+umask 077
+base=/var/lib/super-tower
+release=/opt/super-tower/${archive_hash}
+if [ ! -f "$release/deploy/cloud/customer.py" ]; then
+    aws --region '${region}' s3 cp '${archive}' "$base/release.tar.gz" --only-show-errors
+    printf '%s  %s\n' '${archive_hash}' "$base/release.tar.gz" | sha256sum -c -
+    staging="$(mktemp -d /opt/super-tower/release.XXXXXXXX)"
+    tar --no-same-owner -xzf "$base/release.tar.gz" -C "$staging"
+    test -f "$staging/deploy/cloud/customer.py"
+    mv "$staging" "$release"
+fi
+if [ ! -s "$base/gateway.key" ] || [ ! -s "$base/gateway.crt" ]; then
+    openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=super-tower-private-gateway' \
+        -keyout "$base/gateway.key" -out "$base/gateway.crt" >/dev/null 2>&1
+fi
+aws --region '${region}' secretsmanager get-secret-value --secret-id '${secret}' \
+    --query SecretString --output text >"$base/customer.input"
+python3 - "$base" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+base = Path(sys.argv[1])
+spec = json.loads((base / "customer.input").read_text())
+spec.update(customer="${customer}", public_url="${public_url}", bind_host="0.0.0.0",
+            https_port=8443, tls_cert=str(base / "gateway.crt"), tls_key=str(base / "gateway.key"))
+(base / "customer.json").write_text(json.dumps(spec))
+PY
+python3 "$release/deploy/cloud/customer.py" --state-root "$base/state" \
+    --spec "$base/customer.json" apply
+SCRIPT
+chmod 0755 /usr/local/sbin/super-tower-apply
+
+cat >/usr/local/sbin/super-tower-backup <<'SCRIPT'
+#!/bin/sh
+set -eu
+umask 077
+base=/var/lib/super-tower
+release=/opt/super-tower/${archive_hash}
+checkpoint="$base/checkpoints/$(date -u +%Y%m%dT%H%M%SZ)"
+python3 "$release/deploy/cloud/customer.py" --state-root "$base/state" \
+    --spec "$base/customer.json" backup "$checkpoint" --vault '${vault}' --kms-key '${kms_key}'
+SCRIPT
+chmod 0755 /usr/local/sbin/super-tower-backup
+
+cat >/etc/systemd/system/super-tower.service <<'UNIT'
+[Unit]
+Description=Super Tower customer deployment
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/super-tower-apply
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat >/etc/systemd/system/super-tower-backup.service <<'UNIT'
+[Unit]
+Description=Super Tower off-host customer checkpoint
+After=super-tower.service
+Requires=super-tower.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/super-tower-backup
+TimeoutStartSec=7200
+UNIT
+
+cat >/etc/systemd/system/super-tower-backup.timer <<'UNIT'
+[Unit]
+Description=Daily customer checkpoint
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now super-tower.service super-tower-backup.timer

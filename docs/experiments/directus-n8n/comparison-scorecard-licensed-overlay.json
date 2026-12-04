@@ -1,0 +1,39 @@
+{
+  "scope": "Directus 12.7.0 with Team, Enterprise or activated Open Innovation Grant",
+  "evidence_scope": "Documentation projection; no licensed instance run. The existing Core score retains original observations.",
+  "axis": "권한·동의",
+  "criterion": "한 공통 저장 모델에서 도메인 범위 필터 적용",
+  "previous_kind": "0",
+  "directus": {
+    "kind": "D",
+    "note": "Custom Access Policies가 열린 에디션의 Item Permissions로 같은 컬렉션의 행을 조건식으로 필터링할 수 있다. 유료·Grant 인스턴스에서 이 실험을 재실행하지 않았다.",
+    "links": [
+      "pricing",
+      "access",
+      "grant"
+    ],
+    "checks": []
+  },
+  "refs": {
+    "grant": [
+      "Directus Open Innovation Grant",
+      "https://directus.com/oig"
+    ]
+  },
+  "expected": {
+    "raw": {
+      "directus": 16,
+      "super_tower": 17
+    },
+    "profiles": {
+      "backend": {
+        "directus": "78.3",
+        "super_tower": "51.7"
+      },
+      "core": {
+        "directus": "60.0",
+        "super_tower": "80.0"
+      }
+    }
+  }
+}

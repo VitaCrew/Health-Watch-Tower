@@ -114,9 +114,31 @@ pub async fn create_for_domain(
 fn validate_schedule(schedule: &Value) -> Result<()> {
     ensure!(schedule.is_object(), "schedule must be an object");
     let keys = schedule.as_object().context("schedule must be an object")?;
+    if let Some(exceptions) = keys.get("exceptions") {
+        let exceptions = exceptions.as_object().context("exceptions must map occurrence dates to skip or move")?;
+        ensure!(exceptions.len() <= 366, "at most 366 occurrence exceptions are supported");
+        for (date, exception) in exceptions {
+            let day = parse_date(Some(date), "occurrence date")?;
+            ensure!(day.to_string() == *date, "occurrence dates must use YYYY-MM-DD");
+            let exception = exception.as_object().context("exception must be an object")?;
+            match exception.get("action").and_then(Value::as_str) {
+                Some("skip") if exception.len() == 1 => {},
+                Some("move") if exception.len() == 2 => {
+                    let target: chrono::DateTime<chrono::FixedOffset> =
+                        exception.get("planned_at").and_then(Value::as_str)
+                            .context("move requires planned_at with an offset")?.parse()?;
+                    ensure!(target.timestamp_subsec_nanos() % 1000 == 0,
+                        "timestamp precision exceeds microseconds");
+                    ensure!((target.date_naive() - day).num_days().abs() <= 31,
+                        "an occurrence can move at most 31 days");
+                }
+                _ => anyhow::bail!("invalid occurrence exception"),
+            }
+        }
+    }
     ensure!(
         keys.keys()
-            .all(|key| matches!(key.as_str(), "local_time" | "weekdays" | "payload")),
+            .all(|key| matches!(key.as_str(), "local_time" | "weekdays" | "payload" | "exceptions")),
         "schedule contains an unsupported field"
     );
     let local_time = schedule["local_time"]
@@ -174,12 +196,17 @@ async fn checkin(tx: &tokio_postgres::Transaction<'_>, subject: &str, domain: &s
     Ok(json!({"recurring_action_id":habit_id,"local_date":day,"status":status}))
 }
 
-pub async fn change(pool: &Pool, subject: &str, domain: &str, args: &Value) -> Result<Value> {
+pub async fn change(pool: &Pool, subject: &str, domain: &str, actor: &str, args: &Value) -> Result<Value> {
     let operation = super::domain_records::field(args, "operation")?;
     let mut db = pool.get().await?;
     let tx = db.transaction().await?;
     ensure!(crate::store::lock_active_subject(&*tx, subject).await?, "subject is unavailable");
     super::goal_followups::lock_domain(&tx,subject,domain).await?;
+    if operation == "set_occurrence_exception" {
+        let result = occurrence_exception(&tx,subject,domain,actor,args).await?;
+        tx.commit().await?;
+        return Ok(result);
+    }
     if operation == "check_in" {
         let result = checkin(&tx,subject,domain,args).await?;
         tx.commit().await?;
@@ -220,6 +247,84 @@ pub async fn change(pool: &Pool, subject: &str, domain: &str, args: &Value) -> R
     Ok(json!({"recurring_action_id":habit_id,"revision":revision,"status":if deleted {"deleted"} else {"corrected"}}))
 }
 
+async fn occurrence_exception(
+    tx: &tokio_postgres::Transaction<'_>, subject: &str, domain: &str, actor: &str, args: &Value,
+) -> Result<Value> {
+    let action = super::domain_records::field(args,"recurring_action_id")?;
+    let day = parse_date(args["occurrence_date"].as_str(),"occurrence_date")?;
+    let revision = args["expected_revision"].as_i64().filter(|n| *n > 0)
+        .context("expected_revision must be positive")?;
+    let exception = args.get("exception").context("exception is required; use null to restore")?;
+    let row = tx.query_opt(
+        "SELECT h.schedule,h.timezone,rule.record_type
+           FROM watch_tower.recurring_action h
+           JOIN watch_tower.timetable_goal_rule rule ON (rule.id,rule.domain_id)=(h.goal_rule_id,h.domain_id)
+          WHERE (h.subject_id,h.domain_id,h.id,h.revision)=($1,$2,$3,$4)
+            AND h.schedule IS NOT NULL AND h.deleted_at IS NULL AND h.starts_on<=$5::date
+            AND (NOT h.schedule ? 'weekdays' OR h.schedule->'weekdays' @> jsonb_build_array(extract(isodow FROM $5::date)::integer))
+          FOR UPDATE OF h",
+        &[&subject,&domain,&action,&revision,&day],
+    ).await?.context("occurrence is unavailable or habit revision changed")?;
+    let mut schedule: Value = row.get(0);
+    let kind: &str = row.get(2);
+    if schedule.get("exceptions").is_none() {
+        schedule["exceptions"] = json!({});
+    }
+    let exceptions = schedule["exceptions"].as_object_mut().context("invalid stored exceptions")?;
+    if exception.is_null() {
+        exceptions.remove(&day.to_string());
+    } else {
+        exceptions.insert(day.to_string(),exception.clone());
+    }
+    validate_schedule(&schedule)?;
+    let persisted = tx.query_opt(
+        "SELECT p.id,p.revision,p.payload,p.occurrence_skipped,p.deleted_at IS NOT NULL,
+                EXISTS (SELECT FROM watch_tower.timetable_plan_actual_occupancy o
+                    WHERE (o.subject_id,o.domain_id,o.plan_id)=(p.subject_id,p.domain_id,p.id)
+                      AND o.record_count+o.event_count+o.detail_count>0)
+           FROM watch_tower.timetable_plan p
+          WHERE (p.subject_id,p.domain_id,p.recurring_action_id,p.occurrence_date)=($1,$2,$3,$4)
+          FOR UPDATE OF p",
+        &[&subject,&domain,&action,&day],
+    ).await?;
+    let skip = exception["action"] == "skip";
+    if let Some(plan) = persisted {
+        let id: &str = plan.get(0);
+        let rev: i64 = plan.get(1);
+        let previously_skipped: bool = plan.get(3);
+        ensure!(!plan.get::<_,bool>(5),"occurrence has an active actual record");
+        ensure!(!plan.get::<_,bool>(4) || previously_skipped,"occurrence was deleted independently");
+        let target: Option<chrono::DateTime<chrono::Utc>> = exception["planned_at"].as_str().map(str::parse).transpose()?;
+        let timezone: &str = row.get(1);
+        let local_time = schedule["local_time"].as_str().context("missing local time")?;
+        tx.query_one(
+            "SELECT set_config('watch_tower.plan_actor',$1,true)",&[&actor],
+        ).await?;
+        let changed = tx.query_one(
+            "UPDATE watch_tower.timetable_plan p SET
+                planned_at=coalesce($6,($5::date + $7::text::time) AT TIME ZONE $8),
+                deleted_at=CASE WHEN $9 THEN clock_timestamp() END,occurrence_skipped=$9,revision=p.revision+1
+              WHERE (p.subject_id,p.domain_id,p.id,p.revision)=($1,$2,$3,$4)
+              RETURNING p.*",
+            &[&subject,&domain,&id,&rev,&day,&target,&local_time,&timezone,&skip],
+        ).await?;
+        let new_revision: i64 = changed.get("revision");
+        let journal_operation = if skip { "deleted" } else { "corrected" };
+        tx.query_one("SELECT watch_tower.journal_plan_creation(p,$4,$5)
+            FROM watch_tower.timetable_plan p WHERE (p.subject_id,p.domain_id,p.id,p.revision)=($1,$2,$3,$6)",
+            &[&subject,&domain,&id,&actor,&journal_operation,&new_revision],
+        ).await?;
+    }
+    let next: i64 = tx.query_one(
+        "UPDATE watch_tower.recurring_action SET schedule=$4,revision=revision+1,updated_at=now()
+         WHERE (subject_id,domain_id,id)=($1,$2,$3) RETURNING revision",
+        &[&subject,&domain,&action,&schedule],
+    ).await?.get(0);
+    materialize_occurrences(tx,subject,domain,day,day,Some(kind),Some(action)).await?;
+    super::goal_followups::reconcile(tx,subject,domain,super::goal_followups::Change::Plan(kind)).await?;
+    Ok(json!({"recurring_action_id":action,"occurrence_date":day,"revision":next,"exception":exception}))
+}
+
 pub async fn timetable_for_domain(
     pool: &Pool,
     subject: &str,
@@ -253,7 +358,7 @@ async fn query_timetable(
         "SELECT h.id,h.title,h.cadence,h.target_value,coalesce(zone.name,'UTC'),h.starts_on,h.revision,
                 rule.aggregation, rule.record_type, kind.quantity_field, kind.unit, kind.completion_filter,
                 rule.ingest_kind, h.cel_filter, h.schedule, h.followup_role,
-                periods.anchors,periods.starts,periods.ends
+                periods.anchors,periods.starts,periods.ends,h.coverage_source_id
            FROM watch_tower.recurring_action h
            JOIN watch_tower.timetable_goal_rule rule ON (rule.id,rule.domain_id)=(h.goal_rule_id,h.domain_id)
            LEFT JOIN watch_tower.timetable_record_type kind
@@ -300,6 +405,7 @@ async fn query_timetable(
         let anchors: Vec<NaiveDate> = habit.get(16);
         let starts: Vec<NaiveDate> = habit.get(17);
         let ends: Vec<NaiveDate> = habit.get(18);
+        let source: Option<&str> = habit.get(19);
         if aggregation == "plan_completion" {
             let last_day = ends.last().and_then(|end| end.pred_opt()).context("invalid goal periods")?;
             materialize_occurrences(
@@ -308,21 +414,30 @@ async fn query_timetable(
         }
         let mut periods = Vec::new();
         for ((period, interval_start), period_end) in anchors.into_iter().zip(starts).zip(ends) {
-            let progress = Period {
+            let scope = Period {
                 subject,
                 domain,
                 kind: ingest_kind.as_deref().or(record_type.as_deref()).unwrap_or_default(),
                 aggregation: &aggregation,
                 occurrence_plans_only: action.is_some(),
+                source_id: source,
                 quantity_field: quantity_field.as_deref(),
                 completion_filter: completion_filter.as_ref(),
                 start: interval_start,
                 end: period_end,
                 timezone: &timezone,
-            }.progress(client, &id, filter.as_ref()).await?;
+            };
+            let coverage = if let Some(source) = source {
+                Some(crate::ingest::coverage::complete(client,subject,domain,source,scope.kind,
+                    interval_start,period_end,&timezone).await?)
+            } else {
+                None
+            };
+            let progress = scope.progress(client, &id, filter.as_ref()).await?;
             let actual = progress.actual;
             periods.push(json!({"period_start":period,"period_end_exclusive":period_end,"actual":actual,"target":target,
-                "complete":actual >= i64::from(target),"manual_status":progress.manual_status,
+                "complete":(coverage != Some(false)).then_some(actual >= i64::from(target)),
+                "coverage_complete":coverage,"manual_status":progress.manual_status,
                 "completed_count":progress.completed_count,"planned_count":progress.planned_count}));
         }
         let mut item = json!({"recurring_action_id":id,"title":title,"record_type":record_type,"event_kind":ingest_kind,"aggregation":aggregation,"unit":if aggregation == "plan_completion" { Some("%") } else if aggregation=="event_count" {Some("events")} else {unit.as_deref()},"cadence":cadence,"target":target,"timezone":timezone,"revision":revision,"schedule":schedule,"periods":periods});
@@ -331,6 +446,9 @@ async fn query_timetable(
         }
         if let Some(role) = followup_role {
             item["followup_role"] = json!(role);
+        }
+        if let Some(source) = source {
+            item["coverage_source_id"] = json!(source);
         }
         items.push(item);
     }
@@ -349,22 +467,32 @@ pub(super) async fn materialize_occurrences(
     client.execute(
         "WITH candidates AS (
             SELECT a.subject_id,a.domain_id,a.id AS action_id,rule.record_type,
-                   day::date AS occurrence_date,
-                   ((day::date + (a.schedule->>'local_time')::time) AT TIME ZONE a.timezone) AS planned_at,
+                   dates.day AS occurrence_date,
+                   coalesce((exception.value->>'planned_at')::timestamptz,
+                     (dates.day + (a.schedule->>'local_time')::time) AT TIME ZONE a.timezone) AS planned_at,
                    coalesce(a.schedule->'payload','{}'::jsonb) AS payload
               FROM watch_tower.recurring_action a
               JOIN watch_tower.timetable_goal_rule rule
                 ON (rule.id,rule.domain_id)=(a.goal_rule_id,a.domain_id)
-              CROSS JOIN LATERAL generate_series(
-                  greatest(a.starts_on,$3::date),$4::date,
-                  interval '1 day') AS dates(day)
-             WHERE (a.subject_id,a.domain_id)=($1,$2) AND a.schedule IS NOT NULL
+              CROSS JOIN LATERAL (
+                  SELECT generated.day::date
+                  FROM generate_series(greatest(a.starts_on,$3::date)::timestamp,
+                                       $4::date::timestamp,interval '1 day') generated(day)
+                  UNION
+                  SELECT e.day::date FROM jsonb_each(coalesce(a.schedule->'exceptions','{}'::jsonb)) e(day,value)
+                  WHERE e.value->>'action'='move' AND e.day::date>=a.starts_on
+                    AND ((e.value->>'planned_at')::timestamptz AT TIME ZONE a.timezone)::date
+                          BETWEEN $3::date AND $4::date
+              ) AS dates(day)
+              CROSS JOIN LATERAL (SELECT a.schedule->'exceptions'->(dates.day::text) AS value) exception
+             WHERE coalesce(exception.value->>'action','') <> 'skip'
+               AND (a.subject_id,a.domain_id)=($1,$2) AND a.schedule IS NOT NULL
                AND a.deleted_at IS NULL AND rule.record_type IS NOT NULL
                AND ($5::text IS NULL OR rule.record_type=$5)
                AND ($6::text IS NULL OR a.id=$6)
                AND (NOT (a.schedule ? 'weekdays') OR EXISTS (
                    SELECT 1 FROM jsonb_array_elements_text(a.schedule->'weekdays') AS weekday(value)
-                    WHERE value=(extract(isodow FROM day)::int)::text
+                    WHERE value=(extract(isodow FROM dates.day)::int)::text
                ))
         )
         INSERT INTO watch_tower.timetable_plan

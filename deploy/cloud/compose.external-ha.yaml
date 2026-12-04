@@ -1,0 +1,19 @@
+# Overlay for an API/gateway replica using already provisioned HA services.
+# Start only watch-tower-api and watch-tower-gateway with this overlay.
+services:
+  watch-tower-api:
+    depends_on: !reset {}
+    environment:
+      OPENFGA_API_URL: ${WT_EXTERNAL_FGA_URL:?Set the private OpenFGA HTTPS endpoint}
+      WATCH_TOWER_NATS_CA_FILE: /run/secrets/nats-ca
+      WATCH_TOWER_NATS_REPLICAS: "3"
+    secrets:
+      - nats-ca
+    volumes: !override
+      - type: bind
+        source: ${WT_SHARED_FILES:?Set the customer shared filesystem mount}
+        target: /var/lib/watch-tower/files
+
+secrets:
+  nats-ca:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/nats-ca.crt"

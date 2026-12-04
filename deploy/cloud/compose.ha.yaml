@@ -1,0 +1,53 @@
+# A three-node JetStream topology and two API processes for local rehearsals.
+x-nats: &nats
+  image: nats:2.12.15-alpine
+  restart: unless-stopped
+  command: ["-c", "/run/secrets/nats-config"]
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+    interval: 3s
+    timeout: 3s
+    retries: 25
+
+services:
+  watch-tower-nats:
+    secrets: !override
+      - source: nats-config-a
+        target: nats-config
+  watch-tower-nats-b:
+    <<: *nats
+    secrets:
+      - source: nats-config-b
+        target: nats-config
+    volumes: [jetstream-b:/data]
+  watch-tower-nats-c:
+    <<: *nats
+    secrets:
+      - source: nats-config-c
+        target: nats-config
+    volumes: [jetstream-c:/data]
+  watch-tower-api:
+    scale: 2
+    environment:
+      WATCH_TOWER_NATS_REPLICAS: "3"
+    depends_on:
+      watch-tower-nats-b:
+        condition: service_healthy
+      watch-tower-nats-c:
+        condition: service_healthy
+  backup-operator:
+    volumes:
+      - jetstream-b:/snapshot/jetstream-b
+      - jetstream-c:/snapshot/jetstream-c
+
+volumes:
+  jetstream-b:
+  jetstream-c:
+
+secrets:
+  nats-config-a:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/nats-a.conf"
+  nats-config-b:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/nats-b.conf"
+  nats-config-c:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/nats-c.conf"

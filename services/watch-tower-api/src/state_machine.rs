@@ -16,7 +16,7 @@ pub fn tools() -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"machine_id":{"type":"string"},"entity_key_field":{"type":"string"},"initial_state":{},"transitions":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"kind":{"type":"string"},"input_kind":{"enum":["event","record"]},"record_operation":{"enum":["created","corrected","deleted"]},"from_state":{},"to_state":{},"to_state_cel":{"type":"string","minLength":1,"maxLength":2048},"when_cel":{"type":"string","minLength":1,"maxLength":2048},
                 "follow_up":{"type":"object","properties":{"reason_code":{"type":"string","maxLength":64},"role":{"type":"string","pattern":"^[a-z0-9_]{1,64}$"},"urgency":{"enum":["routine","soon","urgent"]}},"required":["reason_code","role","urgency"],"additionalProperties":false}},"required":["kind","when_cel"],"oneOf":[{"required":["to_state"]},{"required":["to_state_cel"]}],"additionalProperties":false}}},"required":["domain_id","machine_id","initial_state","transitions"],"additionalProperties":false}}),
         json!({"name":"get_state_machine_state","description":"Read the current state and revision for one entity in a registered state machine. Returns the registered initial state when no event has transitioned it yet.",
-            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"machine_id":{"type":"string"},"entity_id":{"type":"string"}},"required":["domain_id","machine_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+            "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"machine_id":{"type":"string"},"entity_id":{"type":"string"},"include_evidence":{"type":"boolean"}},"required":["domain_id","machine_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
     ]
 }
 
@@ -348,15 +348,33 @@ pub async fn get_state(pool: &Pool, subject: &str, args: &Value) -> Result<Value
     let domain = required(args, "domain_id")?;
     let machine = required(args, "machine_id")?;
     let entity = args["entity_id"].as_str().unwrap_or(subject);
+    let evidence = args["include_evidence"].as_bool().unwrap_or(false);
     let client = pool.get().await?;
     let row = client.query_opt(
-        "SELECT state,revision,definition_version,updated_at FROM watch_tower.read_state_machine_current($1,$2,$3,$4)",
-        &[&subject,&domain,&machine,&entity],
+        "SELECT v.state,v.revision,v.definition_version,v.updated_at,x.evidence
+         FROM watch_tower.read_state_machine_current($1,$2,$3,$4) v
+         LEFT JOIN LATERAL (
+           SELECT jsonb_build_object('input_kind',t.input_kind,'kind',t.kind,'record_id',t.origin_record_id,
+               'source_id',t.source_id,'input_key',t.event_key,'schema_version',t.schema_version,
+               'definition_version',t.definition_version,'transition_index',t.transition_index,
+               'occurred_at',t.occurred_at,'processed_at',t.processed_at) AS evidence
+           FROM watch_tower.state_valid_transition($1,$2,$3,$4) t
+           JOIN watch_tower.state_machine_definition d ON
+               (d.subject_id,d.domain_id,d.machine_id,d.version)=(t.definition_owner,t.domain_id,t.machine_id,t.definition_version)
+           JOIN watch_tower.state_machine_current c ON
+               (c.subject_id,c.domain_id,c.machine_id,c.entity_id)=(t.subject_id,t.domain_id,t.machine_id,t.entity_id)
+           JOIN watch_tower.state_machine_definition current_definition ON
+               (current_definition.subject_id,current_definition.domain_id,current_definition.machine_id,current_definition.version)=
+               (c.definition_owner,c.domain_id,c.machine_id,c.definition_version)
+           WHERE $5 AND d.visibility_handler IS NULL AND current_definition.visibility_handler IS NULL
+             AND t.definition_version=v.definition_version AND t.current_state=v.state
+         ) x ON $5",
+        &[&subject,&domain,&machine,&entity,&evidence],
     ).await?;
     if let Some(row) = row {
-        return Ok(
-            json!({"domain_id":domain,"machine_id":machine,"entity_id":entity,"state":row.get::<_,Value>(0),"revision":row.get::<_,i64>(1),"definition_version":row.get::<_,i32>(2),"updated_at":row.get::<_,chrono::DateTime<chrono::Utc>>(3)}),
-        );
+        let mut value = json!({"domain_id":domain,"machine_id":machine,"entity_id":entity,"state":row.get::<_,Value>(0),"revision":row.get::<_,i64>(1),"definition_version":row.get::<_,i32>(2),"updated_at":row.get::<_,chrono::DateTime<chrono::Utc>>(3)});
+        if evidence { value["evidence"] = json!(row.get::<_,Option<Value>>(4)); }
+        return Ok(value);
     }
     let row = client
         .query_opt(
@@ -798,7 +816,7 @@ async fn process_record_revision(
             tx,
             subject,
             domain,
-            crate::timetable::goal_followups::Change::Record(kind, Some(occurred_at)),
+            crate::timetable::goal_followups::Change::Record(kind, None, Some(occurred_at)),
         )
         .await?;
     }

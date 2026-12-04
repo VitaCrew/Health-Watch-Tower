@@ -32,8 +32,7 @@ pub(super) fn tools() -> Vec<Value> {
         "operation",
         "id",
         "request_key",
-        "expected_revision",
-        "occurred_at"
+        "expected_revision"
     ]);
     vec![
         json!({"name":"propose_record_correction",
@@ -78,7 +77,6 @@ pub(super) async fn propose(
         args.get("source_identity").is_none() && args.get("plan_id").is_none(),
         "a correction cannot set a source identity or plan"
     );
-    let _: chrono::DateTime<chrono::Utc> = required(args, "occurred_at")?.parse()?;
     let mut db = access.pool.get().await?;
     let tx = db.transaction().await?;
     let prior = tx.query_opt(
@@ -93,14 +91,24 @@ pub(super) async fn propose(
         );
         return Ok(result(row.get(0), row.get(1), row.get(3)));
     }
+    ensure!(store::lock_active_subject(&*tx, subject).await?, "subject is unavailable");
+    crate::timetable::goal_followups::lock_domain(&tx,subject,domain).await?;
+    let bindings = active_identity(&tx,subject,identity).await?
+        .context("proposer identity no longer linked")?;
+    store::lock_domain_consent(&tx,subject,&identity.client_id,domain,"records.write",Some(&grant.grant_id)).await?;
+    if args.get("restore_attachments_from").is_some() {
+        store::lock_domain_consent(&tx,subject,&identity.client_id,domain,"records.read",None).await?;
+    }
     ensure!(
         store::lock_record_source_access(&tx, subject, domain, record).await?,
         "record is unavailable"
     );
+    let preview = domain_records::write_in(&tx,subject,&access.principal.actor_id,args,&bindings,None,
+        domain_records::WritePurpose::PreviewCorrection).await?;
     let row = tx.query_opt(
         "INSERT INTO watch_tower.record_correction_proposal AS p
-            (subject_id,domain_id,record_id,record_type,request_key,proposed_by,issuer,client_id,identity_subject,write_grant_id,request)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 FROM watch_tower.retained_record r
+            (subject_id,domain_id,record_id,record_type,request_key,proposed_by,issuer,client_id,identity_subject,write_grant_id,request,preview)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$13 FROM watch_tower.retained_record r
          JOIN watch_tower.timetable_record_type t ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
          WHERE (r.subject_id,r.domain_id,r.id,r.record_type,r.revision)=($1,$2,$3,$4,$12)
            AND r.deleted_at IS NULL AND t.correction_requires_approval
@@ -108,7 +116,7 @@ pub(super) async fn propose(
            DO UPDATE SET request=p.request WHERE p.request=excluded.request
          RETURNING id::text,status,applied_revision",
         &[&subject,&domain,&record,&kind,&key,&access.principal.actor_id,&identity.issuer,
-            &identity.client_id,&identity.subject,&grant.grant_id,&args,&revision],
+            &identity.client_id,&identity.subject,&grant.grant_id,&args,&revision,&preview],
     ).await?.context("record unavailable, revision changed, approval disabled, or request key conflicts")?;
     let response = result(row.get(0), row.get(1), row.get(2));
     tx.commit().await?;
@@ -133,9 +141,20 @@ pub(super) async fn get(access: &Access<'_>, args: &Value) -> Result<Value> {
         json!(row.get::<_, Option<chrono::DateTime<chrono::Utc>>>("decided_at"));
     if row.get::<_, &str>("status") == "pendingApproval" {
         let request: Value = row.get("request");
-        if let Some(before) = current(&tx, subject, domain, &request).await? {
+        if let Some(mut before) = current(&tx, subject, domain, &request).await? {
+            if let Some(revision) = request["restore_attachments_from"].as_i64() {
+                let identity = access.principal.identity.as_ref().context("review requires a linked identity")?;
+                let bindings = active_identity(&tx, subject, identity).await?.context("identity no longer linked")?;
+                store::lock_domain_consent(&tx, subject, &access.principal.client_id, domain, "records.read", None).await?;
+                let record = required(&request, "id")?;
+                crate::record_files::restore_ids(&tx, subject, domain, record, revision, &bindings).await?;
+                before["attachment_ids"] = json!(crate::record_files::restore_ids(
+                    &tx, subject, domain, record, expected_revision(&request)?, &bindings,
+                ).await?);
+            }
             response["before"] = before;
             response["requested_change"] = request;
+            response["preview"] = row.get("preview");
         } else {
             response["status"] = json!("stale");
         }
@@ -189,7 +208,7 @@ pub(super) async fn decide(access: &Access<'_>, args: &Value) -> Result<Value> {
         ensure!(
             access
                 .authenticator
-                .has_resource_relationship(access.principal, subject, domain, "write")
+                .has_current_write_relationship(access.principal, subject, domain)
                 .await?,
             "reviewer no longer has write access"
         );
@@ -217,7 +236,7 @@ pub(super) async fn decide(access: &Access<'_>, args: &Value) -> Result<Value> {
         ensure!(
             access
                 .authenticator
-                .has_resource_relationship(&proposer, subject, domain, "write")
+                .has_current_write_relationship(&proposer, subject, domain)
                 .await?,
             "proposer no longer has write access"
         );
@@ -230,19 +249,35 @@ pub(super) async fn decide(access: &Access<'_>, args: &Value) -> Result<Value> {
             Some(grant),
         )
         .await?;
-        let applied = domain_records::write_in(
+        let reviewed: Value = row.get("preview");
+        if let Some(revision) = request["restore_attachments_from"].as_i64() {
+            ensure!(access.authenticator.has_resource_relationship(&proposer,subject,domain,"read").await?,
+                "proposer no longer has read access");
+            store::lock_domain_consent(&tx,subject,&author.client_id,domain,"records.read",None).await?;
+            let reviewer_bindings = active_identity(&tx,subject,reviewer_identity).await?
+                .context("reviewer identity no longer linked")?;
+            crate::record_files::restore_ids(
+                &tx, subject, domain, required(&request, "id")?, revision, &reviewer_bindings,
+            ).await?;
+        }
+        match domain_records::write_in(
             &tx,
             subject,
             &access.principal.actor_id,
             &request,
             &bindings,
             None,
-            true,
+            domain_records::WritePurpose::ApplyCorrection(&reviewed),
         )
-        .await?;
-        revision = applied["revision"].as_i64();
-        ensure!(revision.is_some(), "missing applied record revision");
-        "applied"
+        .await {
+            Ok(applied) => {
+                revision = applied["revision"].as_i64();
+                ensure!(revision.is_some(), "missing applied record revision");
+                "applied"
+            }
+            Err(error) if error.is::<domain_records::CorrectionPreviewChanged>() => "stale",
+            Err(error) => return Err(error),
+        }
     };
     tx.execute(
         "UPDATE watch_tower.record_correction_proposal SET status=$2,decided_at=clock_timestamp(),
@@ -360,6 +395,7 @@ async fn registered_types_sources_and_correction_lifecycle() -> Result<()> {
                   ('https://example.test','review-ui','operator','subject');
          INSERT INTO watch_tower.consent_grant(grant_id,subject_id,client_id,scope,version,granted_by_identity)
            VALUES ('agent-write','subject','agent','records.write',1,'fixture'),
+                  ('agent-read','subject','agent','records.read',1,'fixture'),
                   ('review-read','subject','review-ui','records.read',1,'fixture');
          INSERT INTO watch_tower.ingest_source(token_hash,subject_id,domain_id,source_id,allowed_kinds)
            VALUES ('\\x01','subject','notes','collector-a',ARRAY['note.event']),
@@ -476,6 +512,12 @@ async fn registered_types_sources_and_correction_lifecycle() -> Result<()> {
     .unwrap_err()
     .to_string()
     .contains("requires a correction proposal"));
+    let mut invalid = correction.clone();
+    invalid["request_key"] = json!("invalid-correction");
+    invalid["payload"] = json!({"body":42});
+    assert!(propose(&agent,&invalid,&grant).await.is_err());
+    assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.record_correction_proposal",&[]).await?
+        .get::<_,i64>(0),0);
     let proposal = propose(&agent, &correction, &grant).await?;
     assert_eq!(proposal["status"], "pendingApproval");
     assert_eq!(propose(&agent, &correction, &grant).await?, proposal);
@@ -484,9 +526,16 @@ async fn registered_types_sources_and_correction_lifecycle() -> Result<()> {
     let preview = get(&agent, &decision).await?;
     assert_eq!(preview["before"]["payload"]["body"], "old");
     assert_eq!(preview["requested_change"]["payload"]["body"], "new");
+    assert_eq!(preview["preview"]["payload"]["body"],"new");
     assert!(decide(&agent, &decision).await.is_err());
     assert_eq!(decide(&review, &decision).await?["status"], "rejected");
 
+    correction["request_key"] = json!("changed-contract");
+    let changed_contract = propose(&agent,&correction,&grant).await?;
+    db.execute("UPDATE watch_tower.timetable_record_type SET retention=retention+interval '1 day'
+        WHERE (domain_id,id)=('notes','note')",&[]).await?;
+    assert_eq!(decide(&review,&json!({"domain_id":"notes","decision":"approve",
+        "proposal_id":changed_contract["proposal_id"]})).await?["status"],"stale");
     correction["request_key"] = json!("approve");
     let accepted = propose(&agent, &correction, &grant).await?;
     correction["request_key"] = json!("stale");
@@ -499,8 +548,30 @@ async fn registered_types_sources_and_correction_lifecycle() -> Result<()> {
     decision["proposal_id"] = competing["proposal_id"].clone();
     assert_eq!(decide(&review, &decision).await?["status"], "stale");
 
+    let original = "a".repeat(48);
+    let record_id = required(&record, "id")?;
+    db.execute("INSERT INTO watch_tower.record_file
+        (id,subject_id,domain_id,record_type,uploader,request_key,filename,media_type,byte_count,sha256,
+         committed_offset,ready_at,record_id)
+        VALUES ($1,'subject','notes','note','actor:agent','proof','proof.pdf','application/pdf',1,repeat('e',64),1,now(),$2)",
+        &[&original,&record_id]).await?;
+    db.execute("INSERT INTO watch_tower.record_revision_file (subject_id,domain_id,record_id,revision,file_id)
+        VALUES ('subject','notes',$1,1,$2)", &[&record_id,&original]).await?;
+    let restore = json!({"domain_id":"notes","record_type":"note","operation":"update_record",
+        "request_key":"restore","id":record_id,"expected_revision":2,"restore_attachments_from":1});
+    assert!(domain_records::write(&pool,"subject","actor:agent",&restore,&Default::default(),None).await.is_err());
+    let proposal = propose(&agent,&restore,&grant).await?;
+    decision["proposal_id"] = proposal["proposal_id"].clone();
+    let preview = get(&agent,&decision).await?;
+    assert_eq!(preview["before"]["attachment_ids"],json!([]));
+    assert_eq!(preview["preview"]["attachment_ids"],json!([original]));
+    assert_eq!(preview["preview"]["payload"]["body"],"new");
+    assert_eq!(decide(&review,&decision).await?["applied_revision"],3);
+    let files = crate::record_files::list(&**db,"subject","notes",record_id,3).await?;
+    assert_eq!(files[0]["id"],original);
+
     correction["request_key"] = json!("revoke");
-    correction["expected_revision"] = json!(2);
+    correction["expected_revision"] = json!(3);
     let revoked = propose(&agent, &correction, &grant).await?;
     decision["proposal_id"] = revoked["proposal_id"].clone();
     db.execute(
@@ -515,7 +586,7 @@ async fn registered_types_sources_and_correction_lifecycle() -> Result<()> {
             &[&record["id"].as_str()],
         )
         .await?;
-    assert_eq!(row.get::<_, i64>(0), 2);
+    assert_eq!(row.get::<_, i64>(0), 3);
     assert_eq!(row.get::<_, Value>(1)["body"], "new");
     server.abort();
     Ok(())

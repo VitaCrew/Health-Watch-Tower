@@ -15,11 +15,13 @@ chrono-tz = "0.10"
 deadpool-postgres = "0.14.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 subtle = "2"
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-postgres-rustls = "0.14"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 watch-tower-core = { path = "../watch-tower-core", features = ["postgres-bootstrap", "series-schema", "state-machine"] }
 async-nats = { version = "0.53", features = ["jetstream"] }
 futures-util = "0.3"

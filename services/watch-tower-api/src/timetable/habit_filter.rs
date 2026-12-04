@@ -32,6 +32,7 @@ pub(super) struct Period<'a> {
     pub kind: &'a str,
     pub aggregation: &'a str,
     pub occurrence_plans_only: bool,
+    pub source_id: Option<&'a str>,
     pub quantity_field: Option<&'a str>,
     pub completion_filter: Option<&'a Value>,
     pub start: NaiveDate,
@@ -123,14 +124,19 @@ impl Period<'_> {
                 "SELECT e.payload FROM watch_tower.retained_ingest_event e
                    WHERE (e.subject_id,e.domain_id,e.kind)=($1,$2,$3)
                      AND e.occurred_at>=($4::date::timestamp AT TIME ZONE $6)
-                     AND e.occurred_at<($5::date::timestamp AT TIME ZONE $6)",
+                     AND e.occurred_at<($5::date::timestamp AT TIME ZONE $6)
+                     AND ($10::text IS NULL OR (e.source_id=$10 AND EXISTS (
+                        SELECT FROM watch_tower.ingest_event_key k
+                        WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)=
+                              (e.subject_id,e.domain_id,e.kind,e.source_id,e.event_key)
+                          AND k.authenticated_source)))",
                 "^-?[0-9]{1,12}$",
             )
         } else {
             (
                 "SELECT (v.record_row).payload FROM watch_tower.timeline_records($1,$2,
                       $4::date::timestamp AT TIME ZONE $6,$5::date::timestamp AT TIME ZONE $6,
-                      true,NULL,$3,NULL,false) v",
+                      true,NULL,$3,NULL,false) v WHERE $10::text IS NULL",
                 "^[0-9]{1,12}$",
             )
         };
@@ -144,7 +150,7 @@ impl Period<'_> {
              WHERE $9::jsonb IS NULL OR source.payload @> $9"
         );
         let limit = MAX_CANDIDATES + 1;
-        let params: [&(dyn ToSql + Sync); 10] = [
+        let params: [&(dyn ToSql + Sync); 11] = [
             &self.subject,
             &self.domain,
             &self.kind,
@@ -154,15 +160,16 @@ impl Period<'_> {
             &field,
             &integer_pattern,
             &completion_filter,
+            &self.source_id,
             &limit,
         ];
         let Some(filter) = filter else {
             let sql = format!(
                 "SELECT coalesce(sum(contribution),0)::bigint FROM ({candidates}) eligible"
             );
-            return Ok(client.query_one(&sql, &params[..9]).await?.get(0));
+            return Ok(client.query_one(&sql, &params[..10]).await?.get(0));
         };
-        let sql = format!("{candidates} LIMIT $10");
+        let sql = format!("{candidates} LIMIT $11");
         let rows = client.query_raw(&sql, params).await?;
         pin_mut!(rows);
         let mut total = 0_i64;
@@ -220,6 +227,7 @@ mod tests {
             ("event_sum", 4),
         ] {
             let period = Period {
+                source_id: None,
                 subject: "aggregation-review",
                 domain: "aggregation",
                 kind: "reading",

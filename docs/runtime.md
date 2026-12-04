@@ -6,7 +6,7 @@ The standalone Compose database uses the PostgreSQL 17 TimescaleDB image. Regist
 
 Watch Tower owns identity bindings, consent, access checks, records and series, plan and habit progress, CEL evaluation, and the follow-up queue. The AI agent or Workflow worker owns scheduling external checks and executing delivered workflows. Provider adapters retain source validation, provenance, and provider permissions. Data types and domain rules are registered through the shared tools.
 
-The gateway installs schema version 200 in a transaction protected by an advisory lock. Use a fresh PostgreSQL database or one initialized with the current schema. Records, revisions, plans, and plan responses use shared Watch Tower tables. Source collectors keep their own credentials and job state. AI agents can normalize external resources such as FHIR into registered records through MCP.
+The gateway installs schema version 200 in a transaction protected by an advisory lock. The follow-on change ledger records the SQL SHA-256 and verification time for tracked migrations. Startup verifies named relations, triggers, indexes and constraints. A checksum mismatch or missing required object stops initialization with the change ID and diagnostic. Use a fresh PostgreSQL database or one initialized with the current schema. Records, revisions, plans, and plan responses use shared Watch Tower tables. Source collectors keep their own credentials and job state. AI agents can normalize external resources such as FHIR into registered records through MCP.
 
 The production installer starts with an empty subject registry and empty record, event, series, follow-up role, and state machine registries. Integration tests load their fixtures explicitly.
 
@@ -43,6 +43,8 @@ Claiming a follow-up, linking its run, and renewing its heartbeat all require th
 `get_followup_delivery_alerts` reports pending deliveries, missed deadlines, interrupted runs, and cancellation requests. If a source correction requires a Workflow cancellation, the worker stops the run, handles any required compensation, and reports the outcome with `ack_followup_cancellation`.
 
 ## Local startup
+
+For a dedicated customer deployment, see the [cloud operating guide](../deploy/cloud/README.md).
 
 Copy `.env.example` to `.env`. Set a URL-safe database password and distinct bearer tokens of at least 32 characters.
 

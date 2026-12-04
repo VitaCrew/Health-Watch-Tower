@@ -38,6 +38,7 @@ services:
       WATCH_TOWER_BIND_ADDRESS: 0.0.0.0:17842
       WATCH_TOWER_NATS_URL: nats://watch-tower-nats:4222
       WATCH_TOWER_TIMESCALE_REQUIRED: "1"
+      WATCH_TOWER_FILES_DIR: /var/lib/watch-tower/files
       WATCH_TOWER_ALLOW_DEV_BEARERS: "0"
       WATCH_TOWER_ALLOW_PRIVATE_SERVICE_BEARERS: "1"
       WATCH_TOWER_OIDC_ISSUER: ${WATCH_TOWER_OIDC_ISSUER:-}
@@ -50,6 +51,8 @@ services:
       OPENFGA_STORE_ID: ${OPENFGA_STORE_ID:-}
       OPENFGA_AUTHORIZATION_MODEL_ID: ${OPENFGA_AUTHORIZATION_MODEL_ID:-}
       OPENFGA_API_TOKEN: ${OPENFGA_API_TOKEN:-}
+    volumes:
+      - watch-tower-files:/var/lib/watch-tower/files
     depends_on:
       watch-tower-postgres:
         condition: service_healthy
@@ -79,3 +82,4 @@ services:
 volumes:
   watch-tower-postgres:
   watch-tower-nats:
+  watch-tower-files:

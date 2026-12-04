@@ -1,0 +1,962 @@
+{
+  "date": "2026-12-03",
+  "products": {
+    "directus": "12.7.0 Core",
+    "super_tower": "current worktree based on 011aa15"
+  },
+  "scale": {
+    "points_per_criterion": 1,
+    "kind": {
+      "0": "not awarded",
+      "E": "observed 1",
+      "D": "documented or code-backed 1"
+    }
+  },
+  "profiles": {
+    "backend": "범용 SQL 백엔드",
+    "core": "Super Tower 핵심 시나리오"
+  },
+  "refs": {
+    "studio": [
+      "Directus Studio·API",
+      "https://directus.com/docs/getting-started/overview"
+    ],
+    "mcp": [
+      "Directus MCP",
+      "https://directus.com/docs/guides/ai/mcp/installation"
+    ],
+    "oath": [
+      "Directus MCP OAuth",
+      "https://directus.com/docs/guides/ai/mcp/oauth"
+    ],
+    "access": [
+      "Directus 접근 제어",
+      "https://directus.com/docs/guides/auth/access-control"
+    ],
+    "pricing": [
+      "Directus 에디션",
+      "https://directus.com/pricing"
+    ],
+    "flow": [
+      "Directus Flow 트리거",
+      "https://directus.com/docs/guides/flows/triggers"
+    ],
+    "version": [
+      "Directus 리비전·복원",
+      "https://directus.com/docs/guides/content/content-versioning"
+    ],
+    "host": [
+      "Directus 배포 방식",
+      "https://directus.com/docs/self-hosting/overview"
+    ],
+    "dt": [
+      "Directus+n8n 실행값",
+      "experiments/directus-n8n/directus-n8n-results.json"
+    ],
+    "nt": [
+      "Directus 단독 Flow 실행값",
+      "experiments/directus-n8n/directus-native-flow-results.json"
+    ],
+    "wt": [
+      "Super Tower 실행값",
+      "experiments/directus-n8n/super-tower-results.json"
+    ],
+    "sql": [
+      "경쟁 구성의 커스텀 SQL",
+      "experiments/directus-n8n/scenario.sql"
+    ],
+    "reproduction": [
+      "Super Tower 재현 코드",
+      "experiments/directus-n8n/run-super-tower.py"
+    ],
+    "wr": [
+      "Super Tower 런타임",
+      "runtime.md"
+    ],
+    "wread": [
+      "Super Tower README",
+      "../README.md"
+    ],
+    "wp": [
+      "Super Tower 권한",
+      "data-and-permissions.md"
+    ],
+    "wi": [
+      "Super Tower 수집",
+      "generic-event-ingestion.md"
+    ],
+    "we": [
+      "Super Tower 보존·삭제",
+      "privacy-erasure-and-backup-restore.md"
+    ],
+    "wa": [
+      "Super Tower 수정 구현",
+      "../services/watch-tower-api/src/timetable/domain_records.rs"
+    ],
+    "wg": [
+      "Super Tower Timetable",
+      "../GLOSSARY.md#timetable"
+    ],
+    "wrole": [
+      "Super Tower MCP 도구 정책",
+      "../services/watch-tower-api/src/unified_mcp/tool_policy.rs"
+    ]
+  },
+  "axes": [
+    {
+      "name": "관리 UI·범용 API",
+      "weights": {
+        "backend": 30,
+        "core": 5
+      },
+      "criteria": [
+        {
+          "title": "브라우저에서 범용 레코드 조회·편집",
+          "directus": {
+            "kind": "D",
+            "note": "Data Studio의 기본 기능",
+            "links": [
+              "studio"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "0",
+            "note": "현재 비교 범위의 배포 진입점은 API·MCP",
+            "links": [
+              "wread"
+            ],
+            "checks": []
+          }
+        },
+        {
+          "title": "기존 SQL 테이블을 범용 컬렉션으로 사용",
+          "directus": {
+            "kind": "D",
+            "note": "기존 DB에 Studio와 API 연결",
+            "links": [
+              "studio"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "0",
+            "note": "등록 스키마와 공통 Watch Tower 테이블을 사용",
+            "links": [
+              "wr"
+            ],
+            "checks": []
+          }
+        },
+        {
+          "title": "동일 모델에 범용 REST·GraphQL·실시간 API 제공",
+          "directus": {
+            "kind": "D",
+            "note": "세 접근 방식과 SDK 제공",
+            "links": [
+              "studio"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "0",
+            "note": "장치용 HTTP와 업무별 MCP가 제공 범위",
+            "links": [
+              "wread",
+              "wi"
+            ],
+            "checks": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "MCP 기반 기능",
+      "weights": {
+        "backend": 15,
+        "core": 10
+      },
+      "criteria": [
+        {
+          "title": "제품 공식 MCP에서 권한에 맞게 실데이터 읽기",
+          "directus": {
+            "kind": "E",
+            "note": "공부·업무 서비스 계정으로 네이티브 items 도구 조회",
+            "links": [
+              "dt"
+            ],
+            "checks": [
+              [
+                "dt",
+                "permissions.tool",
+                "items"
+              ],
+              [
+                "dt",
+                "permissions.initial_study",
+                "study only"
+              ],
+              [
+                "dt",
+                "permissions.initial_work",
+                "work only"
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "실제 실행한 두 클라이언트의 허용 조회",
+            "links": [
+              "wt",
+              "reproduction"
+            ],
+            "checks": [
+              [
+                "wt",
+                "permissions.other_client_preserved",
+                true
+              ]
+            ]
+          }
+        },
+        {
+          "title": "MCP에서 데이터 쓰기·수정",
+          "directus": {
+            "kind": "D",
+            "note": "공식 MCP의 컬렉션 아이템 C/U 문서",
+            "links": [
+              "mcp"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "MCP 정정으로 리비전 2 기록",
+            "links": [
+              "wt"
+            ],
+            "checks": [
+              [
+                "wt",
+                "correction.revision",
+                2
+              ]
+            ]
+          }
+        },
+        {
+          "title": "MCP 요청에 OAuth 계열 사용자 액세스 토큰 적용",
+          "directus": {
+            "kind": "D",
+            "note": "MCP OAuth, 브라우저 동의와 토큰 적용 문서",
+            "links": [
+              "oath"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "로컬 발급자의 RS256 토큰으로 실제 API와 OpenFGA 검증",
+            "links": [
+              "wt"
+            ],
+            "checks": [
+              [
+                "wt",
+                "identity",
+                "local RS256 issuer and real OpenFGA; two clients for one subject"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "권한·동의",
+      "weights": {
+        "backend": 5,
+        "core": 20
+      },
+      "criteria": [
+        {
+          "title": "공부·업무 조회 분리 후 공부 권한만 철회",
+          "directus": {
+            "kind": "E",
+            "note": "컬렉션 분리와 서로 다른 서비스 계정 사용",
+            "links": [
+              "dt"
+            ],
+            "checks": [
+              [
+                "dt",
+                "permissions.cross_collection_denied",
+                true
+              ],
+              [
+                "dt",
+                "permissions.revoked_mcp_explicit_error",
+                true
+              ],
+              [
+                "dt",
+                "permissions.work_preserved",
+                true
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "교차 접근과 철회는 403, 업무 조회 유지",
+            "links": [
+              "wt"
+            ],
+            "checks": [
+              [
+                "wt",
+                "permissions.cross_domain_denied_status",
+                403
+              ],
+              [
+                "wt",
+                "permissions.revoked_status",
+                403
+              ],
+              [
+                "wt",
+                "permissions.other_client_preserved",
+                true
+              ]
+            ]
+          }
+        },
+        {
+          "title": "한 공통 저장 모델에서 도메인 범위 필터 적용",
+          "directus": {
+            "kind": "0",
+            "note": "Core에서 한 컬렉션의 사용자 정의 행 필터가 403",
+            "links": [
+              "dt",
+              "pricing"
+            ],
+            "checks": [
+              [
+                "dt",
+                "core_permission_probe.http",
+                403
+              ],
+              [
+                "dt",
+                "core_permission_probe.extension.code",
+                "RESOURCE_RESTRICTED"
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "공통 기록 모델 안에서 도메인 범위 차단",
+            "links": [
+              "wt",
+              "wr"
+            ],
+            "checks": [
+              [
+                "wt",
+                "permissions.cross_domain_denied_status",
+                403
+              ]
+            ]
+          }
+        },
+        {
+          "title": "같은 사용자의 클라이언트·도메인별 독립 동의",
+          "directus": {
+            "kind": "0",
+            "note": "공식 MCP OAuth가 연결한 계정 권한을 상속. 실험은 두 계정으로 분리",
+            "links": [
+              "oath",
+              "dt"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "같은 사용자 토큰 두 개에서 한 도메인 동의만 철회",
+            "links": [
+              "wt",
+              "wp"
+            ],
+            "checks": [
+              [
+                "wt",
+                "identity",
+                "local RS256 issuer and real OpenFGA; two clients for one subject"
+              ],
+              [
+                "wt",
+                "permissions.revoked_status",
+                403
+              ],
+              [
+                "wt",
+                "permissions.other_client_preserved",
+                true
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "외부 수집·재시도",
+      "weights": {
+        "backend": 5,
+        "core": 15
+      },
+      "criteria": [
+        {
+          "title": "인증된 HTTP 쓰기로 서버에 데이터 반영",
+          "directus": {
+            "kind": "E",
+            "note": "Directus 관리자 액세스 토큰으로 REST 변경 및 읽기 확인",
+            "links": [
+              "nt"
+            ],
+            "checks": [
+              [
+                "nt",
+                "admin_rest_edit.record_amount",
+                45
+              ],
+              [
+                "nt",
+                "admin_rest_edit.directus_revision_count",
+                1
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "관리형 소스 HTTP 기록 수락 및 재조회",
+            "links": [
+              "wt",
+              "reproduction"
+            ],
+            "checks": [
+              [
+                "wt",
+                "intake.replay",
+                "replayed"
+              ]
+            ]
+          }
+        },
+        {
+          "title": "일회용 연결 코드로 주체·도메인·종류별 수집 자격 증명 발급",
+          "directus": {
+            "kind": "0",
+            "note": "검증한 Directus 계정·MCP 권한을 이 수집 계약의 근거로는 채택하지 않음",
+            "links": [
+              "oath",
+              "dt"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "두 연결 발급·교환. 소모한 코드 재사용 401, 다른 도메인 전송 403",
+            "links": [
+              "wt",
+              "reproduction",
+              "wi"
+            ],
+            "checks": [
+              [
+                "wt",
+                "intake.wrong_scope_status",
+                403
+              ],
+              [
+                "wt",
+                "intake.consumed_claim_status",
+                401
+              ]
+            ]
+          }
+        },
+        {
+          "title": "원본 요청 재전송은 같은 결과, 바뀐 본문은 충돌",
+          "directus": {
+            "kind": "0",
+            "note": "통과한 200/409는 n8n과 커스텀 SQL로 만든 동작",
+            "links": [
+              "dt",
+              "sql"
+            ],
+            "checks": [
+              [
+                "dt",
+                "intake.replay_status",
+                200
+              ],
+              [
+                "dt",
+                "intake.changed_retry_status",
+                409
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "제품 관리형 HTTP에서 같은 레코드 ID와 replayed, 변경된 본문 422",
+            "links": [
+              "wt"
+            ],
+            "checks": [
+              [
+                "wt",
+                "intake.replay",
+                "replayed"
+              ],
+              [
+                "wt",
+                "intake.different_payload_status",
+                422
+              ],
+              [
+                "wt",
+                "intake.same_record_id",
+                true
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "계획·실적·목표",
+      "weights": {
+        "backend": 5,
+        "core": 20
+      },
+      "criteria": [
+        {
+          "title": "반복 계획 실체화와 재조회 시 발생 ID 유지",
+          "directus": {
+            "kind": "0",
+            "note": "4개 생성과 0개 재생성은 추가 SQL의 스케줄 코드",
+            "links": [
+              "dt",
+              "sql"
+            ],
+            "checks": [
+              [
+                "dt",
+                "recurrence.0",
+                4
+              ],
+              [
+                "dt",
+                "recurrence.1",
+                0
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "두 도메인에서 계획 2개씩 생성. 재조회에서 같은 발생 ID 유지 확인",
+            "links": [
+              "wt",
+              "reproduction"
+            ],
+            "checks": [
+              [
+                "wt",
+                "recurrence.0",
+                2
+              ],
+              [
+                "wt",
+                "recurrence.1",
+                2
+              ],
+              [
+                "wt",
+                "occurrence_ids_preserved",
+                true
+              ]
+            ]
+          }
+        },
+        {
+          "title": "공통 계획 계약에서 실제 기록을 plan ID에 연결",
+          "directus": {
+            "kind": "0",
+            "note": "별도 테이블과 FK를 작성해 연결",
+            "links": [
+              "sql"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "관리형 HTTP 쓰기 후 두 계획의 actual_id가 각각 저장된 기록 ID와 일치",
+            "links": [
+              "wt",
+              "reproduction",
+              "wg"
+            ],
+            "checks": [
+              [
+                "wt",
+                "intake.replay",
+                "replayed"
+              ],
+              [
+                "wt",
+                "goals.work",
+                1
+              ],
+              [
+                "wt",
+                "plans_linked_to_actuals",
+                2
+              ]
+            ]
+          }
+        },
+        {
+          "title": "지원되는 제품 경로에서 정정 시 합계 자동 갱신",
+          "directus": {
+            "kind": "E",
+            "note": "Core의 네이티브 Flow 두 연산으로 REST 편집 뒤 합계 25→50",
+            "links": [
+              "nt"
+            ],
+            "checks": [
+              [
+                "nt",
+                "admin_rest_edit.total_before",
+                25
+              ],
+              [
+                "nt",
+                "admin_rest_edit.total_after",
+                50
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "공통 기록 정정 후 공부 합계 20→45",
+            "links": [
+              "wt"
+            ],
+            "checks": [
+              [
+                "wt",
+                "goals.study_before",
+                20
+              ],
+              [
+                "wt",
+                "goals.study_after",
+                45
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "리비전·편집",
+      "weights": {
+        "backend": 15,
+        "core": 10
+      },
+      "criteria": [
+        {
+          "title": "수정이 제품의 리비전 기록을 남김",
+          "directus": {
+            "kind": "E",
+            "note": "REST 정정 뒤 Directus 리비전 1건 확인",
+            "links": [
+              "nt"
+            ],
+            "checks": [
+              [
+                "nt",
+                "admin_rest_edit.directus_revision_count",
+                1
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "수정 결과가 리비전 2이며 기록 리비전 저장 코드 확인",
+            "links": [
+              "wt",
+              "wa"
+            ],
+            "checks": [
+              [
+                "wt",
+                "correction.revision",
+                2
+              ]
+            ]
+          }
+        },
+        {
+          "title": "편집자가 Studio의 콘텐츠 작업 버전·복원을 사용",
+          "directus": {
+            "kind": "D",
+            "note": "작업 버전 및 이전 리비전 복원 공식 문서",
+            "links": [
+              "version"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "0",
+            "note": "공통 기록 정정·리비전이 검증 범위. 콘텐츠 Studio 작업 버전은 가산 근거 없음",
+            "links": [
+              "wread",
+              "wr"
+            ],
+            "checks": []
+          }
+        },
+        {
+          "title": "공개 기록 수정 계약에서 예상 리비전 불일치를 거절",
+          "directus": {
+            "kind": "0",
+            "note": "실험한 409는 추가 SQL의 expected_revision 검사",
+            "links": [
+              "dt",
+              "sql"
+            ],
+            "checks": [
+              [
+                "dt",
+                "correction.stale_status",
+                409
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "이전 리비전의 요청을 MCP 도구 오류로 거절. HTTP는 200",
+            "links": [
+              "wt",
+              "reproduction",
+              "wa"
+            ],
+            "checks": [
+              [
+                "wt",
+                "correction.stale_mcp_call_http_status",
+                200
+              ],
+              [
+                "wt",
+                "correction.revision",
+                2
+              ],
+              [
+                "wt",
+                "correction.stale_mcp_rejected",
+                true
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "자동화·후속 작업",
+      "weights": {
+        "backend": 15,
+        "core": 15
+      },
+      "criteria": [
+        {
+          "title": "브라우저에서 범용 자동화 흐름을 편집",
+          "directus": {
+            "kind": "D",
+            "note": "Data Studio에서 Flow 편집",
+            "links": [
+              "studio",
+              "flow"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "0",
+            "note": "CEL 등록과 외부 실행자 연계가 현재 제품 경로",
+            "links": [
+              "wr"
+            ],
+            "checks": []
+          }
+        },
+        {
+          "title": "웹훅·스케줄·수동 버튼 시작을 같은 내장 Flow 런타임으로 실행",
+          "directus": {
+            "kind": "D",
+            "note": "세 트리거 유형 공식 문서",
+            "links": [
+              "flow"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "0",
+            "note": "외부 스케줄링과 실행은 워커·에이전트에 위임",
+            "links": [
+              "wr"
+            ],
+            "checks": []
+          }
+        },
+        {
+          "title": "정정으로 이미 연결된 후속 작업 취소 요청 및 확인",
+          "directus": {
+            "kind": "0",
+            "note": "관찰한 취소 상태는 n8n+SQL에 정의한 상태 전이",
+            "links": [
+              "dt",
+              "sql"
+            ],
+            "checks": [
+              [
+                "dt",
+                "followup.2",
+                "cancel_requested"
+              ],
+              [
+                "dt",
+                "followup.3",
+                "canceled"
+              ]
+            ]
+          },
+          "super_tower": {
+            "kind": "E",
+            "note": "실제 OpenFGA 배정·참조 바인딩·MCP 취소 확인",
+            "links": [
+              "wt",
+              "wr"
+            ],
+            "checks": [
+              [
+                "wt",
+                "followup.bound",
+                true
+              ],
+              [
+                "wt",
+                "followup.after_correction",
+                "cancelled:true"
+              ],
+              [
+                "wt",
+                "followup.worker_ack",
+                true
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "배포·데이터 수명주기",
+      "weights": {
+        "backend": 10,
+        "core": 5
+      },
+      "criteria": [
+        {
+          "title": "로컬 Docker 셀프호스팅 공식 경로 제공",
+          "directus": {
+            "kind": "D",
+            "note": "공식 Docker 이미지와 Self-Hosting",
+            "links": [
+              "host"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "D",
+            "note": "Docker Compose 공식 시작 가이드",
+            "links": [
+              "wread"
+            ],
+            "checks": []
+          }
+        },
+        {
+          "title": "동일 제품의 공식 관리형 클라우드 옵션",
+          "directus": {
+            "kind": "D",
+            "note": "Directus Cloud 공식 옵션",
+            "links": [
+              "studio",
+              "pricing"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "0",
+            "note": "현재 공개 안내의 자체 서버 배포가 채점 범위",
+            "links": [
+              "wread"
+            ],
+            "checks": []
+          }
+        },
+        {
+          "title": "데이터 타입별 보존과 복원 후 삭제 명세 재적용 계약",
+          "directus": {
+            "kind": "0",
+            "note": "이번 비교에서 같은 범위의 제품 계약을 확인하지 못함",
+            "links": [
+              "version",
+              "host"
+            ],
+            "checks": []
+          },
+          "super_tower": {
+            "kind": "D",
+            "note": "타입별 보존과 백업 복원 뒤 erasure manifest 재적용 운영 문서",
+            "links": [
+              "wread",
+              "we"
+            ],
+            "checks": []
+          }
+        }
+      ]
+    }
+  ],
+  "evidence": {
+    "dt": "directus-n8n-results.json",
+    "nt": "directus-native-flow-results.json",
+    "wt": "super-tower-results.json"
+  },
+  "expected": {
+    "raw": {
+      "directus": 15,
+      "super_tower": 17
+    },
+    "profiles": {
+      "backend": {
+        "directus": "76.7",
+        "super_tower": "51.7"
+      },
+      "core": {
+        "directus": "53.3",
+        "super_tower": "80.0"
+      }
+    }
+  }
+}

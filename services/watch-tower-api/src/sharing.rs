@@ -1,0 +1,357 @@
+use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, Utc};
+use deadpool_postgres::Pool;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sharing {
+    subject_id: String,
+    domain_id: String,
+    client_id: String,
+    records: BTreeMap<String, View>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct View {
+    max_age_days: i32,
+    fields: BTreeSet<String>,
+    #[serde(default)]
+    metadata: bool,
+    #[serde(default)]
+    aggregates: bool,
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 160 && !value.chars().any(char::is_control)
+}
+
+pub(crate) async fn configure(database_url: &str, input: &[u8]) -> Result<Value> {
+    let share: Sharing = serde_json::from_slice(input)?;
+    let raw: Value = serde_json::from_slice(input)?;
+    let Sharing {
+        subject_id,
+        domain_id,
+        client_id,
+        records,
+    } = share;
+    ensure!(
+        [&subject_id, &domain_id, &client_id]
+            .iter()
+            .all(|s| identifier(s))
+            && records.len() <= 32,
+        "invalid sharing scope"
+    );
+    let pool = crate::store::connect(database_url).await?;
+    let mut db = pool.get().await?;
+    let tx = db.transaction().await?;
+    ensure!(
+        crate::store::lock_active_subject(&*tx, &subject_id).await?,
+        "subject is unavailable"
+    );
+    for (kind, view) in &records {
+        ensure!(
+            identifier(kind)
+                && (1..=366).contains(&view.max_age_days)
+                && view.fields.len() <= 32
+                && view.fields.iter().all(|field| identifier(field)),
+            "invalid record view"
+        );
+        let row=tx.query_opt("SELECT record_schema FROM watch_tower.timetable_record_type WHERE (domain_id,id)=($1,$2)",
+            &[&domain_id,kind]).await?.context("unknown record type in sharing policy")?;
+        let schema: Option<Value> = row.get(0);
+        ensure!(
+            view.fields.is_empty()
+                || schema
+                    .and_then(|schema| schema["properties"].as_object().cloned())
+                    .is_some_and(|properties| view
+                        .fields
+                        .iter()
+                        .all(|field| properties.contains_key(field))),
+            "unknown shared payload field"
+        );
+    }
+    let changed=tx.execute("INSERT INTO watch_tower.data_sharing_policy(subject_id,domain_id,client_id,policy) VALUES($1,$2,$3,$4)
+        ON CONFLICT(subject_id,domain_id,client_id) DO UPDATE SET policy=excluded.policy
+        WHERE watch_tower.data_sharing_policy.policy IS DISTINCT FROM excluded.policy",
+        &[&subject_id,&domain_id,&client_id,&raw["records"]]).await?;
+    if changed > 0 {
+        tx.execute(
+            "UPDATE watch_tower.external_copy SET revoked_at=now(),subject_id=NULL,record_id=NULL,grant_id=NULL
+          WHERE (subject_id,domain_id,recipient)=($1,$2,$3) AND revoked_at IS NULL",
+            &[&subject_id, &domain_id, &client_id],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(json!({"status":"active","allowed_record_types":records.len()}))
+}
+
+pub(crate) async fn restricted(
+    pool: &Pool,
+    subject: &str,
+    client: &str,
+    domain: &str,
+) -> Result<Option<Value>> {
+    let db = pool.get().await?;
+    Ok(db.query_opt("SELECT policy FROM watch_tower.data_sharing_policy WHERE (subject_id,domain_id,client_id)=($1,$2,$3)",
+        &[&subject,&domain,&client]).await?.map(|row|row.get(0)))
+}
+
+pub(crate) async fn read(
+    pool: &Pool,
+    subject: &str,
+    client: &str,
+    name: &str,
+    args: &Value,
+    bindings: &crate::store::AccountBindings,
+) -> Result<Value> {
+    let domain = args["domain_id"].as_str().context("missing domain_id")?;
+    let db = pool.get().await?;
+    let kind = args["record_type"]
+        .as_str()
+        .filter(|s| identifier(s))
+        .context("shared queries require a record_type")?;
+    let row = db
+        .query_opt(
+            "SELECT policy->$4 FROM watch_tower.data_sharing_policy
+         WHERE (subject_id,domain_id,client_id)=($1,$2,$3)",
+            &[&subject, &domain, &client, &kind],
+        )
+        .await?;
+    let entry = row
+        .and_then(|row| row.get::<_, Option<Value>>(0))
+        .context("record type is outside the sharing scope")?;
+    let view: View = serde_json::from_value(entry)?;
+    let start = args["start"]
+        .as_str()
+        .map(str::parse::<DateTime<Utc>>)
+        .transpose()?;
+    let end = args["end"]
+        .as_str()
+        .map(str::parse::<DateTime<Utc>>)
+        .transpose()?;
+    ensure!(
+        start.zip(end).is_none_or(|(start, end)| start < end),
+        "invalid shared time range"
+    );
+    ensure!(
+        args.get("payload_contains").is_none() && args.get("record_id").is_none(),
+        "shared views accept time filters only"
+    );
+    let aggregate = name == "summarize_shared_records";
+    let export = name == "export_shared_records";
+    ensure!(
+        !export || start.is_some() && end.is_some(),
+        "shared exports require a time range"
+    );
+    ensure!(
+        !aggregate || view.aggregates,
+        "aggregates are outside the sharing scope"
+    );
+    let limit = if aggregate {
+        10001
+    } else if export {
+        1001
+    } else {
+        args["limit"].as_i64().unwrap_or(50).clamp(1, 100) + 1
+    };
+    let fields: Vec<_> = view.fields.iter().collect();
+    let rows = db
+        .query(
+            "SELECT r.id,r.occurred_at,r.revision,
+          coalesce((SELECT jsonb_object_agg(data.key,data.value) FROM jsonb_each(r.payload) data
+                    WHERE data.key=ANY($5)),'{}'::jsonb)
+        FROM watch_tower.retained_record r JOIN watch_tower.timetable_record_type t
+          ON (t.domain_id,t.id)=(r.domain_id,r.record_type)
+        WHERE (r.subject_id,r.domain_id,r.record_type)=($1,$2,$3)
+          AND (t.record_change_policy->>'owner_field' IS NULL OR
+               coalesce(r.payload->>(t.record_change_policy->>'owner_field'),r.subject_id)=
+               coalesce($9::jsonb->>(t.record_change_policy->>'owner_binding_type'),r.subject_id))
+          AND r.occurred_at>=greatest(clock_timestamp()-make_interval(days=>$4),$6::timestamptz)
+          AND r.occurred_at<least(clock_timestamp(),$7::timestamptz)
+        ORDER BY r.occurred_at DESC,r.id DESC LIMIT $8",
+            &[
+                &subject,
+                &domain,
+                &kind,
+                &view.max_age_days,
+                &fields,
+                &start,
+                &end,
+                &limit,
+                &json!(bindings),
+            ],
+        )
+        .await?;
+    if aggregate {
+        ensure!(
+            rows.len() < limit as usize,
+            "too many records; shorten the requested period"
+        );
+        let field = args["sum_field"].as_str();
+        ensure!(
+            field.is_none_or(|field| view.fields.contains(field)),
+            "metric is outside the sharing scope"
+        );
+        let mut values = 0usize;
+        let mut sum = 0.0f64;
+        let mut evidence = Vec::new();
+        let include_evidence = view.metadata && args["include_evidence"] == true;
+        for row in &rows {
+            if let Some(field) = field {
+                let payload: Value = row.get(3);
+                if let Some(value) = payload[field].as_f64() {
+                    sum += value;
+                    values += 1;
+                }
+            }
+            if include_evidence && evidence.len() < 100 {
+                evidence.push(json!({"id":row.get::<_,String>(0),"revision":row.get::<_,i64>(2)}));
+            }
+        }
+        ensure!(sum.is_finite(), "shared aggregate overflow");
+        return Ok(
+            json!({"count":rows.len(),"sum":(values>0).then_some(sum),"values":values,"evidence":evidence}),
+        );
+    }
+    ensure!(
+        !export || rows.len() < limit as usize,
+        "shared export exceeds 1000 rows; shorten the requested period"
+    );
+    let records: Vec<_> = rows
+        .iter()
+        .take((limit - 1) as usize)
+        .map(|row| {
+            let payload: Value = row.get(3);
+            if view.metadata {
+                json!({"payload":payload,"id":row.get::<_,String>(0),
+            "occurred_at":row.get::<_,DateTime<Utc>>(1),"revision":row.get::<_,i64>(2)})
+            } else {
+                json!({"payload":payload})
+            }
+        })
+        .collect();
+    Ok(json!({"domain_id":domain,"records":records,"truncated":rows.len()>=limit as usize}))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum CopyRequest {
+    Register {
+        subject_id: String,
+        domain_id: String,
+        record_id: String,
+        recipient: String,
+        copy_id: String,
+    },
+    List {
+        recipient: String,
+    },
+    Delivered {
+        recipient: String,
+        copy_id: String,
+    },
+    Confirmed {
+        recipient: String,
+        copy_id: String,
+    },
+    Revoke {
+        recipient: String,
+        copy_id: String,
+    },
+}
+
+pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value> {
+    let request: CopyRequest = serde_json::from_slice(input)?;
+    let pool = crate::store::connect(database_url).await?;
+    let db = pool.get().await?;
+    let result = match request {
+        CopyRequest::Register {
+            subject_id,
+            domain_id,
+            record_id,
+            recipient,
+            copy_id,
+        } => {
+            ensure!(
+                [&subject_id, &domain_id, &record_id, &recipient, &copy_id]
+                    .iter()
+                    .all(|s| identifier(s)),
+                "invalid copy identifier"
+            );
+            let row=db.query_opt(
+                "WITH target AS MATERIALIZED (
+                    SELECT r.subject_id,r.domain_id,r.id FROM watch_tower.record r
+                      JOIN watch_tower.retained_record visible USING(subject_id,domain_id,id)
+                      JOIN watch_tower.subject holder ON holder.id=r.subject_id AND holder.lifecycle_state='active'
+                    WHERE (r.subject_id,r.domain_id,r.id)=($1,$2,$3) FOR UPDATE OF r FOR SHARE OF holder),
+                 grants AS (SELECT consent.grant_id FROM watch_tower.domain_grant($1,$4,$2,'records.read') selected
+                     JOIN watch_tower.consent_grant consent USING(grant_id) WHERE selected.active AND watch_tower.consent_is_active(consent)
+                     FOR SHARE OF consent)
+                 INSERT INTO watch_tower.external_copy AS copy(subject_id,domain_id,record_id,record_hash,grant_id,recipient,copy_id)
+                 SELECT subject_id,domain_id,id,watch_tower.record_scope_hash(subject_id,domain_id,id),grants.grant_id,$4,$5
+                 FROM target CROSS JOIN grants
+                 ON CONFLICT(recipient,copy_id) DO UPDATE SET copy_id=excluded.copy_id
+                 WHERE copy.record_hash=excluded.record_hash AND copy.grant_id=excluded.grant_id AND copy.revoked_at IS NULL RETURNING copy_id",
+                &[&subject_id,&domain_id,&record_id,&recipient,&copy_id]).await?;
+            ensure!(
+                row.is_some(),
+                "record or recipient is unavailable, or copy identifier is already in use"
+            );
+            json!({"status":"registered","copy_id":copy_id})
+        }
+        CopyRequest::List { recipient } => {
+            ensure!(identifier(&recipient), "invalid recipient");
+            db.execute("UPDATE watch_tower.external_copy copy SET revoked_at=now(),subject_id=NULL,record_id=NULL,grant_id=NULL
+                WHERE recipient=$1 AND revoked_at IS NULL AND (NOT EXISTS (
+                    SELECT FROM watch_tower.retained_record r WHERE (r.subject_id,r.domain_id,r.id)=(copy.subject_id,copy.domain_id,copy.record_id))
+                  OR NOT EXISTS (SELECT FROM watch_tower.domain_grant(copy.subject_id,copy.recipient,copy.domain_id,'records.read') current_grant
+                    WHERE active AND current_grant.grant_id=copy.grant_id))",
+                &[&recipient]).await?;
+            let rows=db.query("SELECT copy_id,revoked_at,delivered_at FROM watch_tower.external_copy
+                  WHERE recipient=$1 AND revoked_at IS NOT NULL AND confirmed_at IS NULL ORDER BY delivered_at NULLS FIRST,revoked_at,copy_id LIMIT 100",
+                &[&recipient]).await?;
+            json!({"pending":rows.iter().map(|row|json!({"copy_id":row.get::<_,String>(0),
+                "revoked_at":row.get::<_,DateTime<Utc>>(1),"delivered_at":row.get::<_,Option<DateTime<Utc>>>(2)})).collect::<Vec<_>>()})
+        }
+        CopyRequest::Delivered { recipient, copy_id } => {
+            transition(&db, &recipient, &copy_id, "delivered").await?
+        }
+        CopyRequest::Confirmed { recipient, copy_id } => {
+            transition(&db, &recipient, &copy_id, "confirmed").await?
+        }
+        CopyRequest::Revoke { recipient, copy_id } => {
+            transition(&db, &recipient, &copy_id, "revoked").await?
+        }
+    };
+    Ok(result)
+}
+
+async fn transition(
+    db: &deadpool_postgres::Client,
+    recipient: &str,
+    copy: &str,
+    status: &str,
+) -> Result<Value> {
+    ensure!(
+        identifier(recipient) && identifier(copy),
+        "invalid recipient or copy"
+    );
+    let sql=match status {
+        "delivered"=>"UPDATE watch_tower.external_copy SET delivered_at=coalesce(delivered_at,now())
+            WHERE (recipient,copy_id)=($1,$2) AND revoked_at IS NOT NULL",
+        "confirmed"=>"UPDATE watch_tower.external_copy SET confirmed_at=coalesce(confirmed_at,now())
+            WHERE (recipient,copy_id)=($1,$2) AND delivered_at IS NOT NULL",
+        _=>"UPDATE watch_tower.external_copy SET revoked_at=coalesce(revoked_at,now()),subject_id=NULL,record_id=NULL,grant_id=NULL
+            WHERE (recipient,copy_id)=($1,$2)",
+    };
+    ensure!(
+        db.execute(sql, &[&recipient, &copy]).await? == 1,
+        "copy or transition is unavailable"
+    );
+    Ok(json!({"status":status,"copy_id":copy}))
+}

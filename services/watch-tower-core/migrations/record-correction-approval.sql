@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS watch_tower.record_correction_proposal (
     identity_subject text NOT NULL,
     write_grant_id text NOT NULL,
     request jsonb NOT NULL,
+    preview jsonb NOT NULL,
     status text NOT NULL DEFAULT 'pendingApproval'
         CHECK (status IN ('pendingApproval','applied','rejected','stale')),
     created_at timestamptz NOT NULL DEFAULT now(),

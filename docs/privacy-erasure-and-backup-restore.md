@@ -73,5 +73,7 @@ Article 21](https://www.law.go.kr/lsBdyPrint.do?chrClsCd=010202&efYd=20260911&jo
 Article 23](https://law.go.kr/lsInfoP.do?lsiSeq=277359).
 
 This repository does not operate a backup vault or provider-side erasure API.
+
+When original files are enabled, use a matching database and file volume snapshot. Treat `awaiting_file_deletion` as pending and finish physical cleanup before enabling ingress. See [record attachment cleanup](record-attachments.md#read-and-dispose).
 An operator still has to configure, execute, and retain evidence for those
 systems' deletion procedures.

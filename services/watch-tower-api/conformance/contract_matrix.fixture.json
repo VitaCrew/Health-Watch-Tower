@@ -1,0 +1,116 @@
+{
+  "environments": {
+    "fixture": [
+      [
+        "source-http",
+        "v1"
+      ],
+      [
+        "mcp-client",
+        "2025-11-25"
+      ],
+      [
+        "mcp-client",
+        "2026-07-28"
+      ]
+    ]
+  },
+  "credential_environment_variables": {
+    "source": "WATCH_TOWER_CONTRACT_SOURCE_TOKEN",
+    "reader": "WATCH_TOWER_CONTRACT_READ_TOKEN"
+  },
+  "contracts": [
+    {
+      "client": "source-http",
+      "version": "v1",
+      "cases": [
+        {
+          "name": "source identity",
+          "path": "/ingest/v1/source",
+          "status": 200,
+          "credential": "source",
+          "response": {
+            "subject_id": "probe",
+            "domain_id": "probe",
+            "source_id": "device"
+          }
+        },
+        {
+          "name": "requires source token",
+          "path": "/ingest/v1/source",
+          "status": 401
+        }
+      ]
+    },
+    {
+      "client": "mcp-client",
+      "version": "2025-11-25",
+      "cases": [
+        {
+          "name": "legacy initialization",
+          "path": "/mcp",
+          "credential": "reader",
+          "status": 200,
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2025-11-25"
+            }
+          },
+          "response": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+              "protocolVersion": "2025-11-25",
+              "capabilities": {
+                "tools": {}
+              },
+              "serverInfo": {
+                "name": "health-watch-tower"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "client": "mcp-client",
+      "version": "2026-07-28",
+      "cases": [
+        {
+          "name": "stateless discovery",
+          "path": "/mcp",
+          "credential": "reader",
+          "status": 200,
+          "headers": {
+            "Mcp-Method": "server/discover",
+            "MCP-Protocol-Version": "2026-07-28"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "server/discover",
+            "params": {
+              "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+              }
+            }
+          },
+          "response": {
+            "result": {
+              "resultType": "complete",
+              "supportedVersions": [
+                "2026-07-28"
+              ],
+              "ttlMs": 0,
+              "cacheScope": "private"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

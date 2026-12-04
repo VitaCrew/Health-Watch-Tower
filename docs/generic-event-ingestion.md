@@ -150,13 +150,88 @@ Use `get_data_records` for current records of one registered type in a domain. P
 
 Call `describe_data_type` with `domain_id`, `storage` (`record`, `event`, or `series`), and `type_id` to inspect one type's schema, retention, unit, and write contract. For events, omit `schema_version` for the highest active version or specify the version explicitly.
 
-Call `get_data_source_overview` with `domain_id` to see registered and pending collector connections for the authorized subject. Use `next_after_source_id` as the next request's `after_source_id`. Each source lists its authorized types and current connection status. Type rows show the latest timestamp evidenced by retained storage. For events, `last_event_queued_at` tracks JetStream acknowledgements observed and recorded by the service, separately from `last_stored_at`. `last_event_storage_failure_at` reflects outstanding terminal event storage failures. Older events and series may lack the new timestamps. `last_source_request_failure` reports the time and HTTP status of the most recent failed request from an authenticated collector for an allowed type. A failed event batch can report a failure for each type it contains. `potential_overlap` means multiple active sources can send the same type.
+Record and series registrations expose a `contract_version`. New record revisions and series receipts capture the version used for their write. Use `check_data_contract_change` with the replacement schema to check compatibility and see visible CEL dependencies. Then pass the same schema, returned `candidate_digest`, and `expected_contract_version` to `activate_data_contract`. The compatibility check accepts an unchanged schema or a conservative addition of optional properties to a closed object. Other changes require a separate type or a migration. Once activated through this path, the contract requires checked activation for changes. Existing registrations retain their existing behavior until enrolled.
+
+### Confirm a multi-page event sync
+
+Send source-authenticated requests to `POST /ingest/v1/source/sync-runs`. The same source scope and event-type allowlist apply to each request.
+
+| `operation` | Fields in addition to `run_id` | Result |
+| --- | --- | --- |
+| `start` | `kind`, `start`, `end` | Opens an idempotent run for a completed historical time window. Use a stable, unique run ID. |
+| `page` | `page`, `event_keys` | Confirms one numbered page after every key is durably stored. Retry the same page after a lost response. A changed page or pending storage returns HTTP 409. |
+| `status` | none | Returns the run state and the count of confirmed pages. |
+| `finalize` | `page_count`, `upstream_exhausted: true` | Commits the coverage window once all declared pages are present, the key set is unique, and there are no outstanding stored receipts in the interval. |
+
+Pages use consecutive numbers starting at 1, with up to 500 keys each. A run accepts up to 1000 pages and expires after 24 hours. Use a page count of zero when an exhausted upstream returned no events. Resume by reusing the run ID and stable page boundaries. The provider cursor and upstream completion evidence belong to the collector.
+
+Run the [collector conformance harness](../services/watch-tower-api/conformance/collector.py) against an isolated instance. Supply a fixture source token in `WATCH_TOWER_CONFORMANCE_SOURCE_TOKEN`, the registered kind and schema version, and an adapter command after `--adapter`. The adapter reads a synthetic JSON array of provider items inside an `items` property from stdin, then emits an array of pages of normalized event objects to stdout. The JSON receipt records the collector version, tested capabilities, optional MCP protocol checks, and the status of real provider or device validation separately.
+
+### Read stable pages and export a fixed result
+
+`get_data_events` and `get_data_series` accept `pagination: "cursor"` to start keyset pagination. Repeat the query with the returned `next_cursor` and the same filters to continue. For a consistent export, use `pagination: "snapshot"` on each page. A snapshot freezes the row keys and fingerprints at the first request, supports up to 2000 rows, and expires after five minutes or a process restart. An erased, expired, or changed row invalidates a page that would have included it. Each request checks the current read grant. Offset callers can continue passing `offset`.
+
+### Publish a domain configuration version
+
+Run `check-domain-release` with JSON containing a `manifest` and the current `expected_active_version` (null for the first release). The manifest includes `domain_id`, `version`, `actor`, optional record and series `contracts` with `expected_contract_version`, and staged `rules` named by `rule_id` and `version`. It can require registered `roles`, `state_machines`, and `goal_templates`. Pass the returned `candidate_digest` with the same request to `activate-domain-release`. The checked contracts, rules, and type policies activate in a single transaction. Dependencies remain subject to their existing registration and permission rules.
+
+Add a `field_edit` entry with `record_type` and a `fields` object mapping payload keys to `"source"` or `"user"`. An authorized `update_record` can pass `payload_patch` and `expected_revision` to merge changes to disjoint fields. A changed field with a different target value needs a current revision and new review where approval is required. Patches take the current occurrence time and retain item payloads. Full updates also enforce ownership.
+
+Add a `measures` entry with `kind` and a `policy` describing `kind` (`delta`, `counter`, `gauge`, or `interval`) and the registered `unit`. Counters and gauges require `max_gap_seconds`. A counter can opt into `reset_to_zero`. Gauge values are weighted by time between adjacent observations. Interval samples supply `duration_seconds`. Use `query_data_sql` for SQL aggregates over stored samples.
+
+Run `compare-rule-release` with `subject_id`, `domain_id`, `rule_id`, candidate `version`, `start`, and `end` to compare the current and candidate rules on retained inputs. It reports UTC-day counts and follow-up candidates without dispatching follow-ups. Repeated comparisons reuse unchanged day results while recalculating days with different input revisions. Live record rules continue to process corrected input revisions.
+
+### Limit sharing and track downstream copies
+
+`set-data-sharing` assigns a scoped policy to one existing subject, domain and client. The `records` map associates each allowed record type with `max_age_days`, an allowlist of top-level payload `fields`, and optional `metadata` and `aggregates` flags. The client uses `read_shared_records`, `summarize_shared_records`, and `export_shared_records` under its existing consent. Projected results include only shared fields and explicitly enabled metadata. A shared export accepts a required time range and up to 1000 matching records. An empty map withdraws access for that client in the domain.
+
+Use the operator command `track-external-copy` with `operation: "register"` and `subject_id`, `domain_id`, `record_id`, `recipient` (the client ID), and an opaque `copy_id` before handing a copy to that recipient. The delivery worker retrieves pending withdrawals with `list` and the recipient. It reports `delivered` after sending a withdrawal and `confirmed` after the recipient acknowledges processing. A withdrawn copy remains pending until its recipient confirms. Track copy IDs independently of record IDs.
+
+HTTP event batches use the backfill capacity and single-event requests use interactive capacity. A busy source or lane returns HTTP 429. MCP record writes can select `workload: "backfill"` and receive a structured `workload_busy` result with `retry_after_seconds` when capacity is unavailable.
+
+### Record history and source lineage
+
+`check_data_contract_change` includes `field_impact` for common record types. It lists up to 100 scoped CEL consumers and their field paths. Computed access and references to the entire payload are marked type-wide. The response retains the existing compatibility decision and candidate digest.
+
+`get_data_record_history` accepts `domain_id`, `record_type`, an occurrence window (`start` inclusive, `end` exclusive), and `known_at`. It selects each retained record's latest revision recorded by that cutoff. Current ownership, consent, source visibility and disposal rules apply. Optionally supply `sum_field` for a top-level numeric sum. The cutoff uses the record journal's `changed_at` clock. Each query supports 31 days and 500 records.
+
+Operators can use `link-source-alias` with `subject_id`, `domain_id`, `record_id`, `source_id`, `old_source_record_id`, `new_source_record_id`, `expected_revision`, `actor`, and review `evidence`. A matching create with an approved alias returns the linked record ID and revision. To change its contents, submit a regular update against that revision. Erasure and linked series resolve both identities.
+
+`register-source-map` accepts `domain_id`, `record_type`, `source_id`, `version`, `target_field`, and a map of original codes to objects with `relation` and optional `target`. Equivalent mappings validate the target field when a create includes `source_mapping: {source_id, version, code}`. Broader, narrower and unmapped relationships require a mapping review. The accepted mapping version is recorded with the revision.
+
+### Control event quality and resume offline writes
+
+`register-event-quality` binds a versioned CEL `expression` to a domain, event kind and schema version. Boolean true passes. A failed `warning` policy records a diagnostic and allows canonical storage. A failed `hold` policy keeps the event pending outside goals and state until an operator uses `review-event-quality` with the subject, domain, kind, source, event key, actor, and `decision` of `status`, `allow`, or `reject`. A held payload expires within the registered retention window. Repeat an approved review to recover an interrupted release.
+
+Managed record writers may add a stable `source_change_id` to create, update, or delete. Retrying the same request body returns the saved operation receipt for that source change, including after a lost response. A changed request with the same ID conflicts. The [SQLite outbox reference](../services/watch-tower-api/conformance/offline_outbox.py) stages an ordered normalized page with its two upstream cursors, saves record ID and revision on each acknowledgement, and moves the checkpoint after the final change. Stage JSON supplies `previous_cursor`, `next_cursor`, and `changes`. Each change supplies `change_id`, `upstream_id`, `operation`, and a `record` with the normal write fields. The caller keeps provider credentials and refreshes its managed source token as needed.
+
+### Move a portable subset and delegate a follow-up
+
+`export-data-package` accepts a subject, domain, consenting `client_id`, and bounded occurrence window. The package contains a checksummed resource descriptor with common records, retained series and registered schema information. V1 supports up to 500 records, 2000 samples, and 4 MiB. A window containing custom ownership, linked plans, record items, or connector-managed records requires a different export scope. The target uses pre-registered matching schemas.
+
+`import-data-package` accepts a target `subject_id`, `domain_id`, consenting `client_id`, `actor`, `dry_run`, and `package`. A dry run checks writes in a rolled-back transaction. Apply remaps record and parent IDs inside one transaction. Repeat the same package to reuse its import keys.
+
+A caller with active domain read and write consent can use `issue_followup_delegation` to approve a specific leased follow-up for an identified OIDC executor and client. `check_followup_delegation` verifies the exact action, task, domain, executor, lease and consent at use time. The verifier returns the approver and executor for accountability. The grant stores the last successful check and is eligible for cleanup 30 days after expiry. Existing external workers continue to execute the workflow.
+
+### Confirm the interval a collector read
+
+A collector that has read an entire event interval can POST to `/ingest/v1/source/coverage` with its source token and `kind`, `start`, `end`, and `event_keys`. Supply every expected event key for that interval. Start is inclusive and end is exclusive. Use an empty array only when the upstream read actually completed with no events. Watch Tower returns HTTP 409 while a listed event lacks a committed source-authenticated receipt or the interval contains an uncommitted receipt. Only completed past windows are accepted. The collector keeps its provider cursor and credentials.
+
+Set `coverage_source_id` at creation for an event count or sum goal to evaluate only that source's authenticated events. The closed period must be covered without gaps by confirmed intervals. If coverage is incomplete or the source is inactive, evaluation returns `status: "insufficient_data"` with a null `met` and suppresses the goal-missed follow-up. The Timetable shows `coverage_complete` and an unknown completion value for incomplete coverage.
+
+`get_state_machine_state` can return the latest eligible input and transition for state definitions with direct visibility.
+
+Use `summarize_data_intervals` with `domain_id`, `record_types`, `start`, and `end` to measure the time covered by records with `started_at` and `ended_at`. Intervals that cross the query boundary are clipped to the half-open range `[start, end)`. Each instant contributes once to `total_seconds`, once per source to `source_seconds`, and once to `overlap_seconds` when two or more distinct record sources cover it. Repeated intervals from one source do not increase overlap. The tool measures current, retained source observations. An empty result does not establish source coverage.
+
+Pass `sources` or a CEL `filter` to narrow the inputs, `target_seconds` to receive `remaining_seconds`, or `include_evidence: true` for up to 100 contributing record IDs, revisions, and sources. For example, a 35-second interval from one source and a 15-second interval from another source wholly within it yield 35 total seconds and 15 overlap seconds.
+
+Call `get_data_source_overview` with `domain_id` to see registered and pending collector connections for the authorized subject. Use `next_after_source_id` as the next request's `after_source_id`. Each source lists its authorized types and current connection status. Type rows show the latest timestamp evidenced by retained storage. For events, `last_event_queued_at` tracks JetStream acknowledgements observed and recorded by the service, separately from `last_stored_at`. `last_event_storage_failure_at` reflects outstanding terminal event storage failures. Older events and series may lack the new timestamps. `last_source_request_failure` includes the time, HTTP status, reason code, and impact. A directly rejected type has impact `direct`; other types affected by that rejection have impact `batch_aborted`. Request-level failures have impact `request`. `potential_overlap` means multiple active sources can send the same type.
 
 ### Review record corrections
 
 When registering a common record type, set `correction_requires_approval: true` to require review for `update_record`. The flag defaults to false for existing types. Once enabled, ordinary type re-registration preserves it. The shared write path also enforces the flag for managed collectors.
 
-A client with domain read and write access calls `propose_record_correction` using the normal correction fields and a stable `request_key`. It receives `pendingApproval` and a `proposal_id`. The author or a configured review client can call `get_record_correction_proposal` to see the current revision and the requested change while the proposal is pending. The requested change is input to the regular record validator and may undergo normalization on apply.
+A client with domain read and write access calls `propose_record_correction` using the normal correction fields and a stable `request_key`. Watch Tower validates and normalizes the proposed change before it returns `pendingApproval` and a `proposal_id`. The author or a configured review client can call `get_record_correction_proposal` to see the current revision, the requested change, and the validated `preview` while the proposal is pending. Approval revalidates the change and checks that it still matches the preview.
 
 Configure `WATCH_TOWER_RECORD_APPROVAL_CLIENT_IDS` with the OIDC client IDs of applications that collect the user's explicit review decision. Include those client IDs in `WATCH_TOWER_OIDC_CLIENT_IDS` as well. The review app signs in separately from the proposing client and calls `decide_record_correction` with `approve` or `reject`. The reviewer needs domain read and write access. Approval checks the proposer's linked identity, current write relationship, and original write consent, then applies the correction against its expected revision. The record write and applied proposal status commit together. A repeated decision returns the stored outcome, and a changed revision invalidates the outstanding proposal. Rejection leaves the record unchanged. Permanently erasing a record removes its proposals with it.
 
@@ -182,11 +257,15 @@ Only rows whose filter evaluates to `true` contribute to the count or sum. Use `
 
 Create a second habit for the same `reading.session` type with `aggregation: "event_sum"`, `quantity_field: "minutes"`, `cadence: "weekly"`, and `target_value: 120`. One event with `{"book":"Example title","minutes":25}` then completes that day's habit and contributes 25 minutes to the weekly goal. `evaluate_data_habit` evaluates a closed period when called by a client or scheduler. Set `followup_role` to a registered role in that domain when creating a habit to queue a follow-up if the goal is missed.
 
+When a correction moves a record between periods, Watch Tower recalculates already evaluated periods at both timestamps. Deletion recalculates the original period. Newly missed periods can queue a follow-up while the stored evaluation consent remains active.
+
 Register a sample series with `register_data_series` and a schema for each sample value. `get_data_series` accepts an optional `source_id` and a time range, and returns sample values with their source IDs.
 
 Use a stable `source_id` and `event_key` when retrying. Event queries are scoped to the authenticated subject and limited to 31 days. Retention controls visibility and bounded cleanup for expired records, events, series samples, and eligible plans.
 
 ### Submit agent-normalized source records
+
+To preserve an original file with a record, use [record attachments](record-attachments.md).
 
 An AI agent can read authorized external data such as FHIR and map it to a registered record type before writing to Watch Tower. Verify that the upstream subject matches the authenticated Watch Tower subject. Validate the original format at the source and send the fields required by the registered record schema.
 

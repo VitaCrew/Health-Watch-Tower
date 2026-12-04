@@ -1,0 +1,14 @@
+{
+  "customer": "example-team",
+  "image": "ghcr.io/vitacrew/super-tower@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "public_url": "https://example-team.tower.example",
+  "oidc_issuer": "https://id.example/realms/example-team",
+  "oidc_jwks_url": "https://id.example/realms/example-team/protocol/openid-connect/certs",
+  "oidc_audience": "example-team-watch-tower",
+  "oidc_client_ids": ["example-team-ai"],
+  "tls_cert": "/etc/super-tower/gateway-fullchain.pem",
+  "tls_key": "/etc/super-tower/gateway-key.pem",
+  "bind_host": "127.0.0.1",
+  "https_port": 8443,
+  "files": true
+}

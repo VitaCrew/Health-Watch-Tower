@@ -51,11 +51,16 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         .as_i64()
         .context("schema version")?;
     let device = "fixture-device";
+    let other_kind = "reading.summary";
+    register_type_mcp(&pool,&json!({
+        "domain_id":subject,"kind":other_kind,"unit":"minutes","retention_seconds":86400,
+        "schema":{"type":"object"}
+    }),"fixture").await?;
     let source: Value = http
         .post(format!("{url}/sources"))
         .bearer_auth(admin_token)
         .json(&json!({
-            "domain_id":subject,"subject_id":subject,"source_id":device,"allowed_kinds":[kind]
+            "domain_id":subject,"subject_id":subject,"source_id":device,"allowed_kinds":[kind,other_kind]
         }))
         .send()
         .await?
@@ -101,8 +106,10 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         rejected.text().await?,
         "payload does not match registered JSON Schema"
     );
+    let mut valid = event("valid-metric-in-rejected-batch",json!(12));
+    valid["kind"] = json!(other_kind);
     let rejected = http_batch(vec![
-        event("valid-metric-in-rejected-batch", json!(12)),
+        valid,
         event("bad-mqtt", json!("invalid")),
     ])
     .send()
@@ -113,12 +120,15 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
         "payload does not match registered JSON Schema"
     );
     assert_eq!(stream.info().await?.state.last_sequence, original_sequence);
-    let last_failure: i32 = pool.get().await?.query_one(
-        "SELECT http_status FROM watch_tower.ingest_source_failure
-         WHERE (subject_id,domain_id,source_id,storage,type_id)=($1,$1,$2,'event',$3)",
-        &[&subject,&device,&kind],
-    ).await?.get(0);
-    assert_eq!(last_failure, 422);
+    let failures = pool.get().await?.query(
+        "SELECT type_id,http_status,reason_code,impact FROM watch_tower.ingest_source_failure
+         WHERE (subject_id,domain_id,source_id,storage)=($1,$1,$2,'event') ORDER BY type_id",
+        &[&subject,&device],
+    ).await?;
+    let observed: Vec<(&str,i32,&str,&str)> = failures.iter()
+        .map(|row| (row.get(0),row.get(1),row.get(2),row.get(3))).collect();
+    assert_eq!(observed,[(kind,422,"event_payload_invalid","direct"),
+        (other_kind,422,"batch_aborted","batch_aborted")]);
 
     let conflict = http_batch(vec![event("duplicate-key",json!(1)),event("duplicate-key",json!(2))])
         .send().await?;
@@ -415,10 +425,10 @@ async fn event_admission_preserves_transport_responses_and_retry_safety() -> Res
     ).await.expect_err("shared event route must reject an invalid MQTT payload");
     assert_eq!(invalid.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(stream.info().await?.state.last_sequence, disabled_sequence);
-    let (status, _) = ingest_event(
+    let response = ingest_event(
         State(bridge), bearer(&credential), Json(event_body(json!(7))?),
     ).await.map_err(|(_, message)| anyhow::anyhow!(message))?;
-    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
     let mqtt_sequence = stream.info().await?.state.last_sequence;
     assert_eq!(mqtt_sequence, disabled_sequence + 1);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

@@ -14,7 +14,8 @@ pub(super) fn tools() -> Vec<Value> {
                     "domain_id": {"type": "string", "minLength": 1, "maxLength": 160},
                     "storage": {"enum": ["record", "event", "series"]},
                     "type_id": {"type": "string", "minLength": 1, "maxLength": 160},
-                    "schema_version": {"type": "integer", "minimum": 1, "maximum": 2147483647}
+                    "schema_version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                    "contract_version": {"type": "integer", "minimum": 1}
                 },
                 "required": ["domain_id", "storage", "type_id"]
             }
@@ -54,6 +55,29 @@ pub(super) async fn describe_type(pool: &Pool, args: &Value) -> Result<Value> {
         .transpose()?;
     let tool = crate::ingest::write_tool(storage).context("unsupported storage")?;
     let mut entry = crate::ingest::describe_type(pool, domain, storage, type_id, version).await?;
+    if let Some(contract_version) = args.get("contract_version") {
+        ensure!(storage != "event", "events use schema_version");
+        let contract_version = contract_version.as_i64().filter(|version| *version>0)
+            .context("contract_version must be a positive integer")?;
+        let row = pool.get().await?.query_opt(
+            "SELECT definition FROM watch_tower.data_contract_version
+             WHERE (domain_id,storage,type_id,version)=($1,$2,$3,$4)",
+            &[&domain,&storage,&type_id,&contract_version],
+        ).await?.context("contract version not found")?;
+        let definition: Value = row.get(0);
+        let mut historical = json!({"storage":storage,"type_id":type_id,"domain_id":domain,
+            "contract_version":contract_version,"active":entry["contract_version"]==contract_version,
+            "unit":definition["unit"],"retention":definition["retention"]});
+        if storage=="record" {
+            historical["schema"] = definition["record_schema"].clone();
+            historical["plan_schema"] = definition["plan_schema"].clone();
+            historical["item_schema"] = definition["item_schema"].clone();
+        } else {
+            historical["schema"] = definition["sample_schema"].clone();
+            historical["requires_record"] = definition["requires_record"].clone();
+        }
+        return Ok(historical);
+    }
     let schema = &tool["inputSchema"];
     let mut contract = json!({
         "tool": tool["name"],
@@ -122,6 +146,10 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
             'storage',t.storage,'type_id',t.type_id,
             'active_source_count',coalesce(o.active_sources,0),
             'potential_overlap',t.status='active' AND coalesce(o.active_sources,0)>1,
+            'last_confirmed_sync_window_end',CASE WHEN t.storage='event' THEN
+                (SELECT max(window_end) FROM watch_tower.source_sync_window w
+                 WHERE (w.subject_id,w.domain_id,w.source_id,w.kind)=($1,$2,t.source_id,t.type_id))
+                END,
             'last_event_queued_at',CASE WHEN t.storage='event' THEN
                 (SELECT max(queued_at) FROM watch_tower.ingest_event_key k
                  WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id))
@@ -141,7 +169,12 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
                 (SELECT max(storage_failed_at) FROM watch_tower.ingest_event_key k
                  WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id))
                 END,
-            'last_source_request_failure',(SELECT jsonb_build_object('at',f.failed_at,'http_status',f.http_status)
+            'event_quality_held_count',CASE WHEN t.storage='event' THEN
+                (SELECT count(*) FROM watch_tower.event_quality_decision q
+                 WHERE (q.subject_id,q.domain_id,q.source_id,q.kind)=($1,$2,t.source_id,t.type_id)
+                   AND q.state='held' AND q.expires_at>now()) END,
+            'last_source_request_failure',(SELECT jsonb_build_object(
+                'at',f.failed_at,'http_status',f.http_status,'reason_code',f.reason_code,'impact',f.impact)
                 FROM watch_tower.ingest_source_failure f
                 WHERE (f.subject_id,f.domain_id,f.source_id,f.storage,f.type_id)=($1,$2,t.source_id,t.storage,t.type_id))
         ) ORDER BY t.storage,t.type_id) FILTER(WHERE t.type_id IS NOT NULL),'[]'::jsonb)
@@ -150,7 +183,7 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
         &[&subject, &domain, &after],
     ).await?;
     let more = rows.len() > 50;
-    let items: Vec<_> = rows
+    let mut items: Vec<_> = rows
         .iter()
         .take(50)
         .map(|row| {
@@ -162,6 +195,7 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
             })
         })
         .collect();
+    crate::data_flow::enrich(&db,subject,domain,&mut items).await?;
     let next = if more {
         items.last().map(|item| &item["source_id"])
     } else {

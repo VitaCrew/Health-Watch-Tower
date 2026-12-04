@@ -171,6 +171,12 @@ async fn weekly_goal_uses_same_local_period_for_timetable_evaluation_and_correct
     let pool = crate::store::connect(fixture.url()).await?;
     let (account,domain,kind) = ("local-period-owner","local-period","observation");
     subject(&pool,account).await?;
+    pool.get().await?.batch_execute(
+        "INSERT INTO watch_tower.followup_role(domain_id,role) VALUES ('local-period','reviewer');
+         INSERT INTO watch_tower.consent_grant(grant_id,subject_id,client_id,scope,version,granted_by_identity)
+         VALUES ('local-period-read','local-period-owner','review-fixture','local-period.read',1,'fixture'),
+                ('local-period-write','local-period-owner','review-fixture','local-period.write',1,'fixture');"
+    ).await?;
     crate::ingest::register_record_type(&pool,&json!({
         "domain_id":domain,"kind":kind,"unit":"entry","retention_seconds":315360000,
         "schema":{"type":"object"}
@@ -181,7 +187,8 @@ async fn weekly_goal_uses_same_local_period_for_timetable_evaluation_and_correct
     let end = sunday + Days::new(1);
     let action = crate::ingest::create_habit(&pool,account,&json!({
         "domain_id":domain,"record_type":kind,"title":"Weekly entry","aggregation":"count",
-        "cadence":"weekly","target_value":1,"timezone":"America/New_York","starts_on":sunday
+        "cadence":"weekly","target_value":1,"timezone":"America/New_York","starts_on":sunday,
+        "followup_role":"reviewer"
     })).await?;
     let id = action["recurring_action_id"].as_str().context("action id")?;
     assert!(evaluate(&pool,account,domain,id,sunday).await.is_err());
@@ -205,6 +212,29 @@ async fn weekly_goal_uses_same_local_period_for_timetable_evaluation_and_correct
     ).await?.get::<_,bool>(0));
     assert_eq!(read(&pool,account,domain,sunday,sunday).await?["habits"][0]["periods"][0]["actual"],1);
     assert_eq!(evaluate(&pool,account,domain,id,monday).await?["actual"],1);
+    assert_eq!(evaluate(&pool,account,domain,id,end).await?["met"],false);
+    crate::ingest::write_record(&pool,account,"fixture",&json!({
+        "domain_id":domain,"record_type":kind,"operation":"update_record","id":observation["id"],"expected_revision":2,
+        "occurred_at":end.and_hms_opt(5,0,0).unwrap().and_utc(),"payload":{}
+    })).await?;
+    let db = pool.get().await?;
+    let active_periods = || async {
+        Ok::<_,anyhow::Error>(db.query(
+            "SELECT e.period_start,e.missed,EXISTS(SELECT FROM watch_tower.followup_request f
+                WHERE (f.subject_id,f.domain_id,f.record_id,f.record_revision)=(e.subject_id,e.domain_id,e.id,e.revision)
+                  AND f.dispatch_state='pending')
+             FROM watch_tower.goal_period_evaluation e WHERE (e.subject_id,e.domain_id,e.habit_id)=($1,$2,$3)
+             ORDER BY e.period_start",&[&account,&domain,&id],
+        ).await?.into_iter().map(|row| (row.get::<_,chrono::NaiveDate>(0),row.get::<_,bool>(1),row.get::<_,bool>(2)))
+            .collect::<Vec<_>>())
+    };
+    assert_eq!(active_periods().await?,[(monday,true,true),(end,false,false)]);
+    assert_eq!(read(&pool,account,domain,sunday,end).await?["habits"][0]["periods"][0]["actual"],0);
+    db.execute("UPDATE watch_tower.consent_grant SET revoked_at=now() WHERE grant_id='local-period-write'",&[]).await?;
+    crate::ingest::write_record(&pool,account,"fixture",&json!({
+        "domain_id":domain,"record_type":kind,"operation":"delete_record","id":observation["id"],"expected_revision":3
+    })).await?;
+    assert_eq!(active_periods().await?,[(monday,true,true),(end,true,false)]);
     Ok(())
 }
 

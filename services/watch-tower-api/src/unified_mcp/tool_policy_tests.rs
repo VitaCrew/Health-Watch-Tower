@@ -90,6 +90,7 @@ fn every_domain_tool_has_an_explicit_policy() {
         .into_iter()
         .chain(crate::state_machine::tools())
         .chain(data_management::tools())
+        .chain(data_contracts::tools())
         .chain(correction_approval::tools())
         .chain(std::iter::once(sql_query::tool()))
     {

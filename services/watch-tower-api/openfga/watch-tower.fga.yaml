@@ -1,0 +1,57 @@
+name: Watch Tower domain and review-role contracts
+model_file: ./model.fga
+tuples:
+  - {user: "user:oidc_reader", relation: reader, object: "domain_resource:library.c3ViamVjdC1h"}
+  - {user: "user:oidc_writer", relation: writer, object: "domain_resource:library.c3ViamVjdC1h"}
+  - {user: "user:oidc_reader", relation: reader, object: "domain_resource:study.c3ViamVjdC1h"}
+  - {user: "user:oidc_other", relation: writer, object: "domain_resource:library.c3ViamVjdC1i"}
+  - {user: "user:oidc_reviewer", relation: assignee, object: "review_role:library.catalog_reviewer.c3ViamVjdC1h"}
+tests:
+  - name: Reader writer and isolation across subjects and domains
+    check:
+      - user: "user:oidc_reader"
+        object: "domain_resource:library.c3ViamVjdC1h"
+        assertions: {can_read: true, can_write: false}
+      - user: "user:oidc_writer"
+        object: "domain_resource:library.c3ViamVjdC1h"
+        assertions: {can_read: true, can_write: true}
+      - user: "user:oidc_writer"
+        object: "domain_resource:study.c3ViamVjdC1h"
+        assertions: {can_read: false, can_write: false}
+      - user: "user:oidc_writer"
+        object: "domain_resource:library.c3ViamVjdC1i"
+        assertions: {can_read: false, can_write: false}
+      - user: "user:oidc_reviewer"
+        object: "domain_resource:library.c3ViamVjdC1h"
+        assertions: {can_read: false, can_write: false}
+      - user: "user:oidc_reviewer"
+        object: "review_role:library.catalog_reviewer.c3ViamVjdC1h"
+        assertions: {assignee: true}
+      - user: "user:oidc_reviewer"
+        object: "review_role:study.catalog_reviewer.c3ViamVjdC1h"
+        assertions: {assignee: false}
+    list_objects:
+      - user: "user:oidc_reader"
+        type: domain_resource
+        assertions:
+          can_read: ["domain_resource:library.c3ViamVjdC1h", "domain_resource:study.c3ViamVjdC1h"]
+          can_write: []
+      - user: "user:oidc_writer"
+        type: domain_resource
+        assertions:
+          can_read: ["domain_resource:library.c3ViamVjdC1h"]
+          can_write: ["domain_resource:library.c3ViamVjdC1h"]
+    list_users:
+      - object: "domain_resource:library.c3ViamVjdC1h"
+        user_filter: [{type: user}]
+        assertions:
+          can_read: {users: ["user:oidc_reader", "user:oidc_writer"]}
+          can_write: {users: ["user:oidc_writer"]}
+      - object: "review_role:library.catalog_reviewer.c3ViamVjdC1h"
+        user_filter: [{type: user}]
+        assertions:
+          assignee: {users: ["user:oidc_reviewer"]}
+      - object: "review_role:study.catalog_reviewer.c3ViamVjdC1h"
+        user_filter: [{type: user}]
+        assertions:
+          assignee: {users: []}

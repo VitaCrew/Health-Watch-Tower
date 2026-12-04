@@ -11,3 +11,7 @@ Use the five default Matt Pocock triage labels. See `docs/agents/triage-labels.m
 ### Domain docs
 
 Use the single-context layout with the root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
+
+### Code navigation
+
+When Gortex is available, use its `explore` tool to locate implementation files and trace call paths. Verify the results against the working tree before editing. See [Gortex setup](docs/agents/gortex.md).

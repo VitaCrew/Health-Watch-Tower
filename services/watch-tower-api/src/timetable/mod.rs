@@ -11,6 +11,7 @@ pub(crate) mod record_formats;
 pub mod writes;
 #[cfg(test)]
 pub(crate) mod summary;
+pub(crate) mod interval_summary;
 
 #[cfg(test)]
 mod plan_completion_tests;

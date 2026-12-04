@@ -17,6 +17,7 @@ pub(super) enum Policy {
     CorrectionReviewer,
     TypeRegistry,
     Dispatcher,
+    Delegated,
 }
 
 pub(super) struct Tool {
@@ -33,17 +34,30 @@ impl Tool {
         let policy = match definition["name"].as_str()? {
             "list_data_types" => Policy::TypeRegistry,
             "decide_record_correction" => Policy::CorrectionReviewer,
+            "check_followup_delegation" => Policy::Delegated,
+            "issue_followup_delegation" => Policy::DomainReadWrite,
             "describe_data_type"
+            | "check_data_contract_change"
             | "get_data_source_overview"
             | "get_record_correction_proposal"
             | "get_data_events"
             | "get_data_records"
+            | "get_record_attachments"
+            | "get_data_record_history"
+            | "get_record_changes"
+            | "get_record_validity"
+            | "get_daily_event_counts"
             | "get_data_series"
+            | "query_data_sql"
+            | "read_shared_records"
+            | "export_shared_records"
+            | "summarize_shared_records"
             | "get_data_habits"
             | "get_data_timetable"
-            | "query_data_sql"
+            | "summarize_data_intervals"
             | "get_state_machine_state" => Policy::DomainRead,
             "write_data_event"
+            | "activate_data_contract"
             | "write_data_series"
             | "register_data_series"
             | "register_data_source"
@@ -57,7 +71,8 @@ impl Tool {
             | "register_event_type"
             | "register_record_type" => Policy::DomainWrite,
             "evaluate_data_habit" | "register_state_machine" | "submit_data_followup"
-            | "review_data_record_overlap" | "propose_record_correction" => {
+            | "review_data_record_overlap" | "propose_record_correction"
+            | "manage_record_import" | "set_record_validity" | "set_private_count_consent" => {
                 Policy::DomainReadWrite
             }
             _ => return None,
@@ -69,7 +84,7 @@ impl Tool {
 impl Policy {
     pub(super) fn action(self) -> &'static str {
         match self {
-            Self::DomainRead | Self::TypeRegistry => "read",
+            Self::DomainRead | Self::TypeRegistry | Self::Delegated => "read",
             _ => "write",
         }
     }
@@ -170,6 +185,7 @@ impl Access<'_> {
             .into_iter()
             .filter(|tool| match tool.policy {
                 Policy::Dispatcher => self.dispatcher(),
+                Policy::Delegated => self.subject.is_some(),
                 Policy::TypeRegistry => self.unscoped_registry(),
                 Policy::CorrectionReviewer if !super::correction_approval::reviewer(self.principal) => false,
                 policy => registered.iter().filter_map(|domain| domains.get(domain.as_str()))
@@ -186,6 +202,9 @@ impl Access<'_> {
     ) -> anyhow::Result<(bool, Option<ConsentGrant>)> {
         if policy == Policy::Dispatcher {
             return Ok((self.dispatcher(), None));
+        }
+        if policy == Policy::Delegated {
+            return Ok((self.subject.is_some(), None));
         }
         if policy == Policy::TypeRegistry && requested_domain.is_empty() {
             return Ok((self.unscoped_registry(), None));

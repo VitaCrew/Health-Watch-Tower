@@ -5,6 +5,28 @@ use serde_json::{json, Value};
 
 pub(crate) const ERASED_SOURCE_IDENTITY: &str = "erased record source identity cannot be reused";
 
+#[derive(Debug)]
+pub(crate) struct CorrectionPreviewChanged;
+
+impl std::fmt::Display for CorrectionPreviewChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("record correction no longer matches the reviewed preview")
+    }
+}
+
+impl std::error::Error for CorrectionPreviewChanged {}
+
+#[derive(Debug)]
+pub(crate) struct RecordRevisionUnavailable;
+
+impl std::fmt::Display for RecordRevisionUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("record is unavailable or its revision has changed")
+    }
+}
+
+impl std::error::Error for RecordRevisionUnavailable {}
+
 pub(crate) fn response_policy_error(error: anyhow::Error) -> anyhow::Error {
     if let Some(db_error) = error
         .downcast_ref::<tokio_postgres::Error>()
@@ -36,9 +58,15 @@ pub(crate) async fn write(
 ) -> Result<Value> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
-    let response = write_in(&tx, subject, actor, args, bindings, source_hash, false).await?;
+    let response = write_in(&tx, subject, actor, args, bindings, source_hash, WritePurpose::Direct).await?;
     tx.commit().await?;
     Ok(response)
+}
+
+pub(crate) enum WritePurpose<'a> {
+    Direct,
+    PreviewCorrection,
+    ApplyCorrection(&'a Value),
 }
 
 pub(crate) async fn write_in(
@@ -48,12 +76,28 @@ pub(crate) async fn write_in(
     args: &Value,
     bindings: &crate::store::AccountBindings,
     source_hash: Option<&[u8]>,
-    approved_correction: bool,
+    purpose: WritePurpose<'_>,
 ) -> Result<Value> {
     let domain = field(args, "domain_id")?;
     let operation = field(args, "operation")?;
     let create = operation == "create_record";
     let deleted = operation == "delete_record";
+    let patch = args.get("payload_patch");
+    let mut attachments = crate::record_files::attachment_ids(args)?;
+    let restore = args.get("restore_attachments_from").map(|value| {
+        value.as_i64().filter(|revision| *revision > 0)
+            .context("restore_attachments_from must be a positive revision")
+    }).transpose()?;
+    if restore.is_some() {
+        ensure!(operation == "update_record" && source_hash.is_none() && attachments.is_none()
+            && ["payload", "payload_patch", "items", "occurred_at", "started_at", "ended_at",
+                "plan_id", "source_identity", "source_mapping", "source_order", "source_change_id"]
+                .iter().all(|field| args.get(field).is_none()),
+            "attachment restore requires a user correction with no record field changes");
+    }
+    ensure!(attachments.is_none() || (!deleted && patch.is_none()),
+        "attachment_ids requires a full create or update");
+    ensure!(patch.is_none() || (operation=="update_record" && args.get("payload").is_none() && args.get("items").is_none() && args.get("started_at").is_none() && args.get("ended_at").is_none()), "field patches only change payload fields");
     ensure!(
         create || deleted || operation == "update_record",
         "unsupported record operation"
@@ -70,6 +114,21 @@ pub(crate) async fn write_in(
 
     let kind = field(args, "record_type")?;
     let registered_source = crate::ingest::lock_record_source(&tx, subject, domain, kind, source_hash).await?;
+    let change_receipt=crate::data_lineage::ChangeReceipt::new(tx,args,registered_source.as_deref()).await?;
+    if let Some(receipt)=&change_receipt {
+        if let Some(result)=receipt.replay(tx,subject,domain).await? { return Ok(result); }
+    }
+    let source_order=crate::data_flow::SourceOrder::read(tx,subject,domain,args,registered_source.as_deref()).await?;
+    if let Some(order)=&source_order {
+        ensure!(matches!(purpose,WritePurpose::Direct),"source ordering applies to direct source writes");
+        if let Some(result)=order.outcome(tx,subject,domain).await? {
+            return Ok(result);
+        }
+        if deleted && args["id"].is_null() && args["expected_revision"].is_null() {
+            order.commit(tx,subject,domain,None,true).await?;
+            return Ok(json!({"status":"source_deletion_recorded"}));
+        }
+    }
     if let Some(source) = &registered_source {
         if create {
             ensure!(args["source_identity"]["source_id"].as_str() == Some(source.as_str()),
@@ -83,7 +142,20 @@ pub(crate) async fn write_in(
             &[&subject,&domain,&identity],
         ).await?.get(0);
         ensure!(!erased, ERASED_SOURCE_IDENTITY);
+        if let Some(linked)=crate::data_lineage::resolve_linked(tx,subject,domain,kind,registered_source.as_deref(),identity,bindings).await? {
+            ensure!(attachments.is_none(), "write attachments against the linked record and its revision");
+            if let Some(receipt)=&change_receipt { receipt.save(tx,subject,domain,&linked).await?; }
+            if let Some(order)=&source_order {
+                order.commit(tx,subject,domain,linked["id"].as_str(),false).await?;
+            }
+            return Ok(linked);
+        }
     }
+    let mapping=if let Some(reference)=args.get("source_mapping") {
+        ensure!(create,"source mapping references apply to imported record creation");
+        Some(crate::data_lineage::mapping(tx,domain,kind,reference,
+            args["source_identity"]["source_id"].as_str().context("source mapping requires a source identity")?).await?)
+    } else {None};
     let current = if create {
         None
     } else {
@@ -101,9 +173,9 @@ pub(crate) async fn write_in(
                 "SELECT r.id,r.revision,r.payload,
                         (SELECT i.item_type FROM watch_tower.timetable_record_item i
                          WHERE (i.subject_id,i.domain_id,i.record_id)=(r.subject_id,r.domain_id,r.id)
-                         ORDER BY i.position LIMIT 1)
+                         ORDER BY i.position LIMIT 1),r.occurred_at,r.started_at,r.ended_at
                FROM watch_tower.record r
-              WHERE (r.subject_id,r.domain_id,r.id,r.revision)=($1,$2,$3,$4)
+              WHERE (r.subject_id,r.domain_id,r.id)=($1,$2,$3) AND (r.revision=$4 OR $7::boolean)
                 AND r.record_type=$5
                 AND r.deleted_at IS NULL AND r.erasure_requested_at IS NULL
                 AND ($6::text IS NULL OR EXISTS (
@@ -111,13 +183,31 @@ pub(crate) async fn write_in(
                     WHERE (i.subject_id,i.domain_id,i.record_id)=(r.subject_id,r.domain_id,r.id)
                       AND i.registered_source_id=$6
                 )) FOR UPDATE",
-                &[&subject, &domain, &id, &revision, &kind, &registered_source],
+                &[&subject, &domain, &id, &revision, &kind, &registered_source,&patch.is_some()],
             )
             .await?
-            .context("record is unavailable or its revision has changed")?,
+            .ok_or(RecordRevisionUnavailable)?,
         )
     };
-    let time = if deleted {
+    let upload_actor = registered_source.as_ref().map(|source| format!("source:{source}"));
+    let uploader = upload_actor.as_deref().unwrap_or(actor);
+    if let Some(revision) = restore {
+        let record = current.as_ref().context("attachment restore requires an existing record")?;
+        ensure!(revision < record.get::<_,i64>(1), "restore requires an earlier record revision");
+        attachments = Some(crate::record_files::restore_ids(tx, subject, domain, record.get(0), revision, bindings).await?);
+    }
+    if let Some(ids) = &attachments {
+        let parent = current.as_ref().map(|row| row.get::<_, &str>(0));
+        if !create {
+            // Approval reuses the exact file IDs checked in the author's preview.
+            let owner = (!matches!(purpose, WritePurpose::ApplyCorrection(_))).then_some(uploader);
+            crate::record_files::check(tx, subject, domain, kind, parent, owner, ids).await?;
+            if restore.is_some() {
+                crate::record_files::check_restore_objects(tx, ids).await?;
+            }
+        }
+    }
+    let time = if deleted || restore.is_some() {
         None
     } else {
         let time: DateTime<Utc> = field(args, "occurred_at")?.parse()?;
@@ -129,14 +219,19 @@ pub(crate) async fn write_in(
             "SELECT quantity_field,record_schema,
                 coalesce(watch_tower.ingestion_time_allows($3,$3,retention),true),
                 write_adapter='external',record_write_policy,record_change_policy,confirm_once_per_plan,item_schema,
-                payload_normalizer::oid,correction_requires_approval
+                payload_normalizer::oid,correction_requires_approval,contract_version,field_edit_policy
            FROM watch_tower.timetable_record_type WHERE (id,domain_id)=($1,$2) FOR SHARE",
             &[&kind, &domain, &time],
         )
         .await?
         .context("unknown record type for this domain")?;
+    if let WritePurpose::ApplyCorrection(reviewed) = purpose {
+        ensure!(reviewed["contract_version"].as_i64() == Some(registry.get(10)),
+            CorrectionPreviewChanged);
+    }
     ensure!(
-        operation != "update_record" || !registry.get::<_, bool>(9) || approved_correction,
+        operation != "update_record" || !registry.get::<_, bool>(9)
+            || !matches!(purpose, WritePurpose::Direct),
         "this record type requires a correction proposal and approval"
     );
     ensure!(
@@ -209,7 +304,34 @@ pub(crate) async fn write_in(
         None
     };
     let preserve_payload = policy.preserve_payload && item_type == registered_item_type;
-    let mut payload = (!deleted).then(|| args["payload"].clone());
+    let field_policy:Option<Value>=registry.get(11);
+    let acting_source = if registered_source.is_some() { "source" } else { "user" };
+    ensure!(!deleted || field_policy.is_none() || acting_source=="user","only a user can delete a field-owned record");
+    let mut payload = (!deleted && restore.is_none()).then(|| args["payload"].clone());
+    if let Some(input)=patch {
+        let policy=field_policy.as_ref().context("record type has no field edit policy")?;
+        let changes=input.as_object().filter(|fields|!fields.is_empty()).context("payload_patch must be a nonempty object")?;
+        let current=current.as_ref().context("field patch requires an existing record")?;
+        let active: i64=current.get(1);
+        let expected=args["expected_revision"].as_i64().context("field patch requires expected_revision")?;
+        ensure!(expected<=active,RecordRevisionUnavailable);
+        let previous=previous_payload.as_ref().context("record payload unavailable")?;
+        ensure!(args["occurred_at"].as_str().and_then(|s|s.parse::<DateTime<Utc>>().ok()).is_some_and(|value|
+            value.timestamp_micros()==current.get::<_,DateTime<Utc>>(4).timestamp_micros()),"field patches cannot change occurred_at");
+        let base=if expected==active {previous.clone()} else {
+            let id:&str=current.get(0);
+            tx.query_opt("SELECT snapshot->'payload' FROM watch_tower.retained_record_revision
+                          WHERE (subject_id,domain_id,record_id,revision)=($1,$2,$3,$4)",
+                &[&subject,&domain,&id,&expected]).await?.context("field patch base is unavailable")?.get(0)
+        };
+        let mut updated=previous.clone();
+        for (name,value) in changes {
+            ensure!(policy[name].as_str()==Some(acting_source),"field {name} is owned by another editor");
+            ensure!(previous.get(name)==base.get(name) || previous.get(name)==Some(value),"field {name} changed since the base revision");
+            updated[name]=value.clone();
+        }
+        payload=Some(updated);
+    }
     if let Some(value) = &mut payload {
         ensure!(value.is_object(), "record payload must be an object");
         if create || !preserve_payload {
@@ -235,6 +357,14 @@ pub(crate) async fn write_in(
                 "normalized payload does not match its registered JSON Schema"
             );
         }
+        if let Some(mapping)=&mapping { mapping.check(value)?; }
+        if let Some(policy)=field_policy.as_ref().and_then(Value::as_object) {
+            for (name,owner) in policy {
+                let old=previous_payload.as_ref().and_then(|p|p.get(name));
+                ensure!(old==value.get(name) || owner.as_str()==Some(acting_source),
+                    "field {name} is owned by another editor");
+            }
+        }
         if let Some(field) = registry.get::<_, Option<&str>>(0) {
             ensure!(
                 value[field].is_i64() || value[field].is_u64(),
@@ -259,12 +389,29 @@ pub(crate) async fn write_in(
             },
             |(start, end)| (Some(start), Some(end)),
         );
+        if !matches!(purpose, WritePurpose::Direct) {
+            let mut preview = json!({
+                "contract_version":registry.get::<_,i64>(10),
+                "payload":payload.as_ref().unwrap_or(previous),
+                "occurred_at":time.unwrap_or_else(|| current.get(4)),
+                "started_at":start.or_else(|| current.get::<_,Option<DateTime<Utc>>>(5)),
+                "ended_at":end.or_else(|| current.get::<_,Option<DateTime<Utc>>>(6)),
+                "items":args.get("items"),
+                "preserve_items":args.get("items").is_none()
+            });
+            if let Some(ids) = &attachments { preview["attachment_ids"] = json!(ids); }
+            match purpose {
+                WritePurpose::PreviewCorrection => return Ok(preview),
+                WritePurpose::ApplyCorrection(reviewed) => ensure!(*reviewed == preview, CorrectionPreviewChanged),
+                WritePurpose::Direct => unreachable!(),
+            }
+        }
         let row = tx.query_opt(
             "SELECT id,revision,occurred_at,payload FROM watch_tower.apply_record_change(
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             &[&subject,&domain,&id,&revision,&time,&start,&end,&payload,&deleted,&actor],
         ).await.map_err(|error| response_policy_error(error.into()))?
-            .context("record is unavailable or its revision has changed")?;
+            .ok_or(RecordRevisionUnavailable)?;
         let next = row.get(1);
         let stored_time = row.get(2);
         if let Some((input, items, item_type)) = native_items {
@@ -324,12 +471,44 @@ pub(crate) async fn write_in(
             })?;
         }
     }
+    if let Some(ids) = &attachments {
+        let record = field(&response, "id")?;
+        let revision = response["revision"].as_i64().context("record revision unavailable")?;
+        if response["status"] == "replayed" {
+            let saved = crate::record_files::list(tx, subject, domain, record, revision).await?;
+            ensure!(saved.iter().filter_map(|file| file["id"].as_str()).eq(ids.iter().map(String::as_str)),
+                "request key already used with different attachments");
+        } else {
+            if create {
+                crate::record_files::check(tx, subject, domain, kind, Some(record), Some(uploader), ids).await?;
+            }
+            crate::record_files::apply(tx, subject, domain, record, revision, ids).await?;
+        }
+    } else if create && response["status"] == "replayed" {
+        let record = field(&response, "id")?;
+        let revision = response["revision"].as_i64().context("record revision unavailable")?;
+        ensure!(crate::record_files::list(tx, subject, domain, record, revision).await?.is_empty(),
+            "request key already used with different attachments");
+    }
+    if let Some(mapping)=mapping {
+        mapping.receipt(tx,subject,domain,field(&response,"id")?,response["revision"].as_i64()
+            .context("record revision unavailable")?,response["status"]=="replayed").await?;
+    }
+    if let Some(receipt)=change_receipt { receipt.save(tx,subject,domain,&response).await?; }
+    if let Some(order)=&source_order {
+        order.commit(tx,subject,domain,response["id"].as_str(),deleted).await?;
+    }
+    if let Some(hash) = source_hash.filter(|_| response["status"]!="replayed") {
+        if matches!(purpose, WritePurpose::Direct) {
+            crate::ingest::rotation::confirm_write(tx,subject,domain,hash).await?;
+        }
+    }
     if deleted || occurrence.is_some() {
         super::goal_followups::reconcile(
             &tx,
             subject,
             domain,
-            super::goal_followups::Change::Record(kind, occurrence),
+            super::goal_followups::Change::Record(kind, current.as_ref().map(|row| row.get(4)), occurrence),
         )
         .await?;
     }

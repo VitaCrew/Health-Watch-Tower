@@ -1,7 +1,12 @@
 mod sql_query;
 mod tool_policy;
 mod data_management;
+pub(crate) mod data_contracts;
 mod correction_approval;
+mod resources;
+mod files_http;
+pub(crate) use files_http::router as files_router;
+mod reconciliation;
 
 use std::sync::Arc;
 
@@ -61,10 +66,10 @@ pub async fn handle(
     }
     let modern = header_version == Some("2026-07-28") || body_version == Some("2026-07-28");
     if modern {
-        let expected_name = if method == "tools/call" {
-            message["params"]["name"].as_str()
-        } else {
-            None
+        let expected_name = match method {
+            "tools/call" => message["params"]["name"].as_str(),
+            "resources/read" => message["params"]["uri"].as_str(),
+            _ => None,
         };
         let actual_name = headers
             .get("Mcp-Name")
@@ -159,13 +164,17 @@ pub async fn handle(
 
     let catalog: Vec<Tool> = followup_service_tools()
         .into_iter()
+        .chain(crate::data_flow::operator_tools())
         .map(|definition| Tool::new(definition, Policy::Dispatcher))
         .chain(
             crate::ingest::mcp_tools()
                 .into_iter()
                 .chain(crate::state_machine::tools())
                 .chain(data_management::tools())
+                .chain(data_contracts::tools())
                 .chain(correction_approval::tools())
+                .chain(std::iter::once(resources::attachment_tool()))
+                .chain(crate::data_flow::tools())
                 .chain(std::iter::once(overlap_review_tool()))
                 .chain(std::iter::once(sql_query::tool()))
                 .filter_map(Tool::domain),
@@ -176,6 +185,11 @@ pub async fn handle(
         pool: &policy_pool,
         principal: &principal,
         subject: principal.identity.as_ref().map(|_| subject_id.as_str()),
+    };
+    let resource_capability = if access.subject.is_some() {
+        json!({"tools":{},"resources":{}})
+    } else {
+        json!({"tools":{}})
     };
     let output = match method {
         "initialize" => {
@@ -188,19 +202,40 @@ pub async fn handle(
             };
             json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": {} },
+                "capabilities": resource_capability,
                 "serverInfo": { "name": "health-watch-tower", "version": env!("CARGO_PKG_VERSION") }
             })
         }
         "server/discover" if modern => json!({
             "resultType": "complete",
             "supportedVersions": ["2026-07-28"],
-            "capabilities": { "tools": {} },
+            "capabilities": resource_capability,
             "ttlMs": 0,
             "cacheScope": "private"
         }),
         "server/discover" => return rpc_error(id, -32601, "Method not found"),
         "ping" if !modern => json!({}),
+        "resources/list" => json!({"resources":[]}),
+        "resources/templates/list" => {
+            if access.subject.is_some() { resources::templates() }
+            else { json!({"resourceTemplates":[]}) }
+        }
+        "resources/read" => {
+            if headers.contains_key("x-watch-tower-source-token") {
+                return rpc_error(id, -32002, "Resource unavailable");
+            }
+            let Some(uri) = message["params"]["uri"].as_str() else {
+                return rpc_error(id, -32602, "Missing resource URI");
+            };
+            let Ok(uri) = resources::parse(uri) else {
+                return rpc_error(id, -32602, "Invalid resource URI");
+            };
+            match resources::read(&access,&account_bindings,uri).await {
+                Ok(Some(contents)) => contents,
+                Ok(None) => return rpc_error(id,-32002,"Resource unavailable"),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
         "tools/list" => {
             let tools = match access.list(catalog).await {
                 Ok(tools) => tools,
@@ -267,11 +302,55 @@ pub async fn handle(
                 }
                 return forbidden(id, required_action);
             }
+            let opt_in_workload = matches!(name, "write_data_record" | "write_data_series" | "write_data_event")
+                && domain_arguments.get("workload").is_some();
+            let backfill = opt_in_workload && domain_arguments["workload"] == "backfill";
             let apply = || async {
                 let source_hash = crate::ingest::mcp_source_hash(&headers)?;
                 anyhow::ensure!(source_hash.is_none() || matches!(name, "get_data_records" | "write_data_record"),
                     "record source tokens apply only to record calls");
-                if name == "describe_data_type" {
+                if name == "check_followup_delegation" {
+                    return crate::execution_grants::verify(&policy_pool,&principal,&domain_arguments).await;
+                }
+                if !request_domain.is_empty() && access.subject.is_some()
+                    && crate::sharing::restricted(&policy_pool,&subject_id,&principal.client_id,&request_domain).await?.is_some() {
+                    anyhow::ensure!(source_hash.is_none() && matches!(name,"get_data_records"|"read_shared_records"|"export_shared_records"|"summarize_shared_records"),
+                        "this client can only use the scoped record view");
+                    return crate::sharing::read(&policy_pool,&subject_id,&principal.client_id,name,&domain_arguments,&account_bindings).await;
+                }
+                if matches!(name,"read_shared_records"|"export_shared_records"|"summarize_shared_records") {
+                    anyhow::bail!("no sharing policy grants a record view to this client");
+                }
+                if name == "issue_followup_delegation" {
+                    let grant = consent.context("delegation needs write consent")?;
+                    return crate::execution_grants::issue(&policy_pool,&subject_id,&principal,&grant.grant_id,&domain_arguments).await;
+                }
+                if let Some(result)=crate::data_flow::execute(&policy_pool,&subject_id,&principal.client_id,
+                    &principal.actor_id,&account_bindings,name,&domain_arguments).await? {
+                    return Ok(result);
+                }
+                if matches!(name, "write_data_record" | "propose_record_correction")
+                    && domain_arguments.get("restore_attachments_from").is_some()
+                {
+                    anyhow::ensure!(source_hash.is_none(), "attachment restore requires a linked user");
+                    anyhow::ensure!(access.call(Policy::DomainRead, &request_domain).await?.0,
+                        "attachment restore requires domain read access");
+                    if name == "write_data_record" {
+                        return resources::restore_attachments(
+                            &access, &account_bindings, &domain_arguments,
+                            consent.context("attachment restore requires write consent")?,
+                        ).await;
+                    }
+                }
+                if name=="get_data_record_history" {
+                    return crate::historical_records::read(&policy_pool,&subject_id,&account_bindings,&domain_arguments).await;
+                }
+                if name == "query_data_sql" {
+                    return sql_query::run(&policy_pool, &subject_id, &request_domain, &domain_arguments).await;
+                }
+                if matches!(name, "check_data_contract_change" | "activate_data_contract") {
+                    data_contracts::change(&policy_pool, &subject_id, &domain_arguments, name=="activate_data_contract").await
+                } else if name == "describe_data_type" {
                     data_management::describe_type(&policy_pool, &domain_arguments).await
                 } else if name == "get_data_source_overview" {
                     data_management::source_overview(&policy_pool, &subject_id, &domain_arguments).await
@@ -330,6 +409,11 @@ pub async fn handle(
                         &domain_arguments,
                     )
                     .await
+                } else if matches!(name,"get_data_events"|"get_data_series")
+                    && (domain_arguments.get("pagination").is_some() || domain_arguments.get("cursor").is_some()) {
+                    let read_grant = consent.context("query requires a scoped read grant")?;
+                    let reader = format!("{}:{}:{}", principal.actor_id,principal.client_id,read_grant.grant_id);
+                    crate::pagination::read(&policy_pool,&subject_id,&reader,&domain_arguments,name=="get_data_series").await
                 } else if name == "get_data_events" {
                     crate::ingest::read_events(&policy_pool, &subject_id, &domain_arguments).await
                 } else if name == "register_data_series" {
@@ -379,14 +463,18 @@ pub async fn handle(
                 } else if name == "write_data_habit" {
                     crate::timetable::goals::change(
                         &policy_pool, &subject_id, &arg_string(&domain_arguments,"domain_id"),
-                        &domain_arguments,
+                        &principal.actor_id,&domain_arguments,
                     ).await
                 } else if name == "get_data_habits" {
                     crate::ingest::read_habits(&policy_pool, &subject_id, &domain_arguments).await
-                } else if name == "query_data_sql" {
-                    sql_query::run(&policy_pool, &subject_id, &request_domain, &domain_arguments).await
+                } else if name == "summarize_data_intervals" {
+                    crate::timetable::interval_summary::summarize(
+                        &policy_pool, &subject_id, domain_arguments.clone(),
+                    ).await
                 } else if name == "get_data_records" {
                     crate::timetable::domain_records::query(&policy_pool, &subject_id, &domain_arguments, source_hash.as_deref()).await
+                } else if name == "get_record_attachments" {
+                    resources::attachments(&access, &account_bindings, &domain_arguments).await
                 } else if name == "get_data_timetable" {
                     let domain_id = arg_string(&domain_arguments, "domain_id");
                     crate::timetable::domain_records::timeline(
@@ -503,6 +591,8 @@ pub async fn handle(
                     )
                     .await
                     .map(|acknowledged| json!({"acknowledged":acknowledged}))
+                } else if name == "get_runtime_reconciliation" {
+                    reconciliation::inspect(&policy_pool,&domain_arguments).await
                 } else if name == "get_followup_delivery_alerts" {
                     store::list_followup_delivery_alerts(&policy_pool,&params["arguments"]).await
                 } else {
@@ -512,24 +602,39 @@ pub async fn handle(
             // The consent guard holds a pool slot while a mutation runs.
             static MUTATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
             let result = if required_action == "write" {
-                let _write_permit = MUTATIONS.acquire().await.expect("mutation semaphore stays open");
-                if let Some(grant) = consent {
-                    store::with_domain_write_consent(
-                        &policy_pool,
-                        &subject_id,
-                        &principal.client_id,
-                        &request_domain,
-                        &grant.grant_id,
-                        apply,
-                    )
-                    .await
+                let workload = if opt_in_workload {
+                    let scope = serde_json::to_vec(&(&subject_id, &request_domain, &principal.client_id))
+                        .expect("serializable workload scope");
+                    crate::workload::acquire(backfill, &scope).map(Some)
                 } else {
-                    apply().await
+                    Ok(None)
+                };
+                match workload {
+                    Err(busy) => Err(busy.into()),
+                    Ok(_workload) => {
+                        let _write_permit = if backfill {
+                            None
+                        } else {
+                            Some(MUTATIONS.acquire().await.expect("mutation semaphore stays open"))
+                        };
+                        if let Some(grant) = consent {
+                            store::with_domain_write_consent(
+                                &policy_pool,
+                                &subject_id,
+                                &principal.client_id,
+                                &request_domain,
+                                &grant.grant_id,
+                                apply,
+                            )
+                            .await
+                        } else {
+                            apply().await
+                        }
+                    }
                 }
             } else {
                 apply().await
-            }
-            .map_err(|error| error.to_string());
+            };
             if store::finish_audit(&policy_pool, audit_id, result.is_ok())
                 .await
                 .is_err()
@@ -538,13 +643,12 @@ pub async fn handle(
             }
             match result {
                 Ok(value) => json!({
-                    "content": [{"type": "text", "text": value.to_string()}],
+                    "content": if declared_version == Some("2025-03-26") {
+                        vec![json!({"type":"text","text":value.to_string()})]
+                    } else { resources::content(name, &domain_arguments, &value) },
                     "structuredContent": value
                 }),
-                Err(error) => json!({
-                    "isError": true,
-                    "content": [{"type": "text", "text": error.to_string()}]
-                }),
+                Err(error) => tool_execution_error(&error),
             }
         }
         "notifications/initialized" => json!({}),
@@ -556,6 +660,11 @@ pub async fn handle(
     let mut output = output;
     if modern {
         if let Some(result) = output.as_object_mut() {
+            result.entry("resultType").or_insert(json!("complete"));
+            if method.starts_with("resources/") {
+                result.insert("ttlMs".into(), json!(0));
+                result.insert("cacheScope".into(), json!("private"));
+            }
             result.insert(
                 "_meta".into(),
                 json!({
@@ -568,6 +677,38 @@ pub async fn handle(
         }
     }
     Json(json!({ "jsonrpc": "2.0", "id": id, "result": output })).into_response()
+}
+
+fn tool_execution_error(error: &anyhow::Error) -> Value {
+    if error.is::<crate::workload::Busy>() {
+        return json!({"isError":true,"content":[{"type":"text","text":error.to_string()}],
+            "structuredContent":{"code":"workload_busy","retryable":true,"retry_after_seconds":1}});
+    }
+    if error.is::<crate::timetable::summary::BudgetExceeded>() || error.is::<crate::jetstream::BrokerUnavailable>() {
+        let broker = error.is::<crate::jetstream::BrokerUnavailable>();
+        let code = if broker { "event_ingest_temporarily_unavailable" } else { "query_budget_exceeded" };
+        return json!({"isError":true,"content":[{"type":"text","text":error.to_string()}],
+            "structuredContent":{"code":code,"retryable":broker}});
+    }
+    let retryable = crate::storage_failure::retryable(error);
+    let (code, message) = if retryable {
+        ("storage_temporarily_unavailable", "Storage is temporarily unavailable".to_owned())
+    } else if let Some(rejection) = error.downcast_ref::<crate::ingest::admission::RejectedEvent>() {
+        (rejection.code, rejection.to_string())
+    } else if error.is::<crate::timetable::domain_records::RecordRevisionUnavailable>() {
+        ("record_revision_unavailable", error.to_string())
+    } else if error.is::<crate::series::InvalidSampleValue>() {
+        ("sample_value_invalid", error.to_string())
+    } else if crate::storage_failure::postgres_error(error).is_some() {
+        ("storage_operation_failed", "Storage could not complete the operation".to_owned())
+    } else {
+        ("tool_execution_failed", error.to_string())
+    };
+    json!({
+        "isError": true,
+        "content": [{"type": "text", "text": message}],
+        "structuredContent": {"code": code, "retryable": retryable}
+    })
 }
 
 fn rpc_error(id: Value, code: i32, message: &str) -> Response {
@@ -760,6 +901,7 @@ fn followup_service_tools() -> Vec<Value> {
                 "additionalProperties":false
             }
         }),
+        reconciliation::tool(),
         json!({
             "name":"get_followup_delivery_alerts",
             "description":"List pending, overdue, stalled, or superseded follow-up Workflows and delayed or failed processing, including event storage, rule evaluation, state application, and result delivery. Record corrections, erasure requests, and changed rule versions may require stopping stale work and reporting cancellation or compensation.",
@@ -839,6 +981,13 @@ mod tests {
                     "Authorization",
                     HeaderValue::from_str(&format!("Bearer {bearer}"))?,
                 );
+                if params["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28" {
+                    headers.insert("MCP-Protocol-Version", HeaderValue::from_static("2026-07-28"));
+                    headers.insert("Mcp-Method", HeaderValue::from_static(method));
+                    if let Some(name) = params["name"].as_str().or_else(|| params["uri"].as_str()) {
+                        headers.insert("Mcp-Name", HeaderValue::from_str(name)?);
+                    }
+                }
                 let response = Box::pin(handle(
                     pool,
                     auth,
@@ -1139,18 +1288,48 @@ mod tests {
                 ["actual"],
             900
         );
-        let study_summary = json!({
-            "domain_id":"study",
-            "start":"2026-11-24T00:00:00Z","end":"2026-11-25T00:00:00Z",
+        let study_query = json!({
+            "domain_id":"study","start":"2026-11-24T00:00:00Z","end":"2026-11-25T00:00:00Z",
             "sql":"SELECT SUM(CAST(payload ->> 'seconds' AS BIGINT)) AS seconds FROM records WHERE kind = 'study.focus_session'"
         });
-        let summary = call("query_data_sql",study_summary.clone()).await?;
-        assert_eq!(summary["result"]["structuredContent"]["rows"][0]["seconds"].as_f64(),
-            Some(900.0),"{summary}");
+        let contract = call("describe_data_type",json!({"domain_id":"study","storage":"record","type_id":"study.focus_session"})).await?;
+        let contract_link = contract["result"]["content"].as_array().unwrap().iter()
+            .find(|item| item["type"]=="resource_link").context("contract resource link")?;
+        let contract_read = rpc("resources/read",json!({"uri":contract_link["uri"]})).await?;
+        let version: Value = serde_json::from_str(contract_read["result"]["contents"][0]["text"]
+            .as_str().with_context(|| format!("read contract: {contract_read}"))?)?;
+        assert_eq!(version["contract_version"],1);
+        assert_eq!(version["type_id"],"study.focus_session");
+        let summary = call("query_data_sql", study_query.clone()).await?;
+        assert_eq!(summary["result"]["structuredContent"]["rows"], json!([{"seconds":900}]), "{summary}");
+        let resource_args = json!({"uri": format!("watchtower://record/{}/{}/2",
+            URL_SAFE_NO_PAD.encode("study"), URL_SAFE_NO_PAD.encode(record_id.as_str().unwrap()))});
+        let resource = rpc("resources/read",resource_args.clone()).await?;
+        let contents: Value = serde_json::from_str(resource["result"]["contents"][0]["text"]
+            .as_str().with_context(|| format!("read evidence: {resource}"))?)?;
+        assert_eq!(contents["revision"],2);
+        assert_eq!(&contents["id"],record_id);
+        let modern_resource = rpc("resources/read",json!({"uri":resource_args["uri"],
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                     "io.modelcontextprotocol/clientCapabilities":{}}})).await?;
+        assert_eq!(modern_resource["result"]["ttlMs"],0,"{modern_resource}");
+        assert_eq!(modern_resource["result"]["cacheScope"],"private");
+        assert!(send("test-write".into(),"resources/read",resource_args.clone()).await?["error"].is_object());
+        let modern = |arguments: Value| rpc("tools/call",json!({
+            "name":"query_data_sql","arguments":arguments,
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                     "io.modelcontextprotocol/clientCapabilities":{}}
+        }));
+        assert_eq!(modern(study_query.clone()).await?["result"]["resultType"],"complete");
+        let invalid = modern(json!({"domain_id":"study"})).await?;
+        assert_eq!(invalid["result"]["resultType"],"complete");
+        assert_eq!(invalid["result"]["isError"],true);
+        assert_eq!(invalid["result"]["structuredContent"]["retryable"],false);
         let stale =
             write(json!({"operation":"delete_record","id":record_id,"expected_revision":1}))
                 .await?;
         assert_eq!(stale["result"]["isError"], true, "{stale}");
+        assert_eq!(stale["result"]["structuredContent"]["code"],"record_revision_unavailable");
         let deleted =
             write(json!({"operation":"delete_record","id":record_id,"expected_revision":2}))
                 .await?;
@@ -1158,6 +1337,7 @@ mod tests {
             deleted["result"]["structuredContent"]["status"], "deleted",
             "{deleted}"
         );
+        assert!(rpc("resources/read",resource_args).await?["error"].is_object());
         let after = timeline(date.clone()).await?;
         assert_eq!(after["result"]["structuredContent"]["items"], json!([]));
         assert_eq!(
@@ -1244,6 +1424,10 @@ mod tests {
         ).await?;
         let first = dispatch("get_followup_delivery_alerts",json!({})).await?;
         let first = &first["result"]["structuredContent"];
+        let group = first["incident_groups"].as_array().unwrap().iter()
+            .find(|group| group["stage"]=="event_storage" && group["cause"]=="fixture").context("incident group")?;
+        assert_eq!(group["count"],200);
+        assert_eq!(group["item_keys"].as_array().unwrap().len(),200);
         let cursor = first["processing_next_cursor"].as_str().context("MCP processing cursor")?;
         let next = dispatch("get_followup_delivery_alerts",json!({"processing_cursor":cursor})).await?;
         let next = &next["result"]["structuredContent"];
@@ -1253,6 +1437,13 @@ mod tests {
         ).collect();
         assert_eq!(sequences,(1..=201).collect());
         assert!(next["processing_next_cursor"].is_null());
+        assert!(next["incident_groups"].as_array().unwrap().iter()
+            .any(|next_group| group["group_key"]==next_group["group_key"] && next_group["count"]==1));
+        let scan = json!({"subject_id":subject,"domain_id":"study",
+            "start":"2026-11-23T00:00:00Z","end":"2026-11-29T00:00:00Z"});
+        assert!(call("get_runtime_reconciliation",scan.clone()).await?["error"].is_object());
+        let scan_result = dispatch("get_runtime_reconciliation",scan).await?;
+        assert!(scan_result["result"]["structuredContent"]["items"].is_array(),"{scan_result}");
         let ack = dispatch(
             "ack_followup_cancellation",
             json!({
@@ -1286,7 +1477,7 @@ mod tests {
         ).await?.get(0);
         assert_eq!(reason, "consent_revoked");
         assert!(timeline(date).await?["error"].is_object());
-        assert!(call("query_data_sql",study_summary).await?["error"].is_object());
+        assert!(call("query_data_sql",study_query).await?["error"].is_object());
         assert!(call("get_data_series", range).await?["error"].is_object());
         assert!(write(entry).await?["error"].is_object());
 

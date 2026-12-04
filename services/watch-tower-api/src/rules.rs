@@ -16,7 +16,7 @@ const ENGINE_VERSION: &str = "cel-0.16.1";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PublishRequest {
+pub(crate) struct PublishRequest {
     domain_id: String,
     result_consumer: Option<String>,
     rule_id: String,
@@ -141,6 +141,15 @@ pub async fn publish(database_url: &str, input: &[u8]) -> Result<Value> {
     );
     let request: PublishRequest =
         serde_json::from_slice(input).context("rule publication input must be one JSON object")?;
+    let pool = crate::store::connect(database_url).await?;
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    let output = publish_in(&tx, request).await?;
+    tx.commit().await?;
+    Ok(output)
+}
+
+pub(crate) async fn publish_in(tx: &Transaction<'_>, request: PublishRequest) -> Result<Value> {
     ensure!(
         valid_key(&request.rule_id) && valid_key(&request.version),
         "invalid rule ID or version"
@@ -154,10 +163,7 @@ pub async fn publish(database_url: &str, input: &[u8]) -> Result<Value> {
     let domain = request.domain_id.as_str();
     let result_consumer = request.result_consumer.as_deref();
     Expression::compile(&request.result_cel)?;
-    let pool = crate::store::connect(database_url).await?;
-    let mut client = pool.get().await?;
-    let tx = client.transaction().await?;
-    request.lock_and_validate(&tx, domain).await?;
+    request.lock_and_validate(tx, domain).await?;
     // A revision either reaches the old release before backfill, or the new
     // release through its insert trigger. Neither side can miss the other.
     tx.query_one(
@@ -185,7 +191,7 @@ pub async fn publish(database_url: &str, input: &[u8]) -> Result<Value> {
         );
         match row.get::<_, String>(2).as_str() {
             "active" => {
-                tx.commit().await?;
+
                 return Ok(
                     json!({"domain_id":request.domain_id,"rule_id":request.rule_id,"version":request.version,"status":"active","model_sha256":model_hash,"replayed":true}),
                 );
@@ -223,7 +229,7 @@ pub async fn publish(database_url: &str, input: &[u8]) -> Result<Value> {
          ON CONFLICT ON CONSTRAINT rule_evaluation_input_key DO NOTHING",
         &[&request.rule_id,&request.version,&request.record_types,&domain],
     ).await?;
-    tx.commit().await?;
+
     Ok(
         json!({"domain_id":request.domain_id,"rule_id":request.rule_id,"version":request.version,"status":"active","model_sha256":model_hash,"replayed":false}),
     )
@@ -302,6 +308,102 @@ async fn load_rule(
     Ok((row.get(0),row.get(1),row.get(2)))
 }
 
+pub(crate) async fn from_registered(tx:&Transaction<'_>,domain:&str,rule:&str,version:&str,actor:&str)->Result<PublishRequest> {
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('rule-release',$1::text,$2::text)::text,0))",&[&domain,&rule]).await?;
+    let row=tx.query_opt("SELECT record_types,result_cel,result_consumer FROM watch_tower.rule_release
+                         WHERE (domain_id,rule_id,version)=($1,$2,$3) AND status IN ('active','draft') FOR SHARE",
+        &[&domain,&rule,&version]).await?.context("rule release dependency is unavailable")?;
+    Ok(PublishRequest{domain_id:domain.into(),rule_id:rule.into(),version:version.into(),
+        record_types:row.get(0),result_cel:row.get(1),result_consumer:row.get(2),actor:actor.into()})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareRelease {
+    domain_id:String,
+    subject_id:String,
+    rule_id:String,
+    version:String,
+    start:chrono::DateTime<chrono::Utc>,
+    end:chrono::DateTime<chrono::Utc>,
+}
+
+pub(crate) async fn compare_release(database_url:&str,input:&[u8])->Result<Value> {
+    let request:CompareRelease=serde_json::from_slice(input)?;
+    ensure!(request.start<request.end && request.end-request.start<=chrono::Duration::days(31),"invalid comparison interval");
+    let pool=crate::store::connect(database_url).await?;
+    let mut db=pool.get().await?;
+    let tx=db.build_transaction().isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).start().await?;
+    let row=tx.query_opt(
+        "SELECT c.result_cel,c.record_types,a.result_cel,a.record_types,a.version,c.model_sha256
+         FROM watch_tower.rule_release c LEFT JOIN watch_tower.rule_release a
+           ON (a.domain_id,a.rule_id)=(c.domain_id,c.rule_id) AND a.status='active'
+         WHERE (c.domain_id,c.rule_id,c.version)=($1,$2,$3) AND c.status IN ('active','draft')",
+        &[&request.domain_id,&request.rule_id,&request.version],
+    ).await?.context("candidate rule release is unavailable")?;
+    let candidate:String=row.get(0);
+    let candidate_kinds:Vec<String>=row.get(1);
+    let active:Option<String>=row.get(2);
+    let active_kinds:Vec<String>=row.get::<_,Option<Vec<String>>>(3).unwrap_or_default();
+    let kinds:Vec<_>=candidate_kinds.iter().chain(&active_kinds).collect();
+    let rows=tx.query(
+        "SELECT r.record_type,r.occurred_at,v.snapshot,r.id,r.revision
+           FROM watch_tower.retained_record r JOIN watch_tower.retained_record_revision v
+             ON (v.subject_id,v.domain_id,v.record_id,v.revision)=(r.subject_id,r.domain_id,r.id,r.revision)
+          WHERE (r.subject_id,r.domain_id)=($1,$2) AND r.record_type=ANY($3)
+            AND r.occurred_at >= $4 AND r.occurred_at < $5 ORDER BY r.occurred_at,r.id LIMIT 501",
+        &[&request.subject_id,&request.domain_id,&kinds,&request.start,&request.end],
+    ).await?;
+    ensure!(rows.len()<=500,"too many inputs; shorten the comparison interval");
+    let active_version:Option<String>=row.get(4);
+    let model_sha256:String=row.get(5);
+    let scope=hash(&serde_json::to_vec(&(&request.domain_id,&request.rule_id,&request.version,&active_version,
+        &model_sha256,&active,&active_kinds,&candidate_kinds,request.start,request.end))?);
+    let mut by_day=std::collections::BTreeMap::new();
+    for input in rows {
+        let occurred:chrono::DateTime<chrono::Utc>=input.get(1);
+        by_day.entry(occurred.date_naive()).or_insert_with(Vec::new).push(input);
+    }
+    let mut partitions=Vec::with_capacity(by_day.len());
+    let mut evaluated=0;
+    for (day,inputs) in by_day {
+        let revisions=inputs.iter().map(|i|(i.get::<_,&str>(3),i.get::<_,i64>(4))).collect::<Vec<_>>();
+        let digest=hash(&serde_json::to_vec(&revisions)?);
+        if let Some(saved)=tx.query_opt("SELECT result FROM watch_tower.rule_comparison_partition
+            WHERE (subject_id,comparison_scope,day_utc,input_digest)=($1,$2,$3,$4) AND expires_at>now()",
+            &[&request.subject_id,&scope,&day,&digest]).await? {
+            partitions.push(saved.get::<_,Value>(0));
+            continue;
+        }
+        let mut changed=0;
+        let mut active_followups=0;
+        let mut candidate_followups=0;
+        for input in &inputs {
+            let kind:String=input.get(0);
+            let snapshot:Value=input.get(2);
+            let before=match &active {
+                Some(model) if active_kinds.contains(&kind) => Some(evaluate(model.clone(),snapshot.clone()).await?),
+                _ => None,
+            };
+            let after=if candidate_kinds.contains(&kind) {Some(evaluate(candidate.clone(),snapshot).await?)} else {None};
+            changed+=usize::from(before!=after);
+            active_followups+=usize::from(before.as_ref().is_some_and(|d| d["follow_up"].is_object()));
+            candidate_followups+=usize::from(after.as_ref().is_some_and(|d| d["follow_up"].is_object()));
+        }
+        let result=json!({"day_utc":day,"inputs":inputs.len(),"changed":changed,"active_followups":active_followups,
+            "candidate_followups":candidate_followups,"input_revision_digest":digest});
+        tx.execute("INSERT INTO watch_tower.rule_comparison_partition(subject_id,comparison_scope,day_utc,input_digest,result,expires_at)
+            VALUES($1,$2,$3,$4,$5,now()+interval '1 hour')
+            ON CONFLICT(subject_id,comparison_scope,day_utc) DO UPDATE SET input_digest=excluded.input_digest,
+                result=excluded.result,expires_at=excluded.expires_at",&[&request.subject_id,&scope,&day,&digest,&result]).await?;
+        partitions.push(result);
+        evaluated+=1;
+    }
+    tx.commit().await?;
+    Ok(json!({"candidate_version":request.version,"active_version":active_version,"model_sha256":model_sha256,
+        "side_effects":false,"evaluated_partitions":evaluated,"reused_partitions":partitions.len()-evaluated,"partitions":partitions}))
+}
+
 pub async fn simulate(database_url: &str, input: &[u8]) -> Result<Value> {
     let request: RuleRef =
         serde_json::from_slice(input).context("simulation input must be one JSON object")?;
@@ -367,7 +469,11 @@ pub fn start_worker(policy_pool: Pool) {
         let policy_pool = policy_pool.clone();
         tokio::spawn(async move {
             loop {
-                match claim(&policy_pool).await {
+                let claimed = claim(&policy_pool).await;
+                if claimed.is_ok() {
+                    crate::runtime::record_rule_probe(2, true);
+                }
+                match claimed {
                     Ok(Some(work)) => {
                         if let Err(error) = process(&policy_pool, work).await {
                             eprintln!("rule evaluation worker item failed: {error:#}");

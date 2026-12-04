@@ -86,6 +86,7 @@ See how an agent can [link a completed workout to its plan](example/workout-plan
 ### 📦 Records & Data Types
 
 - Domain-scoped JSON Schemas for events, revisioned records and their items, plans, and time-series samples. Preserve upstream identity and revisions when reconciling imported records.
+- [Attach original files](docs/record-attachments.md) to a record revision and retrieve them with that record's current read permissions.
 - Query records by ID or payload fields and samples by time range and source. Reuse stable request keys to retry event and sample batches.
 - Apply per-type retention, erase records or subjects, and reapply an erasure manifest after restoring a backup. [Data and permissions](docs/data-and-permissions.md) · [Erasure and backup restore](docs/privacy-erasure-and-backup-restore.md)
 

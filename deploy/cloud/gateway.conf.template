@@ -1,0 +1,26 @@
+server {
+    listen 8443 ssl;
+    ssl_certificate /run/secrets/gateway-tls-cert;
+    ssl_certificate_key /run/secrets/gateway-tls-key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    client_max_body_size 8m;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 65s;
+    proxy_next_upstream off;
+
+    location / {
+        proxy_pass http://${WATCH_TOWER_GATEWAY_API}$request_uri;
+    }
+
+    location ^~ /files/v1/ {
+        client_max_body_size 1g;
+        proxy_read_timeout 660s;
+        proxy_pass http://${WATCH_TOWER_GATEWAY_API}$request_uri;
+    }
+}

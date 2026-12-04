@@ -4,28 +4,56 @@ use chrono::{DateTime, Utc};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use serde_json::{json, Value};
 use std::future::Future;
-use tokio_postgres::NoTls;
+use rustls::pki_types::{pem::PemObject, CertificateDer};
+use tokio_postgres::{config::SslMode, NoTls};
+use tokio_postgres_rustls::MakeRustlsConnect;
 use watch_tower_core::policy::{AuditEvent, ConsentGrant, ExternalIdentity};
 
-fn database_pool(url: &str) -> Result<Pool> {
-    let config: tokio_postgres::Config = url.parse().context("invalid Watch Tower database URL")?;
-    let manager = Manager::from_config(
-        config,
-        NoTls,
-        ManagerConfig {
-            recycling_method: RecyclingMethod::Verified,
-        },
-    );
+pub(crate) fn database_pool(url: &str) -> Result<Pool> {
+    let mut config: tokio_postgres::Config = url.parse().context("invalid Watch Tower database URL")?;
+    let manager_config = ManagerConfig {
+        recycling_method: RecyclingMethod::Verified,
+    };
+    let manager = if let Some(path) = std::env::var_os("WATCH_TOWER_DATABASE_CA_FILE") {
+        anyhow::ensure!(
+            config.get_ssl_mode() != SslMode::Disable,
+            "WATCH_TOWER_DATABASE_CA_FILE requires a TLS-enabled database URL"
+        );
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in CertificateDer::pem_file_iter(path).context("reading database CA file")? {
+            roots.add(certificate.context("reading database CA certificate")?)?;
+        }
+        anyhow::ensure!(!roots.is_empty(), "database CA file contains no certificates");
+        let tls = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.ssl_mode(SslMode::Require);
+        Manager::from_config(config, MakeRustlsConnect::new(tls), manager_config)
+    } else {
+        Manager::from_config(config, NoTls, manager_config)
+    };
     Ok(Pool::builder(manager).max_size(8).build()?)
 }
 
 pub async fn connect(url: &str) -> Result<Pool> {
+    let external_migrations = match std::env::var("WATCH_TOWER_DATABASE_MIGRATIONS").as_deref() {
+        Ok("external") => true,
+        Err(std::env::VarError::NotPresent) | Ok("startup") => false,
+        _ => anyhow::bail!("WATCH_TOWER_DATABASE_MIGRATIONS must be startup or external"),
+    };
     let pool = database_pool(url)?;
     let mut client = pool
         .get()
         .await
         .context("connecting Watch Tower policy store")?;
-    watch_tower_core::database::initialize_database(&mut client).await?;
+    if external_migrations {
+        watch_tower_core::database::verify_database(&mut client).await?;
+    } else {
+        watch_tower_core::database::initialize_database(&mut client).await?;
+    }
     Ok(pool)
 }
 
@@ -145,7 +173,7 @@ pub async fn review_record_overlap(
         );
     } else {
         crate::timetable::goal_followups::reconcile(
-            &tx,subject_id,domain,crate::timetable::goal_followups::Change::Record(&canonical_type,None),
+            &tx,subject_id,domain,crate::timetable::goal_followups::Change::Record(&canonical_type,None,None),
         ).await?;
     }
     tx.commit().await?;
@@ -581,6 +609,50 @@ fn encode_alert_cursor(value: &Value) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
 }
 
+fn incident_groups(workflows: &[Value], processing: &[Value]) -> Vec<Value> {
+    use std::collections::BTreeMap;
+
+    struct Group<'a> {
+        first: DateTime<Utc>,
+        last: DateTime<Utc>,
+        keys: Vec<&'a str>,
+    }
+    let mut groups = BTreeMap::<_, Group<'_>>::new();
+    for (item, workflow) in workflows.iter().map(|item| (item,true))
+        .chain(processing.iter().map(|item| (item,false))) {
+        let optional = |field: &str| item[field].as_str().filter(|value| !value.is_empty());
+        let (stage, kind, cause, key, time) = if workflow {
+            let cause = optional("incident_cause").unwrap_or("dispatch_pending");
+            let date_field = match cause {
+                "cancellation_pending" => "cancellation_requested_at",
+                "heartbeat_overdue" => "workflow_heartbeat_deadline_at",
+                "completion_overdue" => "workflow_deadline_at",
+                _ => "created_at",
+            };
+            ("workflow",optional("role"),cause,optional("idempotency_key"),optional(date_field))
+        } else {
+            (optional("stage").unwrap_or("unknown"),optional("source_id").or_else(|| optional("kind"))
+                .or_else(|| optional("rule_id")),
+                optional("last_error_code").or_else(|| optional("failure_reason")).or_else(|| optional("status")).unwrap_or("unknown"),
+                optional("work_key"),optional("alert_at"))
+        };
+        let (Some(key),Some(time)) = (key,time.and_then(|value| value.parse::<DateTime<Utc>>().ok()))
+            else { continue };
+        let group = groups.entry((stage,optional("domain_id"),kind,cause))
+            .or_insert_with(|| Group {first:time,last:time,keys:Vec::new()});
+        group.first = group.first.min(time);
+        group.last = group.last.max(time);
+        group.keys.push(key);
+    }
+    groups.into_iter().map(|((stage,domain,kind,cause),group)| {
+        let scope = serde_json::json!([stage,domain,kind,cause]);
+        serde_json::json!({"group_key":encode_alert_cursor(&scope),
+            "stage":stage,"domain_id":domain,"source_or_kind":kind,"cause":cause,
+            "count":group.keys.len(),"first_alert_at":group.first,"last_alert_at":group.last,
+            "item_keys":group.keys})
+    }).collect()
+}
+
 pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<Value> {
     let (workflow_time, workflow_id) = alert_cursor::<(DateTime<Utc>,i64)>(args,"workflow_cursor")?
         .map_or((None,None), |(time,id)| (Some(time),Some(id)));
@@ -592,7 +664,10 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
                 workflow_id,workflow_run_id,workflow_deadline_at,workflow_deadline_alerted_at,created_at,
                 superseded_by_revision,cancellation_requested_at,cancellation_acknowledged_at,cancellation_outcome,
                 cancellation_reason,workflow_heartbeat_deadline_at,workflow_heartbeat_alerted_at,
-                rule_decision_id,rule_id,rule_version,coalesce(workflow_deadline_at,created_at),id
+                rule_decision_id,rule_id,rule_version,coalesce(workflow_deadline_at,created_at),id,domain_id,
+                watch_tower.followup_cancellation_pending(cancellation_requested_at,cancellation_acknowledged_at,cancellation_outcome),
+                dispatch_state='dispatched' AND workflow_finished_at IS NULL AND workflow_heartbeat_deadline_at<=now(),
+                dispatch_state='dispatched' AND workflow_finished_at IS NULL AND workflow_deadline_at<=now()
            FROM watch_tower.followup_request
           WHERE ((dispatch_state='pending' AND created_at < now()-interval '5 minutes')
              OR (dispatch_state='dispatched' AND workflow_finished_at IS NULL
@@ -626,7 +701,11 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
         "workflow_heartbeat_alerted_at":row.get::<_,Option<DateTime<Utc>>>(18),
         "rule_decision_id":row.get::<_,Option<String>>(19),
         "rule_id":row.get::<_,Option<String>>(20),
-        "rule_version":row.get::<_,Option<String>>(21)
+        "rule_version":row.get::<_,Option<String>>(21),
+        "domain_id":row.get::<_,String>(24),
+        "incident_cause":if row.get::<_,Option<bool>>(25)==Some(true) {"cancellation_pending"}
+            else if row.get::<_,Option<bool>>(26)==Some(true) {"heartbeat_overdue"}
+            else if row.get::<_,Option<bool>>(27)==Some(true) {"completion_overdue"} else {"dispatch_pending"}
     })).collect();
     let row = client.query_one(
         "WITH evaluation AS MATERIALIZED (
@@ -689,7 +768,7 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
                        ORDER BY alert_at,stage,work_key)
                  FROM (SELECT * FROM bounded_rules ORDER BY alert_at,stage,work_key LIMIT 200) work),'[]'),
                 (SELECT count(*)>200 FROM bounded_rules),
-                coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage)
+                coalesce((SELECT jsonb_agg(details||jsonb_build_object('stage',stage,'work_key',work_key)
                            ORDER BY alert_at,stage,work_key)
                  FROM (SELECT * FROM bounded ORDER BY alert_at,stage,work_key LIMIT 200) work),'[]'),
                 (SELECT count(*)>200 FROM bounded),
@@ -700,12 +779,15 @@ pub async fn list_followup_delivery_alerts(pool: &Pool, args: &Value) -> Result<
         &[&time,&stage,&key],
     ).await?;
     let processing_next_cursor = row.get::<_,Option<Value>>(6).as_ref().map(encode_alert_cursor);
+    let processing: Vec<Value> = serde_json::from_value(row.get(4))?;
+    let incident_groups = incident_groups(&alerts,&processing);
     Ok(serde_json::json!({
         "alerts":alerts,"truncated":workflow_next_cursor.is_some(),"workflow_next_cursor":workflow_next_cursor,
         "rule_evaluation_alerts":row.get::<_,Value>(0),"rule_evaluations_truncated":row.get::<_,bool>(1),
         "rule_processing_alerts":row.get::<_,Value>(2),"rule_processing_truncated":row.get::<_,bool>(3),
-        "processing_alerts":row.get::<_,Value>(4),"processing_truncated":row.get::<_,bool>(5),
-        "processing_next_cursor":processing_next_cursor
+        "processing_alerts":processing,"processing_truncated":row.get::<_,bool>(5),
+        "processing_next_cursor":processing_next_cursor,
+        "incident_groups":incident_groups,"incident_group_scope":"returned_pages"
     }))
 }
 

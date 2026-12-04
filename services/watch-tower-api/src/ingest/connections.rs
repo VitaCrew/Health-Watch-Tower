@@ -225,23 +225,31 @@ pub(super) async fn claim(
     Ok(([(CACHE_CONTROL, "no-store")], Json(registration)))
 }
 
+pub(crate) async fn managed_identity(
+    pool: &deadpool_postgres::Pool,
+    headers: &HeaderMap,
+) -> Result<(Vec<u8>, tokio_postgres::Row), HttpError> {
+    let hash = source_token_hash(headers)?;
+    let row = pool.get().await.map_err(internal)?.query_opt(
+        "SELECT s.subject_id,s.domain_id,s.source_id,
+                watch_tower.identity_account_bindings(s.subject_id,s.issuer,s.issuer_client_id,s.issuer_subject)
+         FROM watch_tower.ingest_source s JOIN watch_tower.data_connection c USING(subject_id,domain_id,source_id)
+         WHERE (s.token_hash=$1 OR s.next_token_hash=$1) AND watch_tower.source_token_matches(s,$1) AND c.mode='managed' AND c.claimed_at IS NOT NULL AND c.revoked_at IS NULL
+           AND (s.issuer,s.issuer_client_id,s.issuer_subject,s.write_grant_id)=
+               (c.issuer,c.issuer_client_id,c.issuer_subject,c.write_grant_id)
+           AND watch_tower.ingest_source_active(s)",
+        &[&hash],
+    ).await.map_err(internal)?.ok_or((StatusCode::UNAUTHORIZED,"invalid managed source token".into()))?;
+    Ok((hash, row))
+}
+
 pub(super) async fn records(
     State(state): State<StateData>,
     Path(operation): Path<String>,
     headers: HeaderMap,
     Json(args): Json<Value>,
 ) -> Result<Json<Value>, HttpError> {
-    let hash = source_token_hash(&headers)?;
-    let row = state.pool.get().await.map_err(internal)?.query_opt(
-        "SELECT s.subject_id,s.domain_id,s.source_id,
-                watch_tower.identity_account_bindings(s.subject_id,s.issuer,s.issuer_client_id,s.issuer_subject)
-         FROM watch_tower.ingest_source s JOIN watch_tower.data_connection c USING(subject_id,domain_id,source_id)
-         WHERE s.token_hash=$1 AND c.mode='managed' AND c.claimed_at IS NOT NULL AND c.revoked_at IS NULL
-           AND (s.issuer,s.issuer_client_id,s.issuer_subject,s.write_grant_id)=
-               (c.issuer,c.issuer_client_id,c.issuer_subject,c.write_grant_id)
-           AND watch_tower.ingest_source_active(s)",
-        &[&hash],
-    ).await.map_err(internal)?.ok_or((StatusCode::UNAUTHORIZED,"invalid managed source token".into()))?;
+    let (hash, row) = managed_identity(&state.pool, &headers).await?;
     let subject: String = row.get(0);
     if args.get("domain_id").and_then(Value::as_str) != Some(row.get(1)) {
         return Err((
@@ -319,7 +327,8 @@ pub(super) async fn records(
     });
     if operation == "write" {
         if let (Err((status, _)), Some(kind)) = (&response, args["record_type"].as_str()) {
-            super::source_failure::record(&state.pool, &hash, "record", &[kind], *status).await;
+            super::source_failure::record(&state.pool,&hash,"record",&[kind],*status,
+                "record_request_rejected",Some(kind)).await;
         }
     }
     response

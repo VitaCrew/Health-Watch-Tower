@@ -138,7 +138,7 @@ impl Authenticator {
                 api_url: fga_url.context("set OPENFGA_API_URL")?,
                 store_id: fga_store.context("set OPENFGA_STORE_ID")?,
                 model_id: fga_model.context("set OPENFGA_AUTHORIZATION_MODEL_ID")?,
-                token: optional_env("OPENFGA_API_TOKEN"),
+                token: crate::settings::optional_secret("OPENFGA_API_TOKEN")?,
             })
         } else {
             None
@@ -152,6 +152,16 @@ impl Authenticator {
             oidc.is_none() || openfga.is_some(),
             "configure OpenFGA whenever OIDC clients are enabled"
         );
+        let mut http = reqwest::Client::builder().timeout(Duration::from_secs(5));
+        if let Some(ca) = optional_env("WATCH_TOWER_OIDC_CA_FILE") {
+            let pem = std::fs::read(ca).context("reading WATCH_TOWER_OIDC_CA_FILE")?;
+            let roots = reqwest::Certificate::from_pem_bundle(&pem)
+                .context("parsing WATCH_TOWER_OIDC_CA_FILE")?;
+            ensure!(!roots.is_empty(), "the configured OIDC CA file is empty");
+            for root in roots {
+                http = http.add_root_certificate(root);
+            }
+        }
         Ok(Self {
             read_token,
             control_token,
@@ -159,11 +169,15 @@ impl Authenticator {
             allow_private_service_bearers,
             oidc,
             openfga,
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .build()?,
+            http: http.build()?,
             jwks: Arc::new(RwLock::new(None)),
         })
+    }
+
+    pub(crate) fn is_service_bearer(&self, bearer: &str) -> bool {
+        let bearer = bearer.as_bytes();
+        bool::from(self.read_token.as_bytes().ct_eq(bearer)
+            | self.control_token.as_bytes().ct_eq(bearer))
     }
 
     pub fn protected_resource_metadata(&self) -> Option<Value> {
@@ -191,11 +205,28 @@ impl Authenticator {
         domain: &str,
         action: &str,
     ) -> Result<bool> {
-        self.check_resource(principal, &domain_resource_object(domain, subject_id), action)
+        self.check_resource(principal, &domain_resource_object(domain, subject_id), action, false)
             .await
     }
 
-    async fn check_resource(&self, principal: &Principal, object: &str, action: &str) -> Result<bool> {
+    pub async fn has_current_write_relationship(
+        &self, principal: &Principal, subject_id: &str, domain: &str,
+    ) -> Result<bool> {
+        self.check_resource(principal,&domain_resource_object(domain,subject_id),"write",true).await
+    }
+
+    pub(crate) async fn read_authorization_ready(&self) -> Option<bool> {
+        let config = self.openfga.as_ref()?;
+        let url = format!("{}/stores/{}/authorization-models/{}",
+            config.api_url.trim_end_matches('/'), config.store_id, config.model_id);
+        let mut request = self.http.get(url).timeout(std::time::Duration::from_millis(900));
+        if let Some(token) = &config.token {
+            request = request.bearer_auth(token);
+        }
+        Some(request.send().await.is_ok_and(|response| response.status().is_success()))
+    }
+
+    async fn check_resource(&self, principal: &Principal, object: &str, action: &str, fresh: bool) -> Result<bool> {
         let Some(identity) = &principal.identity else {
             return Ok(false);
         };
@@ -212,10 +243,14 @@ impl Authenticator {
             config.api_url.trim_end_matches('/'),
             config.store_id
         );
-        let mut request = self.http.post(url).json(&serde_json::json!({
+        let mut check = serde_json::json!({
             "authorization_model_id": config.model_id,
             "tuple_key": { "user": user, "relation": if action == "read" { "can_read" } else { "can_write" }, "object": object }
-        }));
+        });
+        if fresh {
+            check["consistency"] = serde_json::json!("HIGHER_CONSISTENCY");
+        }
+        let mut request = self.http.post(url).json(&check);
         if let Some(token) = &config.token {
             request = request.bearer_auth(token);
         }

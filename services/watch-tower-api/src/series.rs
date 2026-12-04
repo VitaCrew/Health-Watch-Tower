@@ -17,6 +17,17 @@ struct Sample {
     value: Value,
 }
 
+#[derive(Debug)]
+pub(crate) struct InvalidSampleValue(String);
+
+impl std::fmt::Display for InvalidSampleValue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidSampleValue {}
+
 pub async fn register(pool: &Pool, args: &Value) -> Result<Value> {
     let domain = identifier(args, "domain_id")?;
     let kind = identifier(args, "kind")?;
@@ -34,19 +45,18 @@ pub async fn register(pool: &Pool, args: &Value) -> Result<Value> {
     let requires_record = args.get("requires_record").map(|value| {
         value.as_bool().context("requires_record must be a boolean")
     }).transpose()?.unwrap_or(false);
-    let changed = pool.get().await?.execute(
+    let saved = pool.get().await?.query_opt(
         "INSERT INTO watch_tower.series_profile AS existing (domain_id,kind,unit,retention,sample_schema,requires_record)
          VALUES ($1,$2,$3,$4::bigint*interval '1 second',$5,$6)
          ON CONFLICT (domain_id,kind) DO UPDATE SET kind=excluded.kind
          WHERE (existing.unit,existing.retention,existing.sample_schema,existing.requires_record)
-            = (excluded.unit,excluded.retention,excluded.sample_schema,excluded.requires_record)",
+            = (excluded.unit,excluded.retention,excluded.sample_schema,excluded.requires_record)
+         RETURNING contract_version",
         &[&domain,&kind,&unit,&retention,schema,&requires_record],
     ).await?;
-    ensure!(
-        changed == 1,
-        "register a new kind to change an existing series profile"
-    );
-    Ok(json!({"domain_id":domain,"kind":kind,"unit":unit,"retention_seconds":retention,"requires_record":requires_record}))
+    let version: i64 = saved.context("use checked activation or register a new kind to change a series profile")?.get(0);
+    Ok(json!({"domain_id":domain,"kind":kind,"unit":unit,"retention_seconds":retention,
+        "requires_record":requires_record,"contract_version":version}))
 }
 
 pub enum WriteOrigin {
@@ -66,7 +76,7 @@ async fn parent_record(
     ensure!(id.is_none() || lineage.is_none(), "supply one parent record reference");
     let row = tx.query_opt(
         "SELECT p.id,p.revision FROM watch_tower.lock_retained_series_parent(
-            $1,$2,coalesce($3::text,(SELECT i.record_id FROM watch_tower.record_source_erasure_identity i
+            $1,$2,coalesce($3::text,(SELECT i.record_id FROM watch_tower.record_source_bindings i
                 WHERE (i.subject_id,i.domain_id)=($1,$2) AND i.client_submitted
                   AND i.identity_hash=watch_tower.record_source_scope_hash($1,$2,$4)))) p",
         &[&subject,&domain,&id,&lineage],
@@ -183,7 +193,7 @@ pub async fn ingest(
     ensure!(!profile.get::<_,bool>(3) || parent.is_some(),"series requires a parent record");
     let schema: Value = profile.get(1);
     watch_tower_core::series::validate_values(&schema, samples.iter().map(|sample| &sample.value))
-        .map_err(anyhow::Error::msg)?;
+        .map_err(InvalidSampleValue)?;
     if parent.is_some() {
         prepare_snapshot(tx, subject, domain, kind, source, parent, &provenance, snapshot_revision).await?;
     }

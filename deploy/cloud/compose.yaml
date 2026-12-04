@@ -1,0 +1,193 @@
+services:
+  watch-tower-postgres:
+    image: timescale/timescaledb:2.31.2-pg17-oss
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/cloud/start-postgres.sh"]
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/run/watch-tower-db/server.crt", "-c", "ssl_key_file=/run/watch-tower-db/server.key", "-c", "hba_file=/cloud/pg_hba.conf"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-admin
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./start-postgres.sh:/cloud/start-postgres.sh:ro
+      - ./pg_hba.conf:/cloud/pg_hba.conf:ro
+      - ./init-databases.sh:/docker-entrypoint-initdb.d/01-watch-tower.sh:ro
+    secrets: [postgres-admin, watchtower-migrator, watchtower-runtime, openfga-db, db-server-cert, db-server-key]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  watch-tower-nats:
+    image: nats:2.12.15-alpine
+    restart: unless-stopped
+    command: ["-c", "/run/secrets/nats-config"]
+    volumes: [jetstream:/data]
+    secrets: [nats-config]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+
+  openfga-migrate:
+    image: openfga/openfga:v1.20.0
+    command: ["migrate"]
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://openfga@watch-tower-postgres:5432/openfga?sslmode=verify-full&sslrootcert=/run/secrets/db-ca&passfile=/run/secrets/openfga-pgpass
+    depends_on:
+      watch-tower-postgres:
+        condition: service_healthy
+    secrets: [openfga-pgpass, db-ca]
+
+  openfga:
+    image: openfga/openfga:v1.20.0
+    restart: unless-stopped
+    command: ["run"]
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+    secrets:
+      - source: openfga-config
+        target: /etc/openfga/config.yaml
+      - db-ca
+
+  openfga-operator:
+    image: openfga/cli:v0.7.17
+    profiles: [ops]
+    entrypoint: ["/fga", "--config", "/run/secrets/openfga-cli.yaml"]
+    secrets:
+      - source: openfga-cli-config
+        target: openfga-cli.yaml
+    volumes:
+      - ../../services/watch-tower-api/openfga/model.fga:/cloud/model.fga:ro
+
+  watch-tower-migrate:
+    image: ${WT_CLOUD_IMAGE:?Set a Watch Tower image}
+    command: ["migrate-database"]
+    environment:
+      WATCH_TOWER_DATABASE_URL_FILE: /run/secrets/migrator-url
+      WATCH_TOWER_DATABASE_CA_FILE: /run/secrets/db-ca
+    secrets: [migrator-url, db-ca]
+    depends_on:
+      watch-tower-postgres:
+        condition: service_healthy
+
+  watch-tower-api:
+    image: ${WT_CLOUD_IMAGE:?Set a Watch Tower image}
+    restart: unless-stopped
+    stop_grace_period: 45s
+    depends_on:
+      watch-tower-migrate:
+        condition: service_completed_successfully
+      watch-tower-nats:
+        condition: service_healthy
+      openfga:
+        condition: service_started
+    environment:
+      WATCH_TOWER_DATABASE_URL_FILE: /run/secrets/runtime-url
+      WATCH_TOWER_DATABASE_CA_FILE: /run/secrets/db-ca
+      WATCH_TOWER_DATABASE_MIGRATIONS: external
+      WATCH_TOWER_TIMESCALE_REQUIRED: "1"
+      WATCH_TOWER_NATS_URL_FILE: /run/secrets/nats-url
+      WATCH_TOWER_NATS_USERNAME: watchtower
+      WATCH_TOWER_NATS_PASSWORD_FILE: /run/secrets/nats-password
+      WATCH_TOWER_SERVICE_READ_TOKEN_FILE: /run/secrets/service-read
+      WATCH_TOWER_SERVICE_CONTROL_TOKEN_FILE: /run/secrets/service-control
+      WATCH_TOWER_BIND_ADDRESS: "0.0.0.0:17842"
+      WATCH_TOWER_PUBLIC_BIND_ADDRESS: "0.0.0.0:17843"
+      WATCH_TOWER_ALLOW_DEV_BEARERS: "0"
+      WATCH_TOWER_ALLOW_PRIVATE_SERVICE_BEARERS: "1"
+      WATCH_TOWER_FILES_DIR: ${WT_CLOUD_FILES_DIR:-}
+      WATCH_TOWER_OIDC_ISSUER: ${WT_CLOUD_OIDC_ISSUER:?Set the customer OIDC issuer}
+      WATCH_TOWER_OIDC_AUDIENCE: ${WT_CLOUD_OIDC_AUDIENCE:?Set the customer OIDC audience}
+      WATCH_TOWER_OIDC_JWKS_URL: ${WT_CLOUD_OIDC_JWKS_URL:?Set the customer OIDC JWKS URL}
+      WATCH_TOWER_OIDC_CLIENT_IDS: ${WT_CLOUD_OIDC_CLIENT_IDS:?Set the allowed customer OIDC clients}
+      WATCH_TOWER_OIDC_CA_FILE: ${WT_CLOUD_OIDC_CA_FILE:-}
+      WATCH_TOWER_PUBLIC_URL: ${WT_CLOUD_PUBLIC_URL:?Set the customer HTTPS URL}
+      OPENFGA_API_URL: http://openfga:8080
+      OPENFGA_STORE_ID: ${WT_CLOUD_FGA_STORE_ID:-}
+      OPENFGA_AUTHORIZATION_MODEL_ID: ${WT_CLOUD_FGA_MODEL_ID:-}
+      OPENFGA_API_TOKEN_FILE: /run/secrets/openfga-token
+    secrets: [runtime-url, db-ca, nats-url, nats-password, service-read, service-control, openfga-token, oidc-ca]
+    volumes:
+      - files:/var/lib/watch-tower/files
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:17842/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 25
+
+  watch-tower-gateway:
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    restart: unless-stopped
+    depends_on:
+      watch-tower-api:
+        condition: service_healthy
+    environment:
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+      WATCH_TOWER_GATEWAY_API: watch-tower-api:17843
+    secrets: [gateway-tls-cert, gateway-tls-key]
+    volumes:
+      - ./gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "${WT_CLOUD_BIND_HOST:-0.0.0.0}:${WT_CLOUD_HTTPS_PORT:-443}:8443"
+
+  backup-operator:
+    image: timescale/timescaledb:2.31.2-pg17-oss
+    profiles: [ops]
+    entrypoint: ["/bin/sh"]
+    volumes:
+      - jetstream:/snapshot/jetstream
+      - files:/snapshot/files
+
+volumes:
+  database:
+  jetstream:
+  files:
+
+secrets:
+  postgres-admin:
+    file: "${WT_CLOUD_STATE_DIR:?Set the customer state directory}/secrets/postgres-admin"
+  watchtower-migrator:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/watchtower-migrator"
+  watchtower-runtime:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/watchtower-runtime"
+  openfga-db:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/openfga-db"
+  db-ca:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/db-ca.crt"
+  db-server-cert:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/db-server.crt"
+  db-server-key:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/db-server.key"
+  runtime-url:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/runtime-url"
+  migrator-url:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/migrator-url"
+  nats-url:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/nats-url"
+  nats-password:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/nats-password"
+  nats-config:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/nats.conf"
+  service-read:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/service-read"
+  service-control:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/service-control"
+  openfga-token:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/openfga-token"
+  openfga-config:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/openfga.yaml"
+  openfga-pgpass:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/openfga-pgpass"
+  openfga-cli-config:
+    file: "${WT_CLOUD_STATE_DIR}/secrets/openfga-cli.yaml"
+  oidc-ca:
+    file: "${WT_CLOUD_OIDC_CA:-${WT_CLOUD_STATE_DIR}/secrets/db-ca.crt}"
+  gateway-tls-cert:
+    file: "${WT_CLOUD_TLS_CERT:?Set the public gateway certificate chain}"
+  gateway-tls-key:
+    file: "${WT_CLOUD_TLS_KEY:?Set the public gateway certificate private key}"

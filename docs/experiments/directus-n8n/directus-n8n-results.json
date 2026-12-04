@@ -1,0 +1,78 @@
+{
+  "versions": {
+    "directus_image": "directus/directus@sha256:f197911d949a37d882f781b0381955b851c86625435014cd67bdaf3eabcff2a7",
+    "n8n": "3.4.2",
+    "directus": "12.7.0"
+  },
+  "recurrence": [
+    4,
+    0
+  ],
+  "intake": {
+    "no_header_status": 403,
+    "initial_status": 201,
+    "replay_status": 200,
+    "changed_retry_status": 409,
+    "invalid_type_status": 403,
+    "outside_window_status": 422,
+    "work_status": 201,
+    "visible_record_count": 2
+  },
+  "followup": [
+    "queued",
+    "running",
+    "cancel_requested",
+    "canceled"
+  ],
+  "correction": {
+    "before": {
+      "study-week": [
+        20,
+        false
+      ],
+      "work-week": [
+        1,
+        true
+      ]
+    },
+    "after": {
+      "study-week": [
+        45,
+        true
+      ],
+      "work-week": [
+        1,
+        true
+      ]
+    },
+    "record_revisions": [
+      20,
+      45
+    ],
+    "stale_status": 409
+  },
+  "core_permission_probe": {
+    "http": 403,
+    "extension": {
+      "category": "custom_permission_rules_enabled",
+      "code": "RESOURCE_RESTRICTED"
+    }
+  },
+  "permissions": {
+    "transport": "native Directus MCP with separate static service-user tokens",
+    "tool": "items",
+    "initial_study": "study only",
+    "initial_work": "work only",
+    "scope": "Core collection-level read grants using two synchronized projections",
+    "cross_collection_denied": true,
+    "revoked_study_rest_status": 403,
+    "revoked_mcp_explicit_error": true,
+    "work_preserved": true
+  },
+  "native_admin_patch": {
+    "record_amount": 50,
+    "unchanged_revision": 2,
+    "unchanged_goal_actual": 45
+  },
+  "workflow_count": 2
+}

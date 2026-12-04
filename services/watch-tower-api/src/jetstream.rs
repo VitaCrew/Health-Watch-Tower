@@ -1,4 +1,4 @@
-use std::{env, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_nats::jetstream::{
@@ -38,13 +38,38 @@ pub struct Event {
 }
 
 fn endpoint() -> Result<String> {
-    env::var("WATCH_TOWER_NATS_URL").context("set WATCH_TOWER_NATS_URL")
+    crate::settings::secret("WATCH_TOWER_NATS_URL")
+}
+
+pub(crate) fn replica_count() -> Result<usize> {
+    let replicas = match std::env::var("WATCH_TOWER_NATS_REPLICAS") {
+        Ok(value) => value.parse().context("invalid WATCH_TOWER_NATS_REPLICAS")?,
+        Err(std::env::VarError::NotPresent) => 1,
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(matches!(replicas, 1 | 3 | 5), "JetStream requires 1, 3 or 5 replicas");
+    Ok(replicas)
 }
 
 async fn client() -> Result<async_nats::Client> {
     Ok(NATS
         .get_or_try_init(|| async {
-            async_nats::connect(endpoint()?)
+            let uri = endpoint()?;
+            let endpoints: Vec<_> = uri.split(',').map(str::trim).collect();
+            let mut options = async_nats::ConnectOptions::new();
+            let user = crate::settings::optional_secret("WATCH_TOWER_NATS_USERNAME")?;
+            let password = crate::settings::optional_secret("WATCH_TOWER_NATS_PASSWORD")?;
+            match (user, password) {
+                (Some(user), Some(password)) => {
+                    options = options.user_and_password(user, password);
+                }
+                (None, None) => {}
+                _ => anyhow::bail!("configure both NATS username and password"),
+            }
+            if let Some(ca) = std::env::var_os("WATCH_TOWER_NATS_CA_FILE") {
+                options = options.require_tls(true).add_root_certificates(ca.into());
+            }
+            options.connect(endpoints)
                 .await
                 .map_err(anyhow::Error::from)
         })
@@ -54,17 +79,20 @@ async fn client() -> Result<async_nats::Client> {
 
 async fn consumer(max_deliver: i64) -> Result<(jetstream::stream::Stream, PullConsumer)> {
     let jetstream = jetstream::new(client().await?);
+    let replicas = replica_count()?;
     let stream = jetstream
         .get_or_create_stream(jetstream::stream::Config {
             name: STREAM.to_owned(),
             subjects: vec!["watch_tower.ingest.>".into()],
             storage: StorageType::File,
+            num_replicas: replicas,
             max_age: Duration::from_secs(7 * 24 * 60 * 60),
             max_bytes: 10 * 1024 * 1024 * 1024,
             discard: DiscardPolicy::New,
             ..Default::default()
         })
         .await?;
+    verify_replicas(&stream, replicas)?;
     let consumer = stream
         .get_or_create_consumer::<jetstream::consumer::pull::Config>(
             DURABLE,
@@ -86,7 +114,7 @@ pub async fn enqueue(pool: &Pool, event: &Event) -> Result<String> {
 }
 
 pub async fn enqueue_many(pool: &Pool, events: &[Event]) -> Result<()> {
-    let js = jetstream::new(client().await?);
+    let js = jetstream::new(client().await.map_err(|_| BrokerUnavailable)?);
     let payloads = events
         .iter()
         .map(serde_json::to_vec)
@@ -95,9 +123,8 @@ pub async fn enqueue_many(pool: &Pool, events: &[Event]) -> Result<()> {
         let js = js.clone();
         async move {
             js.publish("watch_tower.ingest.event", payload.into())
-                .await?
-                .await
-                .context("JetStream did not confirm durable event admission")?;
+                .await.map_err(|_| BrokerUnavailable)?
+                .await.map_err(|_| BrokerUnavailable)?;
             Ok::<usize, anyhow::Error>(index)
         }
     }))
@@ -108,6 +135,13 @@ pub async fn enqueue_many(pool: &Pool, events: &[Event]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) async fn trace_id(pool:&Pool,event:&Event)->Result<Option<String>> {
+    Ok(pool.get().await?.query_opt("SELECT trace_id::text FROM watch_tower.ingest_event_key
+        WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
+        &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key])
+        .await?.and_then(|row|row.get(0)))
 }
 
 async fn mark_queued(pool: &Pool, event: &Event) -> Result<()> {
@@ -123,22 +157,66 @@ async fn mark_queued(pool: &Pool, event: &Event) -> Result<()> {
     Ok(())
 }
 
-pub async fn start_writer(pool: Pool) -> Result<()> {
-    start_writer_with_limits(pool, 20, RETRY_DELAY).await
+#[derive(Debug)]
+pub(crate) struct BrokerUnavailable;
+
+impl std::fmt::Display for BrokerUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Event broker could not confirm admission; retry with the same event key")
+    }
+}
+
+impl std::error::Error for BrokerUnavailable {}
+
+static WRITER_AVAILABLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn supervise_writer(pool: Pool) {
+    tokio::spawn(async move {
+        loop {
+            match start_writer_with_limits(pool.clone(), 20, RETRY_DELAY).await {
+                Ok(()) => break,
+                Err(error) => eprintln!("JetStream writer initialization will retry: {error:#}"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+pub(crate) async fn readiness(enabled: bool) -> (bool, bool) {
+    if !enabled {
+        return (false, false);
+    }
+    let broker = if let Some(client) = NATS.get() {
+        tokio::time::timeout(Duration::from_millis(750), async {
+            let stream = jetstream::new(client.clone()).get_stream(STREAM).await.ok()?;
+            stream.get_consumer::<jetstream::consumer::pull::Config>(DURABLE).await.ok()
+        }).await.is_ok_and(|result| result.is_some())
+    } else {
+        false
+    };
+    (broker, broker && WRITER_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 pub(crate) async fn start_writer_with_limits(pool: Pool, max_deliver: i64, retry_delay: Duration) -> Result<()> {
     let advisory = advisory_consumer().await.context("initializing JetStream delivery advisories")?;
-    let (stream, consumer) = consumer(max_deliver)
+    let (stream, mut active_consumer) = consumer(max_deliver)
         .await
         .context("initializing Watch Tower JetStream stream")?;
     tokio::spawn(process_advisories(pool.clone(), stream, advisory));
     tokio::spawn(async move {
         loop {
-            let mut messages = match consumer.messages().await {
-                Ok(messages) => messages,
+            let mut messages = match active_consumer.messages().await {
+                Ok(messages) => {
+                    WRITER_AVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    messages
+                },
                 Err(error) => {
                     eprintln!("JetStream consumer reconnecting: {error}");
+                    WRITER_AVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
+                    if let Ok((_, refreshed)) = consumer(max_deliver).await {
+                        active_consumer = refreshed;
+                    }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 }
@@ -167,9 +245,11 @@ pub(crate) async fn start_writer_with_limits(pool: Pool, max_deliver: i64, retry
                         continue;
                     }
                 }
+                let backlog=message.info().is_ok_and(|info|
+                    chrono::Utc::now().timestamp().saturating_sub(info.published.unix_timestamp())>=5);
                 let event = serde_json::from_slice::<Event>(&message.payload);
                 let acknowledgement = match &event {
-                    Ok(event) => match persist(&pool, event).await {
+                    Ok(event) => match monitored_persist(&pool,event,backlog).await {
                         Ok(()) => AckKind::Ack,
                         Err(error) if retryable(&error) => {
                             let sequence = message.info().ok().map(|info| info.stream_sequence);
@@ -190,6 +270,11 @@ pub(crate) async fn start_writer_with_limits(pool: Pool, max_deliver: i64, retry
                     eprintln!("JetStream acknowledgement failed: {error}");
                 }
             }
+            WRITER_AVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
+            if let Ok((_, refreshed)) = consumer(max_deliver).await {
+                active_consumer = refreshed;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
     Ok(())
@@ -243,13 +328,16 @@ struct DeliveryExhausted {
 }
 
 async fn advisory_consumer() -> Result<PullConsumer> {
+    let replicas = replica_count()?;
     let stream = jetstream::new(client().await?).get_or_create_stream(jetstream::stream::Config {
         name: ADVISORY_STREAM.to_owned(),
         subjects: vec![MAX_DELIVERIES_SUBJECT.to_owned()],
         storage: StorageType::File,
+        num_replicas: replicas,
         max_age: Duration::from_secs(7 * 24 * 60 * 60),
         ..Default::default()
     }).await?;
+    verify_replicas(&stream, replicas)?;
     Ok(stream.get_or_create_consumer(
         DURABLE, jetstream::consumer::pull::Config {
             durable_name: Some(DURABLE.to_owned()),
@@ -259,7 +347,18 @@ async fn advisory_consumer() -> Result<PullConsumer> {
     ).await?)
 }
 
-async fn process_advisories(pool: Pool, stream: jetstream::stream::Stream, consumer: PullConsumer) {
+fn verify_replicas(stream: &jetstream::stream::Stream, replicas: usize) -> Result<()> {
+    let config = &stream.cached_info().config;
+    anyhow::ensure!(
+        config.num_replicas == replicas,
+        "JetStream stream {} has {} replicas; deployment requires {replicas}",
+        config.name,
+        config.num_replicas
+    );
+    Ok(())
+}
+
+async fn process_advisories(pool: Pool, stream: jetstream::stream::Stream, mut consumer: PullConsumer) {
     loop {
         match consumer.messages().await {
             Ok(mut messages) => while let Some(delivery) = messages.next().await {
@@ -288,6 +387,9 @@ async fn process_advisories(pool: Pool, stream: jetstream::stream::Stream, consu
                 }
             },
             Err(error) => eprintln!("JetStream advisory consumer reconnecting: {error}"),
+        }
+        if let Ok(refreshed) = advisory_consumer().await {
+            consumer = refreshed;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -344,6 +446,13 @@ async fn record_event_failure(
     Ok(())
 }
 
+async fn monitored_persist(pool:&Pool,event:&Event,backlog:bool)->Result<()> {
+    let started=std::time::Instant::now();
+    let result=persist(pool,event).await;
+    crate::workload::observe_commit(started.elapsed(),backlog || result.as_ref().err().is_some_and(retryable));
+    result
+}
+
 pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
@@ -363,6 +472,11 @@ pub(crate) async fn persist(pool: &Pool, event: &Event) -> Result<()> {
             return Ok(());
         }
         _ => {}
+    }
+    if crate::data_quality::defer(&tx,event).await? {
+        admission::reserve_receipt(&*tx,event,hash.as_ref()).await.map_err(rejection)?;
+        tx.commit().await?;
+        return Ok(());
     }
     let linked_record_type = admission::validate_plan(&*tx, event).await.map_err(rejection)?;
     admission::reserve_receipt(&*tx,event,hash.as_ref()).await.map_err(rejection)?;
@@ -441,6 +555,19 @@ pub async fn purge_expired(pool: &Pool) -> Result<()> {
     let tx = client.transaction().await?;
     tx.query_one("SELECT watch_tower.discard_state_inputs(NULL,NULL,NULL)", &[]).await?;
     admission::purge_expired_events(&tx).await?;
+    tx.execute("DELETE FROM watch_tower.event_quality_decision WHERE ctid IN
+      (SELECT ctid FROM watch_tower.event_quality_decision WHERE expires_at<=now() LIMIT 250 FOR UPDATE SKIP LOCKED)",&[]).await?;
+    tx.execute("DELETE FROM watch_tower.followup_execution_grant WHERE ctid IN
+      (SELECT ctid FROM watch_tower.followup_execution_grant WHERE expires_at<=now()-interval '30 days' LIMIT 250 FOR UPDATE SKIP LOCKED)",&[]).await?;
+    tx.execute("WITH expired AS (SELECT subject_id,comparison_scope,day_utc
+        FROM watch_tower.rule_comparison_partition WHERE expires_at<=now() ORDER BY expires_at
+        LIMIT 250 FOR UPDATE SKIP LOCKED)
+        DELETE FROM watch_tower.rule_comparison_partition snapshot USING expired e
+        WHERE (snapshot.subject_id,snapshot.comparison_scope,snapshot.day_utc)=(e.subject_id,e.comparison_scope,e.day_utc)",&[]).await?;
+    tx.execute("WITH expired AS (SELECT subject_id,domain_id,source_id,run_id FROM watch_tower.source_sync_run
+        WHERE expires_at<=now() ORDER BY expires_at LIMIT 250 FOR UPDATE SKIP LOCKED)
+        DELETE FROM watch_tower.source_sync_run run USING expired e
+        WHERE (run.subject_id,run.domain_id,run.source_id,run.run_id)=(e.subject_id,e.domain_id,e.source_id,e.run_id)",&[]).await?;
     tx.commit().await?;
     Ok(())
 }

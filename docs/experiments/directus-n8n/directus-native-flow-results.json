@@ -1,0 +1,16 @@
+{
+  "directus_image": "directus/directus@sha256:f197911d949a37d882f781b0381955b851c86625435014cd67bdaf3eabcff2a7",
+  "configuration": "Directus Core, one nonblocking items.update Flow, native aggregate read and item update operations",
+  "admin_rest_edit": {
+    "record_amount": 45,
+    "second_record_amount": 5,
+    "total_before": 25,
+    "total_after": 50,
+    "directus_revision_count": 1
+  },
+  "direct_sql_edit": {
+    "record_amount": 60,
+    "stored_total": 50,
+    "directus_revision_count": 1
+  }
+}

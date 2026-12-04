@@ -29,17 +29,34 @@ impl std::fmt::Display for RejectedEvent {
 impl std::error::Error for RejectedEvent {}
 
 impl Rejection {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownType => "event_type_unavailable",
+            Self::Timestamp => "event_timestamp_outside_window",
+            Self::Payload => "event_payload_invalid",
+            Self::Replay => "event_replay_conflict",
+            Self::Plan(_) => "event_plan_rejected",
+            Self::Internal(_) => "event_admission_unavailable",
+        }
+    }
+
     pub(crate) fn into_error(self, payload_message: &str) -> anyhow::Error {
-        let (code, message) = match self {
-            Self::UnknownType => ("event_type_unavailable", "unknown or disabled event type version"),
-            Self::Timestamp => ("event_timestamp_outside_window", "event timestamp is outside the registered window"),
-            Self::Payload => ("event_payload_invalid", payload_message),
-            Self::Replay => ("event_replay_conflict", "event key was replayed with different timestamp, schema, payload, or plan"),
-            Self::Plan(message) => return RejectedEvent { code: "event_plan_rejected", message }.into(),
+        let code = self.code();
+        let message = match self {
+            Self::UnknownType => "unknown or disabled event type version",
+            Self::Timestamp => "event timestamp is outside the registered window",
+            Self::Payload => payload_message,
+            Self::Replay => "event key was replayed with different timestamp, schema, payload, or plan",
+            Self::Plan(message) => return RejectedEvent { code, message }.into(),
             Self::Internal(error) => return error,
         };
         RejectedEvent { code, message: message.to_owned() }.into()
     }
+}
+
+pub(crate) struct AdmissionFailure<'a> {
+    pub(crate) kind: &'a str,
+    pub(crate) rejection: Rejection,
 }
 
 pub(crate) fn payload_hash(event: &Event) -> Result<digest::Digest, serde_json::Error> {
@@ -51,17 +68,24 @@ pub(crate) async fn reserve_receipt(
     event: &Event,
     hash: &[u8],
 ) -> Result<(), Rejection> {
+    reserve_with_token(client,event,hash,None).await
+}
+
+async fn reserve_with_token(
+    client: &impl tokio_postgres::GenericClient, event: &Event, hash: &[u8],
+    rotation_hash: Option<&[u8]>,
+) -> Result<(), Rejection> {
     let reserved = client.execute(
         "INSERT INTO watch_tower.ingest_event_key AS k(subject_id,domain_id,kind,source_id,event_key,
-             schema_version,occurred_at,payload_hash,requested_plan_id,persisted)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false)
+             schema_version,occurred_at,payload_hash,requested_plan_id,persisted,rotation_token_hash)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,$10)
          ON CONFLICT (subject_id,domain_id,kind,source_id,event_key) DO UPDATE
             SET payload_hash=k.payload_hash
          WHERE (k.schema_version,k.occurred_at,k.payload_hash)=
                (excluded.schema_version,excluded.occurred_at,excluded.payload_hash)
            AND k.requested_plan_id IS NOT DISTINCT FROM excluded.requested_plan_id",
         &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,
-          &event.schema_version,&event.occurred_at,&hash,&event.plan_id],
+          &event.schema_version,&event.occurred_at,&hash,&event.plan_id,&rotation_hash],
     ).await.map_err(|error| Rejection::Internal(error.into()))?;
     if reserved==0 {
         return Err(Rejection::Replay);
@@ -126,6 +150,17 @@ pub(crate) async fn purge_expired_events(
          ) DELETE FROM watch_tower.ingest_event_key k USING expired e WHERE k.ctid=e.ctid",
         &[],
     ).await?;
+    tx.execute(
+        "WITH expired AS (
+            SELECT w.ctid FROM watch_tower.source_sync_window w
+            WHERE w.window_end < coalesce((
+                SELECT min(watch_tower.retention_cutoff(t.retention))
+                FROM watch_tower.ingest_type t WHERE (t.domain_id,t.kind)=(w.domain_id,w.kind)
+            ),now())
+            ORDER BY w.window_end LIMIT 5000 FOR UPDATE OF w SKIP LOCKED
+        ) DELETE FROM watch_tower.source_sync_window w USING expired e WHERE w.ctid=e.ctid",
+        &[],
+    ).await?;
     Ok(())
 }
 
@@ -144,34 +179,41 @@ pub(crate) async fn receipt_state(
     ).await?.map(|row| (row.get(0),row.get(1))))
 }
 
-pub(crate) async fn admit(
+pub(crate) async fn admit<'a>(
     tx: &tokio_postgres::Transaction<'_>,
-    events: &[Event],
-) -> Result<(), Rejection> {
+    events: &'a [Event],
+) -> Result<(), AdmissionFailure<'a>> {
+    admit_with_token(tx,events,None).await
+}
+
+pub(crate) async fn admit_with_token<'a>(
+    tx: &tokio_postgres::Transaction<'_>, events: &'a [Event], rotation_hash: Option<&[u8]>,
+) -> Result<(), AdmissionFailure<'a>> {
     let mut seen = BTreeMap::<_, (&Event, digest::Digest)>::new();
     let mut new_plans = BTreeMap::new();
     for event in events {
         let key = (&event.subject_id, &event.domain_id, &event.kind, &event.source_id, &event.event_key);
-        let hash = payload_hash(event).map_err(|error| Rejection::Internal(error.into()))?;
+        let failure = |rejection| AdmissionFailure { kind: &event.kind, rejection };
+        let hash = payload_hash(event).map_err(|error| failure(Rejection::Internal(error.into())))?;
         if let Some((first, first_hash)) = seen.get(&key) {
             if (first.schema_version, first.occurred_at, &first.plan_id, first_hash.as_ref())
                 != (event.schema_version, event.occurred_at, &event.plan_id, hash.as_ref())
             {
-                return Err(Rejection::Replay);
+                return Err(failure(Rejection::Replay));
             }
             continue;
         }
 
-        validate_contract(tx, event).await?;
+        validate_contract(tx, event).await.map_err(failure)?;
         match receipt_state(tx, event, hash.as_ref()).await
-            .map_err(|error| Rejection::Internal(error.into()))?
+            .map_err(|error| failure(Rejection::Internal(error.into())))?
         {
-            Some((false, _)) => return Err(Rejection::Replay),
+            Some((false, _)) => return Err(failure(Rejection::Replay)),
             Some((true, _)) => {}
             None => {
                 if let Some(plan) = &event.plan_id {
                     if new_plans.insert((&event.subject_id, &event.domain_id, plan), event).is_some() {
-                        return Err(Rejection::Plan("multiple events in the batch target the same plan".into()));
+                        return Err(failure(Rejection::Plan("multiple events in the batch target the same plan".into())));
                     }
                 }
             }
@@ -181,11 +223,11 @@ pub(crate) async fn admit(
 
     // Plan checks lock rows. Take those locks in a stable order across batches.
     for event in new_plans.into_values() {
-        validate_plan(tx, event).await?;
+        validate_plan(tx,event).await.map_err(|rejection| AdmissionFailure { kind:&event.kind,rejection })?;
     }
     // Reserve distinct keys in a stable order after taking the plan locks.
     for (event, hash) in seen.into_values() {
-        reserve_receipt(tx, event, hash.as_ref()).await?;
+        reserve_with_token(tx,event,hash.as_ref(),rotation_hash).await.map_err(|rejection| AdmissionFailure { kind:&event.kind,rejection })?;
     }
     Ok(())
 }
