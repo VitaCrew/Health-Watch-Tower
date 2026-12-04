@@ -186,6 +186,7 @@ pub async fn timeline(
                          'required_count',completion.required_count,'completed_count',completion.completed_count)
                     ELSE '{}'::jsonb END
          FROM watch_tower.timetable_plan p
+         JOIN watch_tower.active_data_subject u ON u.id=p.subject_id
          JOIN watch_tower.timetable_plan_completion completion
            ON (completion.subject_id,completion.domain_id,completion.plan_id)=(p.subject_id,p.domain_id,p.id)
          LEFT JOIN watch_tower.plan_source_adapter source ON source.id=p.source_adapter

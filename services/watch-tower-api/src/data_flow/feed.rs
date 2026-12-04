@@ -79,7 +79,7 @@ pub(super) async fn read(
         LEFT JOIN LATERAL (
           SELECT r.id,r.revision,r.deleted_at IS NOT NULL AS removed
           FROM watch_tower.record r
-          JOIN watch_tower.subject s ON s.id=r.subject_id AND s.lifecycle_state='active'
+          JOIN watch_tower.active_data_subject s ON s.id=r.subject_id
           LEFT JOIN watch_tower.record_revision h ON r.deleted_at IS NOT NULL AND
             (h.subject_id,h.domain_id,h.record_id,h.revision)=(r.subject_id,r.domain_id,r.id,r.revision-1)
           CROSS JOIN LATERAL (SELECT CASE WHEN r.deleted_at IS NULL THEN r.payload ELSE h.snapshot->'payload' END payload) before

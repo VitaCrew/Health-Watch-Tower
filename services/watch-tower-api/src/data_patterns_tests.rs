@@ -4,6 +4,54 @@ use serde_json::{json, Value};
 
 #[tokio::test]
 #[ignore = "requires disposable TimescaleDB in TIMETABLE_TEST_DATABASE_URL"]
+async fn personal_data_reads_exclude_a_subject_undergoing_erasure() -> Result<()> {
+    let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
+    let pool = crate::store::connect(fixture.url()).await?;
+    let db = pool.get().await?;
+    db.batch_execute(
+        "INSERT INTO watch_tower.subject(id,timezone) VALUES('erasing-fixture','UTC'),('other-fixture','UTC');
+         INSERT INTO watch_tower.timetable_record_type(id,domain_id,record_schema,retention)
+           VALUES('reading','study','{}','1 day');
+         INSERT INTO watch_tower.ingest_type(domain_id,kind,schema_version,schema,unit,retention)
+           VALUES('study','reading',1,'{}','count','1 day');
+         INSERT INTO watch_tower.series_profile(domain_id,kind,sample_schema,unit,retention)
+           VALUES('study','reading','{}','count','1 day');
+         INSERT INTO watch_tower.record(subject_id,domain_id,record_type,occurred_at)
+           SELECT id,'study','reading',now()-interval '5 minutes' FROM watch_tower.subject;
+         INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload)
+           SELECT id,'study','reading','manual','event',1,now()-interval '5 minutes','{}' FROM watch_tower.subject;
+         INSERT INTO watch_tower.series_sample(subject_id,domain_id,kind,source_id,occurred_at,sample_key,value)
+           SELECT id,'study','reading','manual',now()-interval '5 minutes','sample','1' FROM watch_tower.subject;",
+    ).await?;
+    let counts = |subject: &'static str| {
+        let db = &db;
+        async move {
+            db.query_one(
+                "SELECT ARRAY[
+                    (SELECT count(*) FROM watch_tower.retained_record WHERE subject_id=$1),
+                    (SELECT count(*) FROM watch_tower.timeline_records(
+                        $1,'study',now()-interval '1 hour',now(),true,10)),
+                    (SELECT count(*) FROM watch_tower.retained_ingest_event WHERE subject_id=$1),
+                    (SELECT count(*) FROM watch_tower.series_read WHERE subject_id=$1)]",
+                &[&subject],
+            ).await.map(|row| row.get::<_,Vec<i64>>(0))
+        }
+    };
+    assert_eq!(counts("erasing-fixture").await?, [1,1,1,1]);
+    db.execute("UPDATE watch_tower.subject SET lifecycle_state='erasing' WHERE id='erasing-fixture'", &[]).await?;
+    assert_eq!(counts("erasing-fixture").await?, [0,0,0,0]);
+    assert_eq!(counts("other-fixture").await?, [1,1,1,1]);
+    assert!(db.query_one(
+        "SELECT EXISTS(SELECT FROM watch_tower.record WHERE subject_id='erasing-fixture')
+            AND EXISTS(SELECT FROM watch_tower.ingest_event WHERE subject_id='erasing-fixture')
+            AND EXISTS(SELECT FROM watch_tower.series_sample WHERE subject_id='erasing-fixture')",
+        &[],
+    ).await?.get::<_, bool>(0));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TimescaleDB in TIMETABLE_TEST_DATABASE_URL"]
 async fn source_sync_completes_501_keys_and_fences_retries() -> Result<()> {
     let fixture = crate::test_database::TestDatabase::new("TIMETABLE_TEST_DATABASE_URL").await?;
     let pool = crate::store::connect(fixture.url()).await?;

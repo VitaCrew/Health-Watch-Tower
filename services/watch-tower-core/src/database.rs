@@ -232,6 +232,20 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             Ok(())
         },
     ).await?;
+    apply_checked_schema_change(
+        &tx,
+        apply,
+        "20261204-active-subject-data-read",
+        include_str!("../migrations/active-subject-data-read.sql"),
+        async {
+            let defined: bool = tx.query_one(
+                "SELECT to_regclass('watch_tower.active_data_subject') IS NOT NULL",
+                &[],
+            ).await?.get(0);
+            ensure!(defined, "active subject data view is missing");
+            Ok(())
+        },
+    ).await?;
     tx.commit().await?;
     Ok(())
 }
