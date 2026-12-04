@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { categories, examples, type Category } from "@/lib/use-cases";
 
-export const repo = "https://github.com/VitaCrew/Super-Tower";
+export const repo = "https://github.com/VitaCrew/Super-Planet";
 export const docs = import.meta.env.BASE_URL + "docs/";
 const source = repo + "/blob/main/";
 const mcp = source + "docs/generic-event-ingestion.md#connect-an-ai-agent";
@@ -185,7 +185,7 @@ export function QuickStart() {
       <TabsContent value="0" className="setup-panel">
         <div className="dark-panel-head"><strong><TerminalSquare size={19} />Start the server</strong><span>Docker Compose</span></div>
         <div className="setup-body">
-          <CodeBlock title="Get the project" text={"git clone https://github.com/VitaCrew/Super-Tower.git\ncd Super-Tower\ncp .env.example .env"} />
+          <CodeBlock title="Get the project" text={"git clone https://github.com/VitaCrew/Super-Planet.git\ncd Super-Planet\ncp .env.example .env"} />
           <p>Set a database password and distinct service tokens in <code>.env</code> before starting.</p>
           <CodeBlock title="Start the stack" text="docker compose up --build --wait" />
         </div>

@@ -1,6 +1,6 @@
 # Write and read your first MCP record
 
-This walkthrough stores a fictional 20-minute reading session. Use an empty development instance and a test identity. [Watch the 35-second demo](https://vitacrew.github.io/Super-Tower/demo/first-record.mp4).
+This walkthrough stores a fictional 20-minute reading session. Use an empty development instance and a test identity. [Watch the 35-second demo](https://vitacrew.github.io/Super-Planet/demo/first-record.mp4).
 
 ## Start the server
 
@@ -86,4 +86,4 @@ The tutorial succeeds when the read contains the same ID and a payload of `{"min
 
 For an authentication error, check the issuer, audience, and client ID. For denied tool calls, check both the OAuth scopes and the separate domain consent and relationship. If tools are missing on a new instance, register the type and refresh the tool list.
 
-Report the last successful step in [GitHub Issues](https://github.com/VitaCrew/Super-Tower/issues/new?template=first-setup.yml).
+Report the last successful step in [GitHub Issues](https://github.com/VitaCrew/Super-Planet/issues/new?template=first-setup.yml).

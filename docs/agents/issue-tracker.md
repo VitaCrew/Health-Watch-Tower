@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live in GitHub Issues for `VitaCrew/Super-Tower`. Use the `gh` CLI for all operations.
+Issues and specs for this repo live in GitHub Issues for `VitaCrew/Super-Planet`. Use the `gh` CLI for all operations.
 
 ## Conventions
 

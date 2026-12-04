@@ -1,4 +1,4 @@
-const repository = 'https://github.com/VitaCrew/Super-Tower/blob/main/';
+const repository = 'https://github.com/VitaCrew/Super-Planet/blob/main/';
 const intake = `${repository}docs/generic-event-ingestion.md`;
 
 export const lifeRoutes = {

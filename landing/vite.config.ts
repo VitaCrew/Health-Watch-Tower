@@ -11,7 +11,7 @@ const documentationFiles = {
 };
 
 export default defineConfig({
-  base: "/Super-Tower/",
+  base: "/Super-Planet/",
   plugins: [
     react(),
     tailwindcss(),
@@ -19,10 +19,10 @@ export default defineConfig({
       name: "super-planet-docs",
       configureServer(server) {
         server.middlewares.use((request, response, next) => {
-          const path = request.url?.split("?")[0]?.replace(/^\/(?:Super-Tower\/)?/, "");
+          const path = request.url?.split("?")[0]?.replace(/^\/(?:Super-Planet\/)?/, "");
           if (path === "docs") {
             const search = new URL(request.url ?? "", "http://localhost").search;
-            response.writeHead(308, { Location: "/Super-Tower/docs/" + search });
+            response.writeHead(308, { Location: "/Super-Planet/docs/" + search });
             response.end();
             return;
           }

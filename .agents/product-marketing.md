@@ -21,7 +21,7 @@ Alternatives to evaluate in user interviews include maintaining a database and i
 - Lead with self-hosting, MCP, and HTTP. Name what each connection can do.
 - Use concrete records, plans, and goals in examples. Describe the data-flow visualization as an interactive walkthrough.
 - Explain that personal-record access requires identity setup, domain permission, and client consent.
-- The repository, license, source documentation, and scenario walkthroughs provide the initial proof. Track external client and real-device verification in [issue 15](https://github.com/VitaCrew/Super-Tower/issues/15).
+- The repository, license, source documentation, and scenario walkthroughs provide the initial proof. Track external client and real-device verification in [issue 15](https://github.com/VitaCrew/Super-Planet/issues/15).
 - Use direct implementation language for developer docs and one concrete example in an announcement. Customer quotes and outcome metrics are still to be collected.
 
 ## First adoption goal

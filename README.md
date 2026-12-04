@@ -10,10 +10,10 @@ Connect AI agents over MCP and send data from your own apps and devices over HTT
 
 **Made with ❤ by [VitaCrew](https://github.com/VitaCrew)**
 
-[![GitHub Pages](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment/badge.svg?branch=gh-pages)](https://github.com/VitaCrew/Super-Tower/actions/workflows/pages/pages-build-deployment)
+[![GitHub Pages](https://github.com/VitaCrew/Super-Planet/actions/workflows/pages/pages-build-deployment/badge.svg?branch=gh-pages)](https://github.com/VitaCrew/Super-Planet/actions/workflows/pages/pages-build-deployment)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-🚀 [Quick Start](#quick-start)&ensp;•&ensp;🌐 [Interactive Data Flow](https://vitacrew.github.io/Super-Tower/#demo)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Tower/docs/)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;[Glama](https://glama.ai/mcp/servers/VitaCrew/Super-Tower)
+🚀 [Quick Start](#quick-start)&ensp;•&ensp;🌐 [Interactive Data Flow](https://vitacrew.github.io/Super-Planet/#demo)&ensp;•&ensp;📚 [Docs](https://vitacrew.github.io/Super-Planet/docs/)&ensp;•&ensp;🤝 [Contributing](#contributing)&ensp;•&ensp;[Glama](https://glama.ai/mcp/servers/VitaCrew/Super-Tower)
 
 </div>
 
@@ -26,8 +26,8 @@ Connect AI agents over MCP and send data from your own apps and devices over HTT
 Run Super Planet locally with Docker Compose. The default stack starts the NGINX gateway, the Super Planet API, NATS JetStream, and PostgreSQL with TimescaleDB.
 
 ```sh
-git clone https://github.com/VitaCrew/Super-Tower.git
-cd Super-Tower
+git clone https://github.com/VitaCrew/Super-Planet.git
+cd Super-Planet
 cp .env.example .env
 ```
 
@@ -116,11 +116,11 @@ Use the [local startup guide](docs/runtime.md#local-startup) to configure `.env`
 
 ## Documentation
 
-[Super Planet Docs](https://vitacrew.github.io/Super-Tower/docs/)
+[Super Planet Docs](https://vitacrew.github.io/Super-Planet/docs/)
 
 ## Contributing
 
-Report bugs and propose changes in [GitHub Issues](https://github.com/VitaCrew/Super-Tower/issues). Include reproduction steps and the intake path when a report concerns ingestion. If you tried the Quick Start, share your result using the [first setup feedback form](https://github.com/VitaCrew/Super-Tower/issues/new?template=first-setup.yml).
+Report bugs and propose changes in [GitHub Issues](https://github.com/VitaCrew/Super-Planet/issues). Include reproduction steps and the intake path when a report concerns ingestion. If you tried the Quick Start, share your result using the [first setup feedback form](https://github.com/VitaCrew/Super-Planet/issues/new?template=first-setup.yml).
 
 ## License
 
