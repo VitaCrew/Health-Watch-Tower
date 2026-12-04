@@ -60,16 +60,7 @@ pub(super) async fn report(
     let domain: &str = scope.get(1);
     let source: &str = scope.get(2);
     let ready: bool = tx.query_one(
-        "SELECT NOT EXISTS (
-            SELECT FROM unnest($7::text[]) AS expected(event_key)
-            WHERE NOT EXISTS (
-                SELECT FROM watch_tower.ingest_event_key k
-                WHERE (k.subject_id,k.domain_id,k.source_id,k.kind,k.event_key)=($1,$2,$3,$4,expected.event_key)
-                  AND k.occurred_at >= $5 AND k.occurred_at < $6 AND k.authenticated_source AND k.persisted))
-          AND NOT EXISTS (
-            SELECT FROM watch_tower.ingest_event_key k
-            WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,$3,$4)
-              AND k.occurred_at >= $5 AND k.occurred_at < $6 AND k.authenticated_source AND NOT k.persisted)",
+        "SELECT watch_tower.source_event_storage_ready($1,$2,$3,$4,$5,$6,$7,true)",
         &[&subject,&domain,&source,&window.kind,&window.start,&window.end,&window.event_keys],
     ).await.map_err(internal)?.get(0);
     if !ready {
@@ -260,9 +251,7 @@ pub(super) async fn sync_run(
                     return Err(sync_conflict("source sync run is complete"));
                 }
                 let stored: bool = tx.query_one(
-                    "SELECT count(*)=cardinality($7::text[]) FROM watch_tower.ingest_event_key
-                     WHERE (subject_id,domain_id,source_id,kind)=($1,$2,$3,$4) AND occurred_at >= $5
-                       AND occurred_at < $6 AND event_key=ANY($7) AND authenticated_source AND persisted",
+                    "SELECT watch_tower.source_event_storage_ready($1,$2,$3,$4,$5,$6,$7,false)",
                     &[&subject,&domain,&source,&kind,&start,&end,&keys],
                 ).await.map_err(internal)?.get(0);
                 if !stored {
@@ -302,13 +291,8 @@ pub(super) async fn sync_run(
                     ), expected AS (SELECT unnest(event_keys) AS key FROM pages)
                     SELECT (SELECT count(*)=$8::integer AND coalesce(max(page_no),0)=$8::integer FROM pages)
                       AND (SELECT count(*)=count(DISTINCT key) FROM expected)
-                      AND NOT EXISTS (SELECT FROM expected e WHERE NOT EXISTS (
-                          SELECT FROM watch_tower.ingest_event_key k
-                          WHERE (k.subject_id,k.domain_id,k.source_id,k.kind,k.event_key)=($1,$2,$3,$5,e.key)
-                            AND k.occurred_at >= $6 AND k.occurred_at < $7 AND k.authenticated_source AND k.persisted))
-                      AND NOT EXISTS (SELECT FROM watch_tower.ingest_event_key k
-                          WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,$3,$5)
-                            AND k.occurred_at >= $6 AND k.occurred_at < $7 AND k.authenticated_source AND NOT k.persisted)",
+                      AND watch_tower.source_event_storage_ready(
+                          $1,$2,$3,$5,$6,$7,ARRAY(SELECT key FROM expected),true)",
                     &[&subject,&domain,&source,run_id,&kind,&start,&end,page_count],
                 ).await.map_err(internal)?.get(0);
                 if !ready {
@@ -439,6 +423,15 @@ async fn coverage_requires_committed_receipts_and_distinguishes_an_empty_window(
     let finished = evaluate(pool.clone(), id.clone()).await?;
     assert_eq!(finished["status"], "missed");
     assert_eq!(finished["actual"], 0);
+    db.execute(
+        "INSERT INTO watch_tower.ingest_event_key
+          (subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload_hash,persisted,authenticated_source)
+         VALUES ($1,$2,$3,'device','missing-row',1,$4,decode('00','hex'),true,true)",
+        &[&subject,&domain,&kind,&at(start)],
+    ).await?;
+    assert_eq!(report(json!(["missing-row"])).send().await?.status(), StatusCode::CONFLICT);
+    assert_eq!(report(json!([])).send().await?.status(), StatusCode::CONFLICT);
+    assert_eq!(evaluate(pool.clone(), id.clone()).await?["status"], "insufficient_data");
     db.execute(
         "UPDATE watch_tower.ingest_source SET enabled=false WHERE subject_id=$1",
         &[&subject],

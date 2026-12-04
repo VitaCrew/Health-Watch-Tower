@@ -260,6 +260,20 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             Ok(())
         },
     ).await?;
+    apply_checked_schema_change(
+        &tx,
+        apply,
+        "20261205-source-event-storage-evidence",
+        include_str!("../migrations/source-event-storage-evidence.sql"),
+        async {
+            let defined: bool = tx.query_one(
+                "SELECT to_regprocedure('watch_tower.source_event_storage_ready(text,text,text,text,timestamptz,timestamptz,text[],boolean)') IS NOT NULL",
+                &[],
+            ).await?.get(0);
+            ensure!(defined, "source event storage evidence function is missing");
+            Ok(())
+        },
+    ).await?;
     tx.commit().await?;
     Ok(())
 }

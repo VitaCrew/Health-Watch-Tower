@@ -71,6 +71,11 @@ async fn source_sync_completes_501_keys_and_fences_retries() -> Result<()> {
         occurred_at,payload_hash,persisted,authenticated_source)
         SELECT 'fixture','study','session','source','key-' || key,1,$1,decode(repeat('aa',32),'hex'),true,true
         FROM generate_series(1,501) key",&[&occurred]).await?;
+    db.execute(
+        "INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload)
+         SELECT 'fixture','study','session','source','key-' || key,1,$1,'{}' FROM generate_series(1,500) key",
+        &[&occurred],
+    ).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!(
         "http://{}/ingest/v1/source/sync-runs",
@@ -108,12 +113,21 @@ async fn source_sync_completes_501_keys_and_fences_retries() -> Result<()> {
     let finish =
         json!({"operation":"finalize","run_id":"run","page_count":2,"upstream_exhausted":true});
     assert_eq!(call(finish.clone()).await?.status(), 409);
-    assert!(
-        call(json!({"operation":"page","run_id":"run","page":2,"event_keys":["key-501"]}))
-            .await?
-            .status()
-            .is_success()
-    );
+    let last_page = json!({"operation":"page","run_id":"run","page":2,"event_keys":["key-501"]});
+    assert_eq!(call(last_page.clone()).await?.status(), 409);
+    db.execute(
+        "INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload)
+         VALUES('fixture','study','session','source','key-501',1,$1,'{}')",
+        &[&occurred],
+    ).await?;
+    assert!(call(last_page).await?.status().is_success());
+    db.execute("DELETE FROM watch_tower.ingest_event WHERE subject_id='fixture' AND event_key='key-501'", &[]).await?;
+    assert_eq!(call(finish.clone()).await?.status(),409);
+    db.execute(
+        "INSERT INTO watch_tower.ingest_event(subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload)
+         VALUES('fixture','study','session','source','key-501',1,$1,'{}')",
+        &[&occurred],
+    ).await?;
     assert_eq!(
         call(finish.clone())
             .await?

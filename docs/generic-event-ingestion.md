@@ -161,7 +161,7 @@ Send source-authenticated requests to `POST /ingest/v1/source/sync-runs`. The sa
 | `start` | `kind`, `start`, `end` | Opens an idempotent run for a completed historical time window. Use a stable, unique run ID. |
 | `page` | `page`, `event_keys` | Confirms one numbered page after every key is durably stored. Retry the same page after a lost response. A changed page or pending storage returns HTTP 409. |
 | `status` | none | Returns the run state and the count of confirmed pages. |
-| `finalize` | `page_count`, `upstream_exhausted: true` | Commits the coverage window once all declared pages are present, the key set is unique, and there are no outstanding stored receipts in the interval. |
+| `finalize` | `page_count`, `upstream_exhausted: true` | Commits the coverage window once all declared pages are present, the key set is unique, and all source receipts in the interval have matching retained events. |
 
 Pages use consecutive numbers starting at 1, with up to 500 keys each. A run accepts up to 1000 pages and expires after 24 hours. Use a page count of zero when an exhausted upstream returned no events. Resume by reusing the run ID and stable page boundaries. The provider cursor and upstream completion evidence belong to the collector.
 
@@ -215,7 +215,7 @@ A caller with active domain read and write consent can use `issue_followup_deleg
 
 ### Confirm the interval a collector read
 
-A collector that has read an entire event interval can POST to `/ingest/v1/source/coverage` with its source token and `kind`, `start`, `end`, and `event_keys`. Supply every expected event key for that interval. Start is inclusive and end is exclusive. Use an empty array only when the upstream read actually completed with no events. Watch Tower returns HTTP 409 while a listed event lacks a committed source-authenticated receipt or the interval contains an uncommitted receipt. Only completed past windows are accepted. The collector keeps its provider cursor and credentials.
+A collector that has read an entire event interval can POST to `/ingest/v1/source/coverage` with its source token and `kind`, `start`, `end`, and `event_keys`. Supply every expected event key for that interval. Start is inclusive and end is exclusive. Use an empty array only when the upstream read actually completed with no events. Watch Tower returns HTTP 409 if the window starts outside retention or an expected event or source receipt has incomplete storage evidence. A committed source-authenticated receipt and its matching retained event count as complete storage evidence. The window must be in the past. The collector keeps its provider cursor and credentials.
 
 Set `coverage_source_id` at creation for an event count or sum goal to evaluate only that source's authenticated events. The closed period must be covered without gaps by confirmed intervals. If coverage is incomplete or the source is inactive, evaluation returns `status: "insufficient_data"` with a null `met` and suppresses the goal-missed follow-up. The Timetable shows `coverage_complete` and an unknown completion value for incomplete coverage.
 
