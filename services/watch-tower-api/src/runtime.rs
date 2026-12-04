@@ -68,8 +68,7 @@ where
 pub(crate) async fn purge_processing_metadata(pool: &deadpool_postgres::Pool) -> anyhow::Result<()> {
     let mut db = pool.get().await?;
     let tx = db.transaction().await?;
-    tx.execute("DELETE FROM watch_tower.event_quality_decision WHERE ctid IN
-      (SELECT ctid FROM watch_tower.event_quality_decision WHERE expires_at<=now() LIMIT 250 FOR UPDATE SKIP LOCKED)",&[]).await?;
+    crate::data_quality::expire(&tx).await?;
     tx.execute("DELETE FROM watch_tower.followup_execution_grant WHERE ctid IN
       (SELECT ctid FROM watch_tower.followup_execution_grant WHERE expires_at<=now()-interval '30 days' LIMIT 250 FOR UPDATE SKIP LOCKED)",&[]).await?;
     tx.execute("WITH expired AS (SELECT subject_id,comparison_scope,day_utc

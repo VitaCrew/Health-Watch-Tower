@@ -49,13 +49,14 @@ pub(crate) async fn defer(tx: &Transaction<'_>, event: &Event) -> Result<bool> {
     ];
     if let Some(row) = tx
         .query_opt(
-            "SELECT state FROM watch_tower.event_quality_decision
+            "SELECT state,expires_at>now() FROM watch_tower.event_quality_decision
         WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5) FOR UPDATE",
             key,
         )
         .await?
     {
         let state: &str = row.get(0);
+        let active: bool = row.get(1);
         if state == "approved" {
             let unavailable:bool=tx.query_one("SELECT EXISTS(SELECT FROM watch_tower.ingest_event_key k
                 WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)=($1,$2,$3,$4,$5) AND k.authenticated_source)
@@ -64,7 +65,15 @@ pub(crate) async fn defer(tx: &Transaction<'_>, event: &Event) -> Result<bool> {
                   AND $3=ANY(s.allowed_kinds) AND watch_tower.ingest_source_active(s))",key).await?.get(0);
             ensure!(!unavailable, "approved event source is unavailable");
         }
-        return Ok(matches!(state, "held" | "rejected"));
+        if active {
+            return Ok(matches!(state, "held" | "rejected"));
+        }
+        // A new delivery can evaluate its input again after an earlier review expires.
+        tx.execute(
+            "DELETE FROM watch_tower.event_quality_decision
+             WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
+            key,
+        ).await?;
     }
     let Some(rule)=tx.query_opt("SELECT p.version,p.expression,p.severity,least(clock_timestamp(),$4::timestamptz)+t.retention AS expires_at
         FROM watch_tower.event_quality_policy p JOIN watch_tower.ingest_type t USING(domain_id,kind,schema_version)
@@ -88,6 +97,27 @@ pub(crate) async fn defer(tx: &Transaction<'_>, event: &Event) -> Result<bool> {
         &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key,&rule.get::<_,&str>(0),
           &state,&body,&event.occurred_at,&rule.get::<_,chrono::DateTime<chrono::Utc>>(3)]).await?;
     Ok(hold)
+}
+
+pub(crate) async fn expire(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "WITH expired AS MATERIALIZED (
+            SELECT q.ctid,q.subject_id,q.domain_id,q.kind,q.source_id,q.event_key,q.state,q.expires_at
+            FROM watch_tower.event_quality_decision q
+            WHERE q.expires_at<=now() ORDER BY q.expires_at
+            LIMIT 250 FOR UPDATE SKIP LOCKED
+         ), marked AS (
+            UPDATE watch_tower.ingest_event_key k SET quality_review_expired_at=q.expires_at
+            FROM expired q
+            WHERE (k.subject_id,k.domain_id,k.kind,k.source_id,k.event_key)=
+                  (q.subject_id,q.domain_id,q.kind,q.source_id,q.event_key)
+              AND NOT k.persisted AND q.state IN ('held','rejected','approved')
+         )
+         DELETE FROM watch_tower.event_quality_decision q USING expired
+         WHERE q.ctid=expired.ctid",
+        &[],
+    ).await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -153,7 +183,7 @@ pub(crate) async fn review(database: &str, input: &[u8]) -> Result<Value> {
                 .await?
                 .execute(
                     "UPDATE watch_tower.event_quality_decision SET event=NULL
-                WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
+                WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5) AND state='approved'",
                     key,
                 )
                 .await?;

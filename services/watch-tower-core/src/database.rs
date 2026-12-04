@@ -274,6 +274,36 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             Ok(())
         },
     ).await?;
+    for (id, sql, verification) in [
+        (
+            "20261205-current-source-coverage",
+            include_str!("../migrations/current-source-coverage.sql"),
+            "SELECT to_regclass('watch_tower.current_source_event_coverage') IS NOT NULL",
+        ),
+        (
+            "20261205-quality-review-expiry",
+            include_str!("../migrations/quality-review-expiry.sql"),
+            "SELECT EXISTS (SELECT FROM pg_attribute
+             WHERE attrelid='watch_tower.ingest_event_key'::regclass
+               AND attname='quality_review_expired_at' AND NOT attisdropped)",
+        ),
+        (
+            "20261205-sharing-copy-policy-version",
+            include_str!("../migrations/sharing-copy-policy-version.sql"),
+            "SELECT EXISTS (SELECT FROM pg_attribute
+             WHERE attrelid='watch_tower.data_sharing_policy'::regclass
+               AND attname='policy_version' AND NOT attisdropped)
+             AND EXISTS (SELECT FROM pg_attribute
+             WHERE attrelid='watch_tower.external_copy'::regclass
+               AND attname='sharing_policy_version' AND NOT attisdropped)",
+        ),
+    ] {
+        apply_checked_schema_change(&tx, apply, id, sql, async {
+            let valid: bool = tx.query_one(verification, &[]).await?.get(0);
+            ensure!(valid, "schema change {id} verification failed");
+            Ok(())
+        }).await?;
+    }
     tx.commit().await?;
     Ok(())
 }

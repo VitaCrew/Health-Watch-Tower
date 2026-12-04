@@ -55,6 +55,22 @@ async fn migration_ledger_detects_drift_and_quality_hold_excludes_then_releases(
         .query_one("SELECT persisted FROM watch_tower.ingest_event_key", &[])
         .await?
         .get::<_, bool>(0));
+    db.batch_execute(
+        "UPDATE watch_tower.event_quality_decision SET expires_at=now()-interval '1 second';
+         UPDATE watch_tower.ingest_type SET retention=interval '2 days';
+         UPDATE watch_tower.ingest_event_key SET queued_at=now()-interval '10 minutes';",
+    ).await?;
+    let receipt_status = || async {
+        Ok::<_, anyhow::Error>(db.query_one(
+            "SELECT status FROM watch_tower.retained_event_receipt_status WHERE event_key='problem'", &[],
+        ).await?.get::<_, String>(0))
+    };
+    assert_eq!(receipt_status().await?, "quality_expired");
+    crate::runtime::purge_processing_metadata(&pool).await?;
+    assert_eq!(receipt_status().await?, "quality_expired");
+    assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.event_quality_decision",&[]).await?.get::<_,i64>(0),0);
+    crate::jetstream::persist(&pool, &event).await?;
+    assert_eq!(receipt_status().await?, "quality_held");
     let review =
         br#"{"subject_id":"case","domain_id":"study","kind":"quality-session","source_id":"test",
                     "event_key":"problem","decision":"allow","actor":"fixture"}"#;
@@ -75,6 +91,7 @@ async fn migration_ledger_detects_drift_and_quality_hold_excludes_then_releases(
         .get::<_, i64>(0),
         1
     );
+    assert_eq!(receipt_status().await?, "stored");
     db.batch_execute("ALTER TABLE watch_tower.record_erasure_tombstone DISABLE TRIGGER erase_record_source_aliases").await?;
     let (mut raw, conn) = tokio_postgres::connect(fixture.url(), NoTls).await?;
     tokio::spawn(conn);

@@ -29,6 +29,20 @@ fn identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 160 && !value.chars().any(char::is_control)
 }
 
+async fn lock_policy(
+    tx: &tokio_postgres::Transaction<'_>,
+    subject: &str,
+    domain: &str,
+    client: &str,
+) -> Result<()> {
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+            jsonb_build_array('data-sharing-policy',$1::text,$2::text,$3::text)::text,0))",
+        &[&subject,&domain,&client],
+    ).await?;
+    Ok(())
+}
+
 pub(crate) async fn configure(database_url: &str, input: &[u8]) -> Result<Value> {
     let share: Sharing = serde_json::from_slice(input)?;
     let raw: Value = serde_json::from_slice(input)?;
@@ -74,8 +88,10 @@ pub(crate) async fn configure(database_url: &str, input: &[u8]) -> Result<Value>
             "unknown shared payload field"
         );
     }
+    lock_policy(&tx, &subject_id, &domain_id, &client_id).await?;
     let changed=tx.execute("INSERT INTO watch_tower.data_sharing_policy(subject_id,domain_id,client_id,policy) VALUES($1,$2,$3,$4)
-        ON CONFLICT(subject_id,domain_id,client_id) DO UPDATE SET policy=excluded.policy
+        ON CONFLICT(subject_id,domain_id,client_id) DO UPDATE SET
+           policy=excluded.policy,policy_version=watch_tower.data_sharing_policy.policy_version+1
         WHERE watch_tower.data_sharing_policy.policy IS DISTINCT FROM excluded.policy",
         &[&subject_id,&domain_id,&client_id,&raw["records"]]).await?;
     if changed > 0 {
@@ -133,13 +149,14 @@ async fn read_shared(
     tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
     let row = tx
         .query_opt(
-            "SELECT policy->$4 FROM watch_tower.data_sharing_policy
+            "SELECT policy->$4,policy_version FROM watch_tower.data_sharing_policy
          WHERE (subject_id,domain_id,client_id)=($1,$2,$3)",
             &[&subject, &domain, &client, &kind],
         )
         .await?;
-    let entry = row
-        .and_then(|row| row.get::<_, Option<Value>>(0))
+    let row = row.context("record type is outside the sharing scope")?;
+    let policy_version: i64 = row.get(1);
+    let entry = row.get::<_, Option<Value>>(0)
         .context("record type is outside the sharing scope")?;
     let view: View = serde_json::from_value(entry)?;
     let start = args["start"]
@@ -252,7 +269,8 @@ async fn read_shared(
             }
         })
         .collect();
-    Ok(json!({"domain_id":domain,"records":records,"truncated":rows.len()>=limit as usize}))
+    Ok(json!({"domain_id":domain,"records":records,"truncated":rows.len()>=limit as usize,
+        "sharing_policy_version":policy_version}))
 }
 
 #[cfg(test)]
@@ -315,6 +333,7 @@ enum CopyRequest {
         record_id: String,
         recipient: String,
         copy_id: String,
+        sharing_policy_version: Option<i64>,
     },
     List {
         recipient: String,
@@ -336,7 +355,7 @@ enum CopyRequest {
 pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value> {
     let request: CopyRequest = serde_json::from_slice(input)?;
     let pool = crate::store::connect(database_url).await?;
-    let db = pool.get().await?;
+    let mut db = pool.get().await?;
     let result = match request {
         CopyRequest::Register {
             subject_id,
@@ -344,6 +363,7 @@ pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value
             record_id,
             recipient,
             copy_id,
+            sharing_policy_version,
         } => {
             ensure!(
                 [&subject_id, &domain_id, &record_id, &recipient, &copy_id]
@@ -351,25 +371,36 @@ pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value
                     .all(|s| identifier(s)),
                 "invalid copy identifier"
             );
-            let row=db.query_opt(
+            let tx = db.transaction().await?;
+            ensure!(crate::store::lock_active_subject(&*tx, &subject_id).await?, "subject is unavailable");
+            lock_policy(&tx, &subject_id, &domain_id, &recipient).await?;
+            let row=tx.query_opt(
                 "WITH target AS MATERIALIZED (
-                    SELECT r.subject_id,r.domain_id,r.id FROM watch_tower.record r
+                    SELECT r.subject_id,r.domain_id,r.id,r.record_type FROM watch_tower.record r
                       JOIN watch_tower.retained_record visible USING(subject_id,domain_id,id)
-                      JOIN watch_tower.subject holder ON holder.id=r.subject_id AND holder.lifecycle_state='active'
-                    WHERE (r.subject_id,r.domain_id,r.id)=($1,$2,$3) FOR UPDATE OF r FOR SHARE OF holder),
+                    WHERE (r.subject_id,r.domain_id,r.id)=($1,$2,$3) FOR UPDATE OF r),
                  grants AS (SELECT consent.grant_id FROM watch_tower.domain_grant($1,$4,$2,'records.read') selected
                      JOIN watch_tower.consent_grant consent USING(grant_id) WHERE selected.active AND watch_tower.consent_is_active(consent)
                      FOR SHARE OF consent)
-                 INSERT INTO watch_tower.external_copy AS copy(subject_id,domain_id,record_id,record_hash,grant_id,recipient,copy_id)
-                 SELECT subject_id,domain_id,id,watch_tower.record_scope_hash(subject_id,domain_id,id),grants.grant_id,$4,$5
-                 FROM target CROSS JOIN grants
+                 INSERT INTO watch_tower.external_copy AS copy
+                    (subject_id,domain_id,record_id,record_hash,grant_id,recipient,copy_id,sharing_policy_version)
+                 SELECT t.subject_id,t.domain_id,t.id,watch_tower.record_scope_hash(t.subject_id,t.domain_id,t.id),
+                        grants.grant_id,$4,$5,p.policy_version
+                 FROM target t CROSS JOIN grants
+                 LEFT JOIN watch_tower.data_sharing_policy p
+                   ON (p.subject_id,p.domain_id,p.client_id)=(t.subject_id,t.domain_id,$4)
+                 WHERE p.policy_version IS NOT DISTINCT FROM $6::bigint
+                   AND (p.policy_version IS NULL OR p.policy ? t.record_type)
                  ON CONFLICT(recipient,copy_id) DO UPDATE SET copy_id=excluded.copy_id
-                 WHERE copy.record_hash=excluded.record_hash AND copy.grant_id=excluded.grant_id AND copy.revoked_at IS NULL RETURNING copy_id",
-                &[&subject_id,&domain_id,&record_id,&recipient,&copy_id]).await?;
+                 WHERE copy.record_hash=excluded.record_hash AND copy.grant_id=excluded.grant_id
+                   AND copy.sharing_policy_version IS NOT DISTINCT FROM excluded.sharing_policy_version
+                   AND copy.revoked_at IS NULL RETURNING copy_id",
+                &[&subject_id,&domain_id,&record_id,&recipient,&copy_id,&sharing_policy_version]).await?;
             ensure!(
                 row.is_some(),
-                "record or recipient is unavailable, or copy identifier is already in use"
+                "record or recipient is unavailable, sharing policy changed, or copy identifier is already in use"
             );
+            tx.commit().await?;
             json!({"status":"registered","copy_id":copy_id})
         }
         CopyRequest::List { recipient } => {
@@ -378,7 +409,10 @@ pub(crate) async fn track_copy(database_url: &str, input: &[u8]) -> Result<Value
                 WHERE recipient=$1 AND revoked_at IS NULL AND (NOT EXISTS (
                     SELECT FROM watch_tower.retained_record r WHERE (r.subject_id,r.domain_id,r.id)=(copy.subject_id,copy.domain_id,copy.record_id))
                   OR NOT EXISTS (SELECT FROM watch_tower.domain_grant(copy.subject_id,copy.recipient,copy.domain_id,'records.read') current_grant
-                    WHERE active AND current_grant.grant_id=copy.grant_id))",
+                    WHERE active AND current_grant.grant_id=copy.grant_id)
+                  OR copy.sharing_policy_version IS DISTINCT FROM (
+                    SELECT p.policy_version FROM watch_tower.data_sharing_policy p
+                    WHERE (p.subject_id,p.domain_id,p.client_id)=(copy.subject_id,copy.domain_id,copy.recipient)))",
                 &[&recipient]).await?;
             let rows=db.query("SELECT copy_id,revoked_at,delivered_at FROM watch_tower.external_copy
                   WHERE recipient=$1 AND revoked_at IS NOT NULL AND confirmed_at IS NULL ORDER BY delivered_at NULLS FIRST,revoked_at,copy_id LIMIT 100",

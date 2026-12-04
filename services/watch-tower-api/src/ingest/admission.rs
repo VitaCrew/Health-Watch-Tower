@@ -115,7 +115,7 @@ pub(crate) async fn confirm_storage(
     event: &Event,
 ) -> Result<(), tokio_postgres::Error> {
     client.execute(
-        "UPDATE watch_tower.ingest_event_key SET persisted=true,storage_failed_at=NULL
+        "UPDATE watch_tower.ingest_event_key SET persisted=true,storage_failed_at=NULL,quality_review_expired_at=NULL
          WHERE (subject_id,domain_id,kind,source_id,event_key)=($1,$2,$3,$4,$5)",
         &[&event.subject_id,&event.domain_id,&event.kind,&event.source_id,&event.event_key],
     ).await?;

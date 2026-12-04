@@ -375,8 +375,64 @@ async fn domain_policy_partial_edits_share_and_copy_withdrawal() -> Result<()> {
     assert_eq!(summary["sum"], json!(30.0));
     assert!(summary["evidence"].as_array().unwrap().is_empty());
     let register = json!({"operation":"register","subject_id":"fixture","domain_id":"study","record_id":id,
-        "recipient":"recipient","copy_id":"opaque-copy"});
-    crate::sharing::track_copy(fixture.url(), &serde_json::to_vec(&register)?).await?;
+        "recipient":"recipient","copy_id":"opaque-copy","sharing_policy_version":visible["sharing_policy_version"]});
+    let register_bytes = serde_json::to_vec(&register)?;
+    let mut blocker_db = pool.get().await?;
+    let blocker = blocker_db.transaction().await?;
+    let blocker_pid: i32 = blocker.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+    blocker.batch_execute("LOCK TABLE watch_tower.record IN ACCESS EXCLUSIVE MODE").await?;
+    let registering = {
+        let url = fixture.url().to_owned();
+        let input = register_bytes.clone();
+        tokio::spawn(async move { crate::sharing::track_copy(&url, &input).await })
+    };
+    let wait_for_lock = |sql: &'static str| {
+        let db = &db;
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let waiting: bool = db.query_one(sql, &[&blocker_pid]).await?.get(0);
+                    if waiting {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }).await?
+        }
+    };
+    wait_for_lock("SELECT EXISTS (SELECT FROM pg_stat_activity a WHERE datname=current_database()
+                  AND $1=ANY(pg_blocking_pids(a.pid)))").await?;
+    let mut narrower = share.clone();
+    narrower["records"]["session"]["max_age_days"] = json!(1);
+    let configuring = {
+        let url = fixture.url().to_owned();
+        let input = serde_json::to_vec(&narrower)?;
+        tokio::spawn(async move { crate::sharing::configure(&url, &input).await })
+    };
+    wait_for_lock("SELECT EXISTS (SELECT FROM pg_stat_activity a WHERE a.datname=current_database()
+                  AND $1=ANY(pg_blocking_pids(a.pid)) AND EXISTS (
+                      SELECT FROM pg_stat_activity b WHERE b.datname=current_database()
+                      AND a.pid=ANY(pg_blocking_pids(b.pid))))").await?;
+    blocker.commit().await?;
+    registering.await??;
+    configuring.await??;
+    assert!(crate::sharing::track_copy(fixture.url(), &register_bytes).await.is_err());
+    assert!(db.query_one(
+        "SELECT (revoked_at IS NOT NULL AND sharing_policy_version=1) FROM watch_tower.external_copy
+         WHERE (recipient,copy_id)=('recipient','opaque-copy')", &[],
+    ).await?.get::<_,bool>(0));
+    let mut next = register;
+    next["copy_id"] = json!("new-policy-copy");
+    assert!(crate::sharing::track_copy(fixture.url(), &serde_json::to_vec(&next)?).await.is_err());
+    next["sharing_policy_version"] = crate::sharing::read(
+        &pool,"fixture","recipient","read_shared_records",&read,&Default::default(),
+    ).await?["sharing_policy_version"].clone();
+    crate::sharing::track_copy(fixture.url(), &serde_json::to_vec(&next)?).await?;
+    crate::sharing::configure(fixture.url(), &serde_json::to_vec(&narrower)?).await?;
+    assert!(db.query_one(
+        "SELECT revoked_at IS NULL AND sharing_policy_version=2 FROM watch_tower.external_copy
+         WHERE (recipient,copy_id)=('recipient','new-policy-copy')", &[],
+    ).await?.get::<_,bool>(0));
     crate::ingest::write_registered_record(
         &pool,
         "fixture",
@@ -391,6 +447,7 @@ async fn domain_policy_partial_edits_share_and_copy_withdrawal() -> Result<()> {
         br#"{"operation":"list","recipient":"recipient"}"#,
     )
     .await?;
+    assert_eq!(pending["pending"].as_array().context("pending copies")?.len(), 2);
     assert_eq!(pending["pending"][0]["copy_id"], "opaque-copy");
     assert!(pending["pending"][0]["delivered_at"].is_null());
     let confirm = br#"{"operation":"confirmed","recipient":"recipient","copy_id":"opaque-copy"}"#;

@@ -56,7 +56,7 @@ pub(crate) async fn enrich(
       (SELECT observed_at FROM watch_tower.source_retained_activity(
            p.subject_id,p.domain_id,p.source_id,p.storage,p.type_id)) AS observed,
       CASE p.storage
-       WHEN 'event' THEN (SELECT max(w.window_end) FROM watch_tower.source_sync_window w
+       WHEN 'event' THEN (SELECT max(w.window_end) FROM watch_tower.current_source_event_coverage w
          WHERE (w.subject_id,w.domain_id,w.source_id,w.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id))
        WHEN 'series' THEN (SELECT max(w.window_end) FROM watch_tower.series_empty_window w
          WHERE (w.subject_id,w.domain_id,w.source_id,w.kind)=(p.subject_id,p.domain_id,p.source_id,p.type_id)) END AS coverage,

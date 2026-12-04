@@ -54,7 +54,7 @@ async fn inspect_with_budget(pool: &Pool, args: &Value) -> Result<Value> {
                    k.kind,k.source_id,k.status
             FROM watch_tower.retained_event_receipt_status k
             WHERE (k.subject_id,k.domain_id)=($1,$2) AND k.occurred_at >= $3 AND k.occurred_at < $4
-              AND (k.status IN ('quality_held','quality_rejected','storage_failed',
+              AND (k.status IN ('quality_held','quality_rejected','quality_expired','storage_failed',
                                 'confirmed_row_missing','durable_row_unconfirmed')
                    OR (k.contract_enabled AND k.overdue
                        AND k.status IN ('awaiting_storage','publication_unconfirmed')))

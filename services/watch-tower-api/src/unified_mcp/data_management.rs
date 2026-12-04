@@ -153,7 +153,7 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
             'active_source_count',coalesce(o.active_sources,0),
             'potential_overlap',t.status='active' AND coalesce(o.active_sources,0)>1,
             'last_confirmed_sync_window_end',CASE WHEN t.storage='event' THEN
-                (SELECT max(window_end) FROM watch_tower.source_sync_window w
+                (SELECT max(window_end) FROM watch_tower.current_source_event_coverage w
                  WHERE (w.subject_id,w.domain_id,w.source_id,w.kind)=($1,$2,t.source_id,t.type_id))
                 END,
             'last_event_queued_at',CASE WHEN t.storage='event' THEN
@@ -173,6 +173,10 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
                 (SELECT count(*) FROM watch_tower.retained_event_receipt_status k
                  WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)
                    AND k.status='quality_held' AND k.quality_expires_at>now()) END,
+            'event_quality_expired_count',CASE WHEN t.storage='event' THEN
+                (SELECT count(*) FROM watch_tower.retained_event_receipt_status k
+                 WHERE (k.subject_id,k.domain_id,k.source_id,k.kind)=($1,$2,t.source_id,t.type_id)
+                   AND k.status='quality_expired') END,
             'last_source_request_failure',CASE WHEN f.failed_at IS NOT NULL THEN jsonb_build_object(
                 'at',f.failed_at,'http_status',f.http_status,'reason_code',f.reason_code,'impact',f.impact,
                 'since_last_store',a.stored_at IS NULL OR f.failed_at>=a.stored_at) END
@@ -205,10 +209,16 @@ pub(super) async fn source_overview(pool: &Pool, subject: &str, args: &Value) ->
             for entry in types {
                 let status = if !active {
                     "connection_inactive"
+                } else if entry["last_source_request_failure"]["reason_code"]
+                    == "provider_reauthentication_required"
+                {
+                    "reauthentication_required"
                 } else if !entry["last_event_storage_failure_at"].is_null() {
                     "storage_failed"
                 } else if entry["event_quality_held_count"].as_u64().unwrap_or_default() > 0 {
                     "quality_review_pending"
+                } else if entry["event_quality_expired_count"].as_u64().unwrap_or_default() > 0 {
+                    "quality_review_expired"
                 } else if entry["last_source_request_failure"]["since_last_store"] == true {
                     "source_request_failed"
                 } else if entry["awaiting_event_storage"] == true {

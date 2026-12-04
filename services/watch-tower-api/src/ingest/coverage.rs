@@ -423,6 +423,15 @@ async fn coverage_requires_committed_receipts_and_distinguishes_an_empty_window(
     let finished = evaluate(pool.clone(), id.clone()).await?;
     assert_eq!(finished["status"], "missed");
     assert_eq!(finished["actual"], 0);
+    let covered = || async {
+        let row = db.query_one(
+            "SELECT max(window_end) FROM watch_tower.current_source_event_coverage
+             WHERE (subject_id,domain_id,source_id,kind)=($1,$2,'device',$3)",
+            &[&subject,&domain,&kind],
+        ).await?;
+        Ok::<_, anyhow::Error>(row.get::<_, Option<DateTime<Utc>>>(0))
+    };
+    assert_eq!(covered().await?, Some(at(end)));
     db.execute(
         "INSERT INTO watch_tower.ingest_event_key
           (subject_id,domain_id,kind,source_id,event_key,schema_version,occurred_at,payload_hash,persisted,authenticated_source)
@@ -432,6 +441,7 @@ async fn coverage_requires_committed_receipts_and_distinguishes_an_empty_window(
     assert_eq!(report(json!(["missing-row"])).send().await?.status(), StatusCode::CONFLICT);
     assert_eq!(report(json!([])).send().await?.status(), StatusCode::CONFLICT);
     assert_eq!(evaluate(pool.clone(), id.clone()).await?["status"], "insufficient_data");
+    assert!(covered().await?.is_none());
     db.execute(
         "UPDATE watch_tower.ingest_source SET enabled=false WHERE subject_id=$1",
         &[&subject],
