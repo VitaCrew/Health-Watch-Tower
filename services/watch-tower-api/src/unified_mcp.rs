@@ -1,3 +1,4 @@
+mod sql_query;
 mod tool_policy;
 mod data_management;
 mod correction_approval;
@@ -166,6 +167,7 @@ pub async fn handle(
                 .chain(data_management::tools())
                 .chain(correction_approval::tools())
                 .chain(std::iter::once(overlap_review_tool()))
+                .chain(std::iter::once(sql_query::tool()))
                 .filter_map(Tool::domain),
         )
         .collect();
@@ -381,10 +383,8 @@ pub async fn handle(
                     ).await
                 } else if name == "get_data_habits" {
                     crate::ingest::read_habits(&policy_pool, &subject_id, &domain_arguments).await
-                } else if name == "summarize_data_records" {
-                    crate::timetable::summary::summarize(
-                        &policy_pool,&subject_id,&account_bindings,domain_arguments,
-                    ).await
+                } else if name == "query_data_sql" {
+                    sql_query::run(&policy_pool, &subject_id, &request_domain, &domain_arguments).await
                 } else if name == "get_data_records" {
                     crate::timetable::domain_records::query(&policy_pool, &subject_id, &domain_arguments, source_hash.as_deref()).await
                 } else if name == "get_data_timetable" {
@@ -1140,12 +1140,12 @@ mod tests {
             900
         );
         let study_summary = json!({
-            "domain_id":"study","record_types":["study.focus_session"],"input":"record",
+            "domain_id":"study",
             "start":"2026-11-24T00:00:00Z","end":"2026-11-25T00:00:00Z",
-            "metrics":{"time":{"operation":"sum","expression":"data.seconds"}}
+            "sql":"SELECT SUM(CAST(payload ->> 'seconds' AS BIGINT)) AS seconds FROM records WHERE kind = 'study.focus_session'"
         });
-        let summary = call("summarize_data_records",study_summary.clone()).await?;
-        assert_eq!(summary["result"]["structuredContent"]["total"]["metrics"]["time"]["value"].as_f64(),
+        let summary = call("query_data_sql",study_summary.clone()).await?;
+        assert_eq!(summary["result"]["structuredContent"]["rows"][0]["seconds"].as_f64(),
             Some(900.0),"{summary}");
         let stale =
             write(json!({"operation":"delete_record","id":record_id,"expected_revision":1}))
@@ -1286,7 +1286,7 @@ mod tests {
         ).await?.get(0);
         assert_eq!(reason, "consent_revoked");
         assert!(timeline(date).await?["error"].is_object());
-        assert!(call("summarize_data_records",study_summary).await?["error"].is_object());
+        assert!(call("query_data_sql",study_summary).await?["error"].is_object());
         assert!(call("get_data_series", range).await?["error"].is_object());
         assert!(write(entry).await?["error"].is_object());
 
@@ -1361,12 +1361,12 @@ mod tests {
             assert_eq!(habit_actual(&before,title),Some(actual),"{before}");
         }
         let request = json!({
-            "domain_id":domain,"record_types":[kind],"input":"record",
+            "domain_id":domain,
             "start":anchor,"end":anchor+chrono::Duration::days(1),
-            "metrics":{"seconds":{"operation":"sum","expression":"data.seconds"}}
+            "sql":"SELECT SUM(CAST(payload ->> 'seconds' AS BIGINT)) AS seconds FROM records"
         });
-        let summary = call("summarize_data_records",request.clone()).await?;
-        assert_eq!(summary["result"]["structuredContent"]["total"]["metrics"]["seconds"]["value"].as_f64(),
+        let summary = call("query_data_sql",request.clone()).await?;
+        assert_eq!(summary["result"]["structuredContent"]["rows"][0]["seconds"].as_f64(),
             Some(30.0),"{summary}");
         let saved = call("review_data_record_overlap",review.clone()).await?;
         assert_ne!(saved["result"]["isError"],true,"{saved}");
@@ -1377,8 +1377,8 @@ mod tests {
         for (title,actual) in [("Count",1),("Total",10),("Filtered count",1),("Filtered total",10)] {
             assert_eq!(habit_actual(&after,title),Some(actual),"{after}");
         }
-        let summary = call("summarize_data_records",request).await?;
-        assert_eq!(summary["result"]["structuredContent"]["total"]["metrics"]["seconds"]["value"].as_f64(),
+        let summary = call("query_data_sql",request).await?;
+        assert_eq!(summary["result"]["structuredContent"]["rows"][0]["seconds"].as_f64(),
             Some(10.0),"{summary}");
         assert!(call("get_personal_health_timeline",json!({})).await?["error"].is_object());
         let health = call("get_data_timetable",json!({

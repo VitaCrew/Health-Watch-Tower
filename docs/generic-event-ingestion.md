@@ -218,3 +218,17 @@ Keep the returned record ID and current revision in the source mapping. For a la
 The generic event table is a TimescaleDB hypertable chunked by occurrence time. This lets PostgreSQL skip chunks outside the requested time range. TimescaleDB and JetStream solve different parts of the path: JetStream buffers and replays accepted messages; TimescaleDB stores and queries committed events over time.
 
 The Compose stream retains at most seven days and 10 GiB and rejects new publications at its byte limit rather than discarding older unconsumed events. The writer retries transient errors up to the configured delivery cap. The advisory stream retains retry-exhaustion notices for up to seven days so they can be saved in the operator alert list as `event_retry_exhausted`. The same `processing_alerts` list shows definitive storage failures. Use `processing_next_cursor` as `processing_cursor` to continue the processing list, and `workflow_next_cursor` as `workflow_cursor` to continue the workflow list. Processing alerts are ordered by their alert time, including the time an evaluation or result delivery actually failed. Per-type database retention is enforced in bounded delete batches. Measure the actual write rate, event size, late-arrival rate, and retention workload before raising either limit or adding replicas.
+
+### Combine events, series, and records with SQL
+
+Call `query_data_sql` with `domain_id`, RFC 3339 `start` and `end`, and a single SQL `SELECT` in `sql`. The server uses the authenticated subject and applies the half-open `[start, end)` range to all three relations. The maximum window is seven days. Normal MCP domain read consent, access checks, and audit logging apply.
+
+| Relation | Columns |
+| --- | --- |
+| `events` | `kind`, `source_id`, `event_key`, `occurred_at`, `payload` |
+| `series` | `kind`, `source_id`, `sample_key`, `occurred_at`, `value` |
+| `records` | `kind`, `source_id` (the record's source label), `id`, `occurred_at`, `payload` |
+
+`occurred_at` is a timestamp with time zone. `payload` and series `value` are JSONB at execution. For numeric series use `CAST(value AS BIGINT)` or `CAST(value AS DOUBLE PRECISION)`. For numeric payload fields use `CAST(payload ->> 'field' AS BIGINT)`. Use `JOIN` and `GROUP BY` to combine observations, and give each output column a unique alias. For example, `SELECT source_id, COUNT(*) AS event_count FROM events GROUP BY source_id ORDER BY source_id`.
+
+The server plans the query and regenerates PostgreSQL SQL before running it in a read-only transaction. MCP returns `structuredContent.rows`, an array of JSON objects. Queries exceeding 100 result rows or 256 KiB are rejected. Filter or aggregate the input, or apply an ordered `LIMIT` when sampling. Queries across multiple domains can be issued as separate authorized tool calls.

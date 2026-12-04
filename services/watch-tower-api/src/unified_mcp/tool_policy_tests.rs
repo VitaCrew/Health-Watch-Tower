@@ -82,11 +82,16 @@ async fn followup_dispatch_checks_the_stored_domain_even_when_adapters_match() -
 
 #[test]
 fn every_domain_tool_has_an_explicit_policy() {
+    for retired in ["summarize_data_series", "summarize_data_records"] {
+        assert!(crate::ingest::mcp_tools().iter().all(|tool| tool["name"] != retired));
+        assert!(Tool::domain(json!({"name":retired})).is_none());
+    }
     for definition in crate::ingest::mcp_tools()
         .into_iter()
         .chain(crate::state_machine::tools())
         .chain(data_management::tools())
         .chain(correction_approval::tools())
+        .chain(std::iter::once(sql_query::tool()))
     {
         let name = definition["name"].as_str().expect("tool name").to_owned();
         assert!(
@@ -878,7 +883,8 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     let retained_item = &links[0]["record_id"];
     let tomorrow = chrono::NaiveDate::parse_from_str(date,"%Y-%m-%d")?
         .succ_opt().context("missing next date")?;
-    let progress = || call("summarize_data_records",json!({
+    let bindings = store::AccountBindings::new();
+    let progress = || crate::timetable::summary::summarize(&pool, subject, &bindings, json!({
         "domain_id":"policy-plan","record_types":["exercise"],"input":"item",
         "start":format!("{date}T00:00:00Z"),"end":format!("{tomorrow}T00:00:00Z"),
         "daily_timezone":"UTC",
@@ -889,7 +895,7 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
         }
     }));
     let totals = progress().await?;
-    let summary = &totals["result"]["structuredContent"];
+    let summary = &totals;
     assert_eq!(summary["total"]["matched_count"],2,"{totals}");
     assert_eq!(summary["days"][date]["metrics"]["volume"]["value"].as_f64(),Some(800.0),"{totals}");
     assert_eq!(summary["total"]["metrics"]["best"]["item_id"],*retained_item,"{totals}");
@@ -918,7 +924,7 @@ async fn listing_and_calls_share_domain_consent_and_revocation() -> anyhow::Resu
     assert_eq!(details[0]["payload"]["reps"], 9);
 
     let totals = progress().await?;
-    let summary = &totals["result"]["structuredContent"];
+    let summary = &totals;
     assert_eq!(summary["total"]["matched_count"],1,"{totals}");
     assert_eq!(summary["total"]["metrics"]["volume"]["value"].as_f64(),Some(360.0),"{totals}");
     let removed = with_source(workout_token,"write_data_record",json!({

@@ -9,6 +9,7 @@ pub(crate) mod plan_formats;
 pub(crate) mod journal;
 pub(crate) mod record_formats;
 pub mod writes;
+#[cfg(test)]
 pub(crate) mod summary;
 
 #[cfg(test)]

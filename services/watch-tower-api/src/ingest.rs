@@ -165,18 +165,6 @@ pub fn mcp_tools() -> Vec<Value> {
         json!({"name":"get_data_habits","description":"Read daily or weekly progress for habits in an authorized domain.",
             "inputSchema":{"type":"object","properties":{"domain_id":{"type":"string"},"start":{"type":"string","format":"date"},"end":{"type":"string","format":"date"}},
             "required":["domain_id","start","end"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
-        json!({"name":"summarize_data_records","description":"Count visible records or their items in an authorized domain. Apply an optional CEL filter over the payload (data), and calculate sums or maxima, optionally grouped by local date. Start is inclusive and end is exclusive.",
-            "inputSchema":{"type":"object","properties":{
-                "domain_id":{"type":"string"},"record_types":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,
-                    "items":{"type":"string","minLength":1,"maxLength":160}},
-                "start":{"type":"string","format":"date-time"},"end":{"type":"string","format":"date-time"},
-                "input":{"enum":["record","item"]},"filter":{"type":"string","minLength":1,"maxLength":2048},
-                "daily_timezone":{"type":"string","description":"IANA time zone for optional daily totals."},
-                "metrics":{"type":"object","maxProperties":8,"additionalProperties":{
-                    "type":"object","properties":{"operation":{"enum":["sum","max"]},"expression":{"type":"string","minLength":1,"maxLength":2048}},
-                    "required":["operation","expression"],"additionalProperties":false}}
-            },"required":["domain_id","record_types","start","end","input"],"additionalProperties":false},
-            "annotations":{"readOnlyHint":true}}),
         json!({"name":"get_data_records","description":"Read current records of one registered type in an authorized domain. Look up a record by ID or match exact fields in its payload, including nested fields such as provenance.",
             "inputSchema":{"type":"object","properties":{
                 "domain_id":{"type":"string","minLength":1,"maxLength":160},

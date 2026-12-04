@@ -41,7 +41,7 @@ impl Tool {
             | "get_data_series"
             | "get_data_habits"
             | "get_data_timetable"
-            | "summarize_data_records"
+            | "query_data_sql"
             | "get_state_machine_state" => Policy::DomainRead,
             "write_data_event"
             | "write_data_series"

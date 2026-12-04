@@ -25,3 +25,10 @@ async-nats = { version = "0.53", features = ["jetstream"] }
 futures-util = "0.3"
 jsonschema = "0.63.2"
 rumqttc = { version = "0.25.1", default-features = false }
+arrow-schema = "60.1"
+datafusion-common = "56.0.0"
+datafusion-expr = { version = "56.0.0", features = ["sql"] }
+datafusion-functions = { version = "56.0.0", default-features = false }
+datafusion-functions-aggregate = "56.0.0"
+datafusion-sql = "56.0.0"
+sqlparser = { version = "0.63", features = ["visitor"] }
