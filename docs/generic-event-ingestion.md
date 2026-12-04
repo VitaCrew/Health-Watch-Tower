@@ -169,7 +169,7 @@ Run the [collector conformance harness](../services/watch-tower-api/conformance/
 
 ### Read stable pages and export a fixed result
 
-`get_data_events` and `get_data_series` accept `pagination: "cursor"` to start keyset pagination. Repeat the query with the returned `next_cursor` and the same filters to continue. For a consistent export, use `pagination: "snapshot"` on each page. A snapshot freezes the row keys and fingerprints at the first request, supports up to 2000 rows, and expires after five minutes or a process restart. An erased, expired, or changed row invalidates a page that would have included it. Each request checks the current read grant. Offset callers can continue passing `offset`.
+`get_data_events` and `get_data_series` accept `pagination: "cursor"` to start keyset pagination. Repeat the query with the returned `next_cursor` and the same filters to continue. For a consistent export, use `pagination: "snapshot"` on each page. A snapshot freezes the row keys and fingerprints at the first request and supports up to 2000 rows. Replicas share the snapshot for up to five minutes. An erased, expired, or changed row invalidates a page that would have included it. Each request checks the current read grant. Offset callers can continue passing `offset`.
 
 ### Publish a domain configuration version
 

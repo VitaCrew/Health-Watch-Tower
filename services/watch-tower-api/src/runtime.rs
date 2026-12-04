@@ -81,6 +81,7 @@ pub(crate) async fn purge_processing_metadata(pool: &deadpool_postgres::Pool) ->
         WHERE expires_at<=now() ORDER BY expires_at LIMIT 250 FOR UPDATE SKIP LOCKED)
         DELETE FROM watch_tower.source_sync_run run USING expired e
         WHERE (run.subject_id,run.domain_id,run.source_id,run.run_id)=(e.subject_id,e.domain_id,e.source_id,e.run_id)",&[]).await?;
+    tx.execute("DELETE FROM watch_tower.read_snapshot WHERE expires_at<=clock_timestamp()", &[]).await?;
     tx.commit().await?;
     Ok(())
 }

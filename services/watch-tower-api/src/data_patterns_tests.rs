@@ -208,6 +208,15 @@ async fn cursors_exports_measure_and_release_are_live_on_existing_storage() -> R
     export.as_object_mut().unwrap().remove("cursor");
     let frozen = crate::pagination::read(&pool, "fixture", "client", &export, true).await?;
     export["cursor"] = frozen["next_cursor"].clone();
+    let snapshot_shape: (i32, bool) = {
+        let row = db.query_one(
+            "SELECT jsonb_array_length(row_keys), expires_at>clock_timestamp()
+             FROM watch_tower.read_snapshot WHERE subject_id='fixture'",
+            &[],
+        ).await?;
+        (row.get(0),row.get(1))
+    };
+    assert_eq!(snapshot_shape, (3, true));
     let inserted = json!({"domain_id":"study","kind":"meter","source_id":"user","request_key":"late","samples":[
         {"sample_key":"late","occurred_at":before+Duration::seconds(5),"value":15}]});
     let tx = db.transaction().await?;
@@ -222,11 +231,19 @@ async fn cursors_exports_measure_and_release_are_live_on_existing_storage() -> R
     )
     .await?;
     tx.commit().await?;
-    assert_eq!(
-        crate::pagination::read(&pool, "fixture", "client", &export, true).await?["samples"][0]
-            ["sample_key"],
-        "b"
-    );
+    let other_pool = crate::store::connect(fixture.url()).await?;
+    let resumed = crate::pagination::read(&other_pool, "fixture", "client", &export, true).await?;
+    assert_eq!(resumed["samples"][0]["sample_key"], "b");
+    export["cursor"] = resumed["next_cursor"].clone();
+    db.execute("UPDATE watch_tower.series_sample SET value='21'
+                WHERE (subject_id,domain_id,kind,sample_key)=('fixture','study','meter','c')", &[]).await?;
+    let changed = crate::pagination::read(&other_pool, "fixture", "client", &export, true).await.unwrap_err();
+    assert!(changed.to_string().contains("snapshot data changed"));
+    db.execute("UPDATE watch_tower.read_snapshot SET expires_at=clock_timestamp()-interval '1 second'", &[]).await?;
+    let expired = crate::pagination::read(&pool, "fixture", "client", &export, true).await.unwrap_err();
+    assert!(expired.to_string().contains("snapshot expired"));
+    crate::runtime::purge_processing_metadata(&pool).await?;
+    assert_eq!(db.query_one("SELECT count(*) FROM watch_tower.read_snapshot",&[]).await?.get::<_,i64>(0),0);
     Ok(())
 }
 

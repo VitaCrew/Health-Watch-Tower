@@ -1,8 +1,4 @@
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+use std::collections::VecDeque;
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -16,17 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const MAX_SNAPSHOT_ROWS: i64 = 2000;
-const SNAPSHOT_LIFETIME: Duration = Duration::from_secs(300);
-static SNAPSHOTS: LazyLock<Mutex<HashMap<String, Snapshot>>> = LazyLock::new(Default::default);
+const MAX_OPEN_SNAPSHOTS: i64 = 64;
 
 type Key = (DateTime<Utc>, String, String);
 type Fingerprint = [u8; 32];
-
-struct Snapshot {
-    expires: Instant,
-    scope: Fingerprint,
-    keys: Vec<(Key, Fingerprint)>,
-}
 
 #[derive(Serialize, Deserialize)]
 struct Cursor {
@@ -61,6 +50,16 @@ struct Row {
 }
 
 pub(crate) async fn read(
+    pool: &Pool,
+    subject: &str,
+    reader: &str,
+    args: &Value,
+    series: bool,
+) -> Result<Value> {
+    crate::workload::bounded_query(|_| read_page(pool, subject, reader, args, series)).await
+}
+
+async fn read_page(
     pool: &Pool,
     subject: &str,
     reader: &str,
@@ -103,28 +102,25 @@ pub(crate) async fn read(
     } else {
         None
     };
-    let db = pool.get().await?;
+    let mut db = pool.get().await?;
+    let allocate = mode == "snapshot" && position.is_none();
+    let tx = db.build_transaction().read_only(!allocate).start().await?;
+    tx.batch_execute(crate::workload::QUERY_STATEMENT_TIMEOUT).await?;
     let (items, next) = if mode == "snapshot" {
         if let Some(Position::Snapshot(id, index)) = position {
-            let (keys, next_index) = {
-                let mut snapshots = SNAPSHOTS.lock().expect("snapshot lock");
-                snapshots.retain(|_, snapshot| snapshot.expires > Instant::now());
-                let snapshot = snapshots
-                    .get(&id)
-                    .context("snapshot expired; start a new export")?;
-                ensure!(
-                    snapshot.scope == scope && index < snapshot.keys.len(),
-                    "invalid export cursor"
-                );
-                let end = (index + limit as usize).min(snapshot.keys.len());
-                (
-                    snapshot.keys[index..end].to_vec(),
-                    (end < snapshot.keys.len()).then_some(end),
-                )
-            };
+            let row = tx.query_opt(
+                "SELECT row_keys FROM watch_tower.read_snapshot
+                 WHERE (id,subject_id,scope)=($1,$2,$3) AND expires_at>clock_timestamp()",
+                &[&id, &subject, &scope.as_slice()],
+            ).await?.context("snapshot expired; start a new export")?;
+            let keys: Vec<(Key, Fingerprint)> = serde_json::from_value(row.get(0))?;
+            ensure!(index < keys.len(), "invalid export cursor");
+            let page_end = (index + limit as usize).min(keys.len());
+            let next_index = (page_end < keys.len()).then_some(page_end);
+            let keys = &keys[index..page_end];
             let mut items = VecDeque::from(
                 fetch(
-                    &**db,
+                    &*tx,
                     subject,
                     domain,
                     Some(kind),
@@ -135,7 +131,7 @@ pub(crate) async fn read(
                     None,
                     MAX_SNAPSHOT_ROWS + 1,
                     0,
-                    Some(&keys),
+                    Some(keys),
                 )
                 .await?,
             );
@@ -145,7 +141,7 @@ pub(crate) async fn read(
                     .pop_front()
                     .context("snapshot data changed; start a new export")?;
                 ensure!(
-                    row.key == key && fingerprint(&row.value)? == hash,
+                    row.key == *key && fingerprint(&row.value)? == *hash,
                     "snapshot data changed; start a new export"
                 );
                 output.push(row.value);
@@ -157,7 +153,7 @@ pub(crate) async fn read(
         } else {
             ensure!(position.is_none(), "invalid export cursor");
             let rows = fetch(
-                &**db,
+                &*tx,
                 subject,
                 domain,
                 Some(kind),
@@ -185,21 +181,24 @@ pub(crate) async fn read(
                 let keys = rows
                     .iter()
                     .map(|row| Ok((row.key.clone(), fingerprint(&row.value)?)))
-                    .collect::<Result<_>>()?;
-                let mut snapshots = SNAPSHOTS.lock().expect("snapshot lock");
-                snapshots.retain(|_, snapshot| snapshot.expires > Instant::now());
+                    .collect::<Result<Vec<_>>>()?;
                 ensure!(
-                    snapshots.len() < 64,
-                    "too many open exports; retry after existing exports expire"
+                    crate::store::lock_active_subject(&*tx, subject).await?,
+                    "subject is unavailable"
                 );
-                snapshots.insert(
-                    id.clone(),
-                    Snapshot {
-                        expires: Instant::now() + SNAPSHOT_LIFETIME,
-                        scope,
-                        keys,
-                    },
-                );
+                tx.query_one(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('watch-tower-read-snapshot',0))",
+                    &[],
+                ).await?;
+                tx.execute("DELETE FROM watch_tower.read_snapshot WHERE expires_at<=clock_timestamp()", &[])
+                    .await?;
+                let created = tx.execute(
+                    "INSERT INTO watch_tower.read_snapshot(id,subject_id,scope,row_keys)
+                     SELECT $1,$2,$3,$4
+                     WHERE (SELECT count(*) FROM watch_tower.read_snapshot WHERE expires_at>clock_timestamp())<$5",
+                    &[&id, &subject, &scope.as_slice(), &json!(keys), &MAX_OPEN_SNAPSHOTS],
+                ).await?;
+                ensure!(created == 1, "too many open exports; retry after existing exports expire");
                 next = Some(Position::Snapshot(id, limit as usize));
             }
             (
@@ -220,7 +219,7 @@ pub(crate) async fn read(
             _ => None,
         };
         let mut rows = fetch(
-            &**db,
+            &*tx,
             subject,
             domain,
             Some(kind),
@@ -243,6 +242,7 @@ pub(crate) async fn read(
         };
         (rows.into_iter().map(|row| row.value).collect(), next)
     };
+    tx.commit().await?;
     let cursor = encode(scope, next)?;
     Ok(if series {
         json!({"kind":kind,"source_id":source,"samples":items,"next_cursor":cursor})

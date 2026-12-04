@@ -246,6 +246,20 @@ async fn prepare_database(client: &mut Client, apply: bool) -> Result<()> {
             Ok(())
         },
     ).await?;
+    apply_checked_schema_change(
+        &tx,
+        apply,
+        "20261205-read-snapshot",
+        include_str!("../migrations/read-snapshot.sql"),
+        async {
+            let defined: bool = tx.query_one(
+                "SELECT to_regclass('watch_tower.read_snapshot') IS NOT NULL",
+                &[],
+            ).await?.get(0);
+            ensure!(defined, "read snapshot table is missing");
+            Ok(())
+        },
+    ).await?;
     tx.commit().await?;
     Ok(())
 }
