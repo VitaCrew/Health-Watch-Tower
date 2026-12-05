@@ -53,7 +53,7 @@
     Super Planet
   </a>
   <nav class="nav-links" aria-label="Primary">
-    <a href="#alert-demo">How it works</a>
+    <a href="#proactive">How it works</a>
     <a href="#features">Features</a>
     <a href="#faq">FAQ</a>
   </nav>
@@ -76,52 +76,13 @@
         <li><strong>Free events</strong><span>“Tell me when sign-ups open for a free event this weekend.”</span></li>
       </ul>
       <div class="hero-ctas" data-hero-fade>
-        <a href="#alert-demo" class="btn btn-primary btn-lg magnetic">See it in action
+        <a href="#proactive" class="btn btn-primary btn-lg magnetic">See it in action
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
         <a href="#cta" class="btn btn-ghost btn-lg">Set up your first alert</a>
       </div>
     </div>
   </div>
   <div class="scroll-cue" aria-hidden="true"><i></i>Scroll</div>
-</section>
-
-<section class="solid alert-section" id="alert-demo" aria-labelledby="alert-demo-title">
-  <div class="wrap">
-    <header class="alert-heading">
-      <div>
-        <p class="eyebrow">Interactive demo</p>
-        <h2 class="h2" id="alert-demo-title">Watch it <em>happen.</em></h2>
-      </div>
-      <p class="lead">Send a sample update and see what happens when it matches your rule.</p>
-    </header>
-    <div class="alert-demo">
-      <div class="alert-switch" role="group" aria-label="Choose a demo">
-        <button type="button" data-alert-scenario="bike" aria-pressed="true">Secondhand bike</button>
-        <button type="button" data-alert-scenario="event" aria-pressed="false">Free event</button>
-      </div>
-      <div class="alert-demo-grid">
-        <div class="alert-condition">
-          <p class="alert-label">Your rule</p>
-          <p class="alert-quote" data-alert-prompt>“Tell me when a used bike is listed for $150 or less.”</p>
-          <div class="alert-demo-actions">
-            <button type="button" class="btn btn-primary" data-alert-send>Send sample listing</button>
-            <a href="#cta" class="alert-link" data-alert-configure>Set up this alert <span aria-hidden="true">↗</span></a>
-          </div>
-        </div>
-        <ol class="alert-trace" aria-label="Sample event, decision, and notification">
-          <li><span class="alert-label">Incoming update</span><strong data-alert-update>Waiting for a sample listing</strong></li>
-          <li><span class="alert-label">Rule decision</span><strong data-alert-decision>Bike price of $150 or less</strong></li>
-          <li class="alert-notification"><span class="alert-label">AI alert</span><strong data-alert-result>No alert yet</strong><span data-alert-detail hidden></span></li>
-        </ol>
-      </div>
-      <p class="alert-sr-only" role="status" data-alert-status></p>
-    </div>
-    <ol class="alert-how" aria-label="How alerts work">
-      <li><strong>Connect a source</strong><p>Send updates from an app, device, or external collector.</p></li>
-      <li><strong>Set a rule</strong><p>Super Planet checks each incoming update against your rule and the state it tracks.</p></li>
-      <li><strong>Get an alert</strong><p>A connected agent or workflow delivers the follow-up when the rule matches.</p></li>
-    </ol>
-  </div>
 </section>
 
 <!-- ============ DATA SOURCES ============ -->
@@ -458,7 +419,6 @@
       <div>
         <h3>Explore</h3>
         <ul>
-          <li><a href="#alert-demo">See it in action</a></li>
           <li><a href="#platform">Connect your AI</a></li>
           <li><a href="#data-sources">Apps and devices</a></li>
           <li><a href="#proactive">AI follow-ups</a></li>
@@ -502,7 +462,7 @@
 <script src="https://cdn.jsdelivr.net/npm/lenis@1.3.4/dist/lenis.min.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/scene.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/life-setup.js"></script>
-<script type="module" src="/Super-Planet/homepage/js/first-alert.js"></script>
+<script type="module" src="/Super-Planet/homepage/js/first-alert.js?v=2"></script>
 <script type="module" src="/Super-Planet/homepage/js/proactive-demo.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/correction-demo.js"></script>
 <script src="/Super-Planet/homepage/js/main.js"></script>

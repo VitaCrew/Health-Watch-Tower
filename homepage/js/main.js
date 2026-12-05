@@ -40,7 +40,7 @@
    */
   $$('a[href^="#"]').forEach((a) => a.addEventListener('click', (e) => {
     const id = a.getAttribute('href');
-    if (id.length < 2 || id === '#alert-demo' || id === '#cta') return;
+    if (id.length < 2 || id === '#proactive' || id === '#cta') return;
     const el = $(id); if (!el) return;
     e.preventDefault();
     lenis ? lenis.scrollTo(el, { offset: id === '#top' ? 0 : -20, duration: 1.6 }) : el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' });
