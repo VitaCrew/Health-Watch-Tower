@@ -1,0 +1,25 @@
+name: Scheduled Rust tests
+
+on:
+  schedule:
+    - cron: '23 0 * * 1' # Monday 09:23 in Asia/Seoul
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/scheduled-rust-tests.yml
+
+permissions:
+  contents: read
+
+jobs:
+  rust-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Run API tests
+        run: cargo test --locked --manifest-path services/watch-tower-api/Cargo.toml
+      - name: Run core tests
+        run: cargo test --locked --manifest-path services/watch-tower-core/Cargo.toml --features postgres-bootstrap,state-machine
