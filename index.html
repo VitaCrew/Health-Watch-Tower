@@ -28,7 +28,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/Super-Planet/homepage/css/style.css">
 <link rel="stylesheet" href="/Super-Planet/homepage/css/tower-features.css">
-<link rel="stylesheet" href="/Super-Planet/homepage/css/first-alert.css">
+<link rel="stylesheet" href="/Super-Planet/homepage/css/landing-actions.css">
 <script>document.documentElement.classList.add('js')</script>
 <!-- ES Module Import Map: resolves bare specifiers for Three.js and addons directly in native browser runtimes -->
 
@@ -59,7 +59,7 @@
   </nav>
   <div class="nav-cta">
     <a href="https://github.com/VitaCrew/Super-Planet" class="link">GitHub</a>
-    <a href="#cta" class="btn btn-primary btn-sm magnetic">First alert</a>
+    <a href="#cta" class="btn btn-primary btn-sm magnetic">Start free</a>
   </div>
 </header>
 
@@ -76,9 +76,9 @@
         <li><strong>Free events</strong><span>“Tell me when sign-ups open for a free event this weekend.”</span></li>
       </ul>
       <div class="hero-ctas" data-hero-fade>
-        <a href="#proactive" class="btn btn-primary btn-lg magnetic">See it in action
+        <a href="#cta" class="btn btn-primary btn-lg magnetic">Start free
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
-        <a href="#cta" class="btn btn-ghost btn-lg">Set up your first alert</a>
+        <a href="#proactive" class="btn btn-ghost btn-lg">See it in action</a>
       </div>
     </div>
   </div>
@@ -320,7 +320,7 @@
     <div class="sec-head">
       <span class="eyebrow">FAQ</span>
       <h2 class="h2" id="faq-title" data-split>Getting started with <em>Super Planet.</em></h2>
-      <p class="lead">Try the <a href="#cta">first alert setup</a> or read the <a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-alert.md">self-hosted alert guide</a>.</p>
+      <p class="lead">Use the <a href="https://github.com/VitaCrew/Super-Planet#quick-start">self-hosting quick start</a> to deploy Super Planet with Docker Compose.</p>
     </div>
     <div class="qas">
       <div class="qa open">
@@ -360,48 +360,14 @@
 </section>
 
 <!-- ============ FINAL CTA ============ -->
-<section class="solid first-alert-section" id="cta" aria-labelledby="cta-title">
-  <div class="wrap" id="quick-start">
-    <header class="alert-heading">
-      <h2 class="h2" id="cta-title">Set up <em>your first alert.</em></h2>
-      <p class="lead">Try a rule with sample data here. Then connect your own source and delivery workflow on your server.</p>
-    </header>
-    <div class="first-alert-grid">
-      <form id="first-alert-form" class="first-alert-form" aria-labelledby="first-alert-preview-title">
-        <h3 id="first-alert-preview-title">Test in this browser</h3>
-        <label for="first-alert-source">Sample source</label>
-        <select id="first-alert-source" name="source">
-          <option value="bike">Secondhand listings</option>
-          <option value="event">Free event listings</option>
-        </select>
-        <div id="first-alert-price">
-          <label for="first-alert-budget">Maximum bike price (USD)</label>
-          <input id="first-alert-budget" name="maximum" type="number" value="150" min="1" max="100000" step="1" required>
-        </div>
-        <p data-first-alert-condition hidden><strong>Rule</strong> Free event this weekend with registration open.</p>
-        <label for="first-alert-event">Sample update</label>
-        <select id="first-alert-event" name="sample">
-          <option value="match">Used city bike listed for $135</option>
-          <option value="other">Used road bike listed for $210</option>
-        </select>
-        <p class="alert-channel"><strong>Test destination</strong> This browser</p>
-        <button class="btn btn-primary" type="submit">Run a test alert</button>
-        <div class="alert-test-result" role="status" aria-atomic="true">
-          <strong data-first-alert-result></strong>
-          <p data-first-alert-detail></p>
-        </div>
-      </form>
-      <div class="first-alert-live">
-        <h3>Go live on your server</h3>
-        <ol>
-          <li>Connect an authorized source.</li>
-          <li>Publish a rule for the incoming update.</li>
-          <li>Connect an agent or worker to your alert channel.</li>
-          <li>Send a test update and confirm receipt in that channel.</li>
-        </ol>
-        <a class="btn btn-ghost" href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-alert.md">Open the live setup guide <span aria-hidden="true">↗</span></a>
-        <a class="alert-link" href="https://github.com/VitaCrew/Super-Planet">View on GitHub</a>
-      </div>
+<section class="solid deploy-section" id="cta" aria-labelledby="cta-title">
+  <div class="wrap deploy-inner" id="quick-start">
+    <h2 class="h2" id="cta-title">Start <em>free.</em></h2>
+    <p class="lead">Super Planet is free to self-host. Deploy it with Docker Compose on a server you control.</p>
+    <div class="deploy-actions">
+      <a class="btn btn-primary btn-lg magnetic" href="https://github.com/VitaCrew/Super-Planet#quick-start">Deploy with Docker Compose
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
+      <a class="btn btn-ghost btn-lg" href="https://github.com/VitaCrew/Super-Planet">View on GitHub</a>
     </div>
   </div>
 </section>
@@ -428,7 +394,7 @@
       <div>
         <h3>Get started</h3>
         <ul>
-          <li><a href="#cta">Set up your first alert</a></li>
+          <li><a href="#cta">Start free</a></li>
           <li><a href="https://github.com/VitaCrew/Super-Planet#installation">Self-hosting guide</a></li>
           <li><a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/first-record.md">First MCP record</a></li>
           <li><a href="https://github.com/VitaCrew/Super-Planet/blob/main/docs/generic-event-ingestion.md">Connect a data source</a></li>
@@ -462,7 +428,6 @@
 <script src="https://cdn.jsdelivr.net/npm/lenis@1.3.4/dist/lenis.min.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/scene.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/life-setup.js"></script>
-<script type="module" src="/Super-Planet/homepage/js/first-alert.js?v=2"></script>
 <script type="module" src="/Super-Planet/homepage/js/proactive-demo.js"></script>
 <script type="module" src="/Super-Planet/homepage/js/correction-demo.js"></script>
 <script src="/Super-Planet/homepage/js/main.js"></script>
