@@ -71,8 +71,10 @@
    * the 60fps render loop pauses to eliminate GPU battery drain.
    */
   const glSections = new Set();
+  const closingScene = $('#cta');
   const io = new IntersectionObserver((entries) => {
     entries.forEach((en) => en.isIntersecting ? glSections.add(en.target) : glSections.delete(en.target));
+    if (reduce) setS('cta', Number(glSections.has(closingScene)));
     window.LUMEN && window.LUMEN.setActive(glSections.size > 0);
   }, { rootMargin: '10% 0px' });
   $$('[data-gl]').forEach((s) => io.observe(s));
@@ -184,6 +186,11 @@
     if (reduce) {
       $$('[data-hero-fade]').forEach((e) => e.style.opacity = 1);
       showStage(0);
+      const syncStaticScene = () => {
+        Object.assign(window.LUMEN.S, scrollState, { intro: 1 });
+        window.LUMEN.setActive(glSections.size > 0);
+      };
+      window.LUMEN ? syncStaticScene() : addEventListener('lumen:ready', syncStaticScene, { once: true });
       return;
     }
 
@@ -219,6 +226,7 @@
     };
     bindSceneProgress('hero', { trigger: '.hero', start: 'top top', endTrigger: '.morph', end: 'top top', scrub: true });
     bindSceneProgress('morphIn', { trigger: '.morph', start: 'top bottom', end: 'top top' });
+    bindSceneProgress('cta', { trigger: '#cta', start: 'top bottom', end: 'top 15%' });
 
     /* Pinned morph: halo -> globe -> timeline with holds between */
     /**
@@ -257,6 +265,7 @@
     gsap.from('.logos', { opacity: 0, y: 20, duration: 1.2, ease: 'power3.out', delay: 1.2 });
 
     /* CTA headline grows slightly as the core rises */
+    gsap.fromTo('#cta-title', { scale: 0.92 }, { scale: 1, ease: 'none', scrollTrigger: { trigger: '#cta', start: 'top bottom', end: 'top 20%', scrub: true } });
 
     /* Footer wordmark rises */
     /**
