@@ -2,7 +2,7 @@
 
 Start with a private test channel and send one synthetic record. Once you see the alert in that channel, point the same rule at a feed you are authorized to use.
 
-The [browser demo](https://vitacrew.github.io/Super-Planet/#cta) lets you try a match and a non-match with sample data. This guide runs the rule on your own instance and delivers through a worker you configure.
+This guide runs the rule on your own instance and delivers through a worker you configure.
 
 ## 1. Connect a source
 
